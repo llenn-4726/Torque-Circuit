@@ -41,7 +41,20 @@ pub struct Settings {
     pub assist: f32,
     /// gamepad stick dead zone
     pub deadzone: f32,
+    /// window size when not in fullscreen: index in `RESOLUTIONS`
+    pub resolution: usize,
+    /// camera field of view at rest (degrees)
+    pub fov: f32,
+    /// 0 = short, 1 = medium, 2 = far: fog and how far scenery is drawn
+    pub view_distance: usize,
+    /// 0..1, gamepad steering response (0.5 = linear)
+    pub pad_sensitivity: f32,
+    /// keyboard: action id -> key names (see `input::ACTIONS`)
+    pub keys: BTreeMap<String, Vec<String>>,
 }
+
+/// Window sizes offered in the settings.
+pub const RESOLUTIONS: [(i32, i32); 6] = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -55,6 +68,11 @@ impl Default for Settings {
             steer_sensitivity: 0.5,
             assist: 0.75,
             deadzone: 0.12,
+            resolution: 2,
+            fov: 55.0,
+            view_distance: 2,
+            pad_sensitivity: 0.5,
+            keys: crate::input::default_keys(),
         }
     }
 }
@@ -221,6 +239,11 @@ impl Profile {
             *v = v.clamp(0.0, 1.0);
         }
         s.deadzone = s.deadzone.clamp(0.0, 0.5);
+        s.resolution = s.resolution.min(RESOLUTIONS.len() - 1);
+        s.fov = if s.fov.is_finite() { s.fov.clamp(45.0, 90.0) } else { 55.0 };
+        s.view_distance = s.view_distance.min(2);
+        s.pad_sensitivity = if s.pad_sensitivity.is_finite() { s.pad_sensitivity.clamp(0.0, 1.0) } else { 0.5 };
+        crate::input::sanitize_keys(&mut s.keys);
         self.name = clean_name(&self.name);
     }
 

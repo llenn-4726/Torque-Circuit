@@ -11,6 +11,69 @@ public enum Role { Paint, Dark, Glass, Chrome, Stripe, Head, Tail }
 /// <summary>One box of a car model, in car space (x = left, y = up, z = forward).</summary>
 public readonly record struct ModelBox(Vector3 Center, Vector3 Size, Role Role);
 
+/// <summary>One cross-section of a lofted car shape, in car space: on each side three
+/// points, from the sill (0) by the shoulder (1) to the edge of the top (2);
+/// Y heights, W half widths.</summary>
+public readonly record struct Station(float Z, Vector3 Y, Vector3 W)
+{
+    public float Yat(int j) => j == 0 ? Y.X : j == 1 ? Y.Y : Y.Z;
+    public float Wat(int j) => j == 0 ? W.X : j == 1 ? W.Y : W.Z;
+}
+
+/// <summary>A car's look: a body and a cabin lofted through cross-sections (front to
+/// back), boxes for the lamps and the trim, and the wheel style. The
+/// proportions follow real cars of each class (no real model is copied).</summary>
+public sealed class CarModel
+{
+    public required Station[] Body;
+    /// <summary>sides in glass up to the shoulder, then the roof rail; the top in glass where it is steep</summary>
+    public required Station[] Cabin;
+    public required ModelBox[] Details;
+    /// <summary>two stripes along the top: from this offset to that one on each side of the middle</summary>
+    public (float inner, float outer)? Stripes;
+    /// <summary>door cuts on the body sides (z)</summary>
+    public required float[] Seams;
+    /// <summary>pillars across the side windows (z)</summary>
+    public required float[] Pillars;
+    public Role Pillar;
+    public int Spokes;
+    public Role Rim;
+    /// <summary>red brake callipers behind the spokes</summary>
+    public bool Caliper;
+    /// <summary>the lip around the wheel arches: colour and width</summary>
+    public (Role role, float width) Lip;
+    /// <summary>a spare wheel on the tailgate: centre and radius</summary>
+    public (Vector3 center, float radius)? Spare;
+
+    /// <summary>The lofted section at z (clamped to the ends).</summary>
+    public Station BodyAt(float z) => SectionAt(Body, z);
+    public Station CabinAt(float z) => SectionAt(Cabin, z);
+
+    /// <summary>From the middle to the front or back end, whichever is further.</summary>
+    public float HalfLength()
+    {
+        float body = Body.Max(s => MathF.Abs(s.Z));
+        return Details.Aggregate(body, (m, d) => MathF.Max(m, MathF.Abs(d.Center.Z) + d.Size.Z * 0.5f));
+    }
+
+    public float HalfWidth() => Body.Max(s => MathF.Max(s.W.X, s.W.Y));
+
+    /// <summary>Height of the top of the body (bonnet and boot), for the cameras.</summary>
+    public float Deck() => Body.Max(s => s.Y.Z);
+
+    static Station SectionAt(Station[] list, float z)
+    {
+        var first = list[0];
+        var last = list[^1];
+        if (z >= first.Z) return first;
+        if (z <= last.Z) return last;
+        int k = Math.Max(Array.FindIndex(list, s => s.Z < z), 1);
+        var (a, c) = (list[k - 1], list[k]);
+        float t = (a.Z - z) / (a.Z - c.Z);
+        return new Station(z, a.Y + (c.Y - a.Y) * t, a.W + (c.W - a.W) * t);
+    }
+}
+
 public sealed class CarSpec
 {
     public required string Name, Class, Description;
@@ -19,7 +82,7 @@ public sealed class CarSpec
     /// <summary>body roll per m/s² of lateral acceleration (rad)</summary>
     public float Roll;
     public int DefaultPaint;
-    public required ModelBox[] Model;
+    public required CarModel Model;
 }
 
 /// <summary>Player settings that change the handling.</summary>
@@ -77,67 +140,157 @@ public static class Cars
     public static readonly string[] StatNames = ["Vitesse max", "Accélération", "Maniabilité", "Freinage"];
 
     static ModelBox B(float cx, float cy, float cz, float sx, float sy, float sz, Role r) => new(new(cx, cy, cz), new(sx, sy, sz), r);
+    static Station St(float z, float y0, float y1, float y2, float w0, float w1, float w2) => new(z, new(y0, y1, y2), new(w0, w1, w2));
 
-    static readonly ModelBox[] LynxModel =
-    [
-        B(0f, 0.48f, 0.05f, 1.80f, 0.36f, 4.20f, Role.Paint),
-        B(0f, 0.70f, 1.45f, 1.70f, 0.08f, 1.30f, Role.Paint),
-        B(0f, 0.86f, -0.35f, 1.48f, 0.40f, 1.80f, Role.Glass),
-        B(0f, 1.07f, -0.45f, 1.40f, 0.05f, 1.30f, Role.Paint),
-        B(0.35f, 0.745f, 1.30f, 0.22f, 0.02f, 1.60f, Role.Stripe),
-        B(-0.35f, 0.745f, 1.30f, 0.22f, 0.02f, 1.60f, Role.Stripe),
-        B(0f, 0.36f, 2.12f, 1.84f, 0.20f, 0.14f, Role.Dark),
-        B(0f, 0.40f, -2.12f, 1.84f, 0.24f, 0.14f, Role.Dark),
-        B(0f, 0.88f, -2.00f, 1.70f, 0.05f, 0.36f, Role.Dark),
-        B(0.5f, 0.75f, -1.95f, 0.06f, 0.22f, 0.10f, Role.Dark),
-        B(-0.5f, 0.75f, -1.95f, 0.06f, 0.22f, 0.10f, Role.Dark),
-        B(0.62f, 0.55f, 2.13f, 0.38f, 0.10f, 0.05f, Role.Head),
-        B(-0.62f, 0.55f, 2.13f, 0.38f, 0.10f, 0.05f, Role.Head),
-        B(0.60f, 0.55f, -2.13f, 0.46f, 0.10f, 0.05f, Role.Tail),
-        B(-0.60f, 0.55f, -2.13f, 0.46f, 0.10f, 0.05f, Role.Tail),
-        B(0.92f, 0.33f, 0f, 0.05f, 0.12f, 2.40f, Role.Dark),
-        B(-0.92f, 0.33f, 0f, 0.05f, 0.12f, 2.40f, Role.Dark),
-    ];
+    static readonly CarModel LynxModel = new()
+    {
+        Body =
+        [
+        St(2.19f, 0.22f, 0.42f, 0.52f, 0.7f, 0.74f, 0.6f),
+        St(2.05f, 0.17f, 0.52f, 0.62f, 0.84f, 0.86f, 0.7f),
+        St(1.22f, 0.17f, 0.64f, 0.72f, 0.88f, 0.9f, 0.74f),
+        St(0.55f, 0.17f, 0.72f, 0.8f, 0.88f, 0.89f, 0.76f),
+        St(-0.6f, 0.17f, 0.76f, 0.84f, 0.88f, 0.9f, 0.76f),
+        St(-1.28f, 0.18f, 0.79f, 0.88f, 0.89f, 0.91f, 0.74f),
+        St(-1.95f, 0.22f, 0.78f, 0.86f, 0.86f, 0.86f, 0.7f),
+        St(-2.19f, 0.28f, 0.72f, 0.82f, 0.8f, 0.8f, 0.66f),
+        ],
+        Cabin =
+        [
+        St(0.58f, 0.8f, 0.8f, 0.8f, 0.76f, 0.74f, 0.7f),
+        St(-0.2f, 0.82f, 1.21f, 1.27f, 0.8f, 0.7f, 0.62f),
+        St(-0.95f, 0.84f, 1.19f, 1.25f, 0.8f, 0.7f, 0.62f),
+        St(-1.85f, 0.86f, 0.86f, 0.87f, 0.72f, 0.7f, 0.66f),
+        ],
+        Details =
+        [
+            B(0.55f, 0.46f, 2.18f, 0.3f, 0.08f, 0.06f, Role.Head),
+            B(-0.55f, 0.46f, 2.18f, 0.3f, 0.08f, 0.06f, Role.Head),
+            B(0.0f, 0.3f, 2.18f, 0.9f, 0.12f, 0.06f, Role.Dark),
+            B(0.0f, 0.2f, 2.12f, 1.5f, 0.04f, 0.18f, Role.Dark),
+            B(0.58f, 0.66f, -2.2f, 0.36f, 0.08f, 0.05f, Role.Tail),
+            B(-0.58f, 0.66f, -2.2f, 0.36f, 0.08f, 0.05f, Role.Tail),
+            B(0.0f, 0.34f, -2.18f, 1.3f, 0.12f, 0.08f, Role.Dark),
+            B(0.0f, 0.5f, -2.205f, 0.42f, 0.11f, 0.03f, Role.Chrome),
+            B(0.35f, 0.3f, -2.21f, 0.1f, 0.08f, 0.1f, Role.Chrome),
+            B(-0.35f, 0.3f, -2.21f, 0.1f, 0.08f, 0.1f, Role.Chrome),
+            B(0.0f, 0.98f, -1.98f, 1.5f, 0.04f, 0.26f, Role.Paint),
+            B(0.45f, 0.92f, -1.98f, 0.04f, 0.1f, 0.1f, Role.Dark),
+            B(-0.45f, 0.92f, -1.98f, 0.04f, 0.1f, 0.1f, Role.Dark),
+            B(0.92f, 0.88f, 0.45f, 0.12f, 0.08f, 0.16f, Role.Paint),
+            B(-0.92f, 0.88f, 0.45f, 0.12f, 0.08f, 0.16f, Role.Paint),
+            B(0.895f, 0.21f, -0.03f, 0.04f, 0.06f, 1.7f, Role.Dark),
+            B(-0.895f, 0.21f, -0.03f, 0.04f, 0.06f, 1.7f, Role.Dark),
+        ],
+        Stripes = (0.12f, 0.3f),
+        Seams = [0.5f, -0.62f],
+        Pillars = [],
+        Pillar = Role.Paint,
+        Spokes = 5,
+        Rim = Role.Chrome,
+        Caliper = true,
+        Lip = (Role.Paint, 0.05f),
+        Spare = null,
+    };
 
-    static readonly ModelBox[] BisonModel =
-    [
-        B(0f, 0.62f, 0f, 1.96f, 0.50f, 4.80f, Role.Paint),
-        B(0f, 0.93f, 1.35f, 0.60f, 0.14f, 1.00f, Role.Dark),
-        B(0f, 1.10f, -0.55f, 1.70f, 0.46f, 1.90f, Role.Glass),
-        B(0f, 1.35f, -0.60f, 1.64f, 0.06f, 1.50f, Role.Paint),
-        B(0.28f, 0.875f, 0.30f, 0.26f, 0.02f, 4.60f, Role.Stripe),
-        B(-0.28f, 0.875f, 0.30f, 0.26f, 0.02f, 4.60f, Role.Stripe),
-        B(0f, 0.48f, 2.42f, 2.00f, 0.20f, 0.12f, Role.Chrome),
-        B(0f, 0.48f, -2.42f, 2.00f, 0.20f, 0.12f, Role.Chrome),
-        B(0f, 0.72f, 2.40f, 1.30f, 0.22f, 0.06f, Role.Dark),
-        B(0.66f, 0.72f, 2.41f, 0.26f, 0.20f, 0.05f, Role.Head),
-        B(-0.66f, 0.72f, 2.41f, 0.26f, 0.20f, 0.05f, Role.Head),
-        B(0f, 0.70f, -2.41f, 1.80f, 0.14f, 0.05f, Role.Tail),
-        B(0.50f, 0.30f, -2.30f, 0.12f, 0.12f, 0.30f, Role.Chrome),
-        B(-0.50f, 0.30f, -2.30f, 0.12f, 0.12f, 0.30f, Role.Chrome),
-    ];
+    static readonly CarModel BisonModel = new()
+    {
+        Body =
+        [
+        St(2.4f, 0.24f, 0.52f, 0.7f, 0.88f, 0.92f, 0.8f),
+        St(2.25f, 0.2f, 0.7f, 0.8f, 0.94f, 0.96f, 0.84f),
+        St(1.3f, 0.2f, 0.76f, 0.84f, 0.95f, 0.96f, 0.84f),
+        St(0.25f, 0.2f, 0.8f, 0.88f, 0.95f, 0.96f, 0.85f),
+        St(-1.4f, 0.21f, 0.84f, 0.92f, 0.95f, 0.97f, 0.84f),
+        St(-2.2f, 0.24f, 0.84f, 0.93f, 0.93f, 0.94f, 0.82f),
+        St(-2.4f, 0.3f, 0.78f, 0.9f, 0.9f, 0.9f, 0.8f),
+        ],
+        Cabin =
+        [
+        St(0.25f, 0.88f, 0.88f, 0.88f, 0.84f, 0.82f, 0.8f),
+        St(-0.45f, 0.9f, 1.3f, 1.37f, 0.88f, 0.8f, 0.74f),
+        St(-1.3f, 0.92f, 1.3f, 1.36f, 0.88f, 0.8f, 0.74f),
+        St(-1.85f, 0.93f, 0.93f, 0.94f, 0.84f, 0.82f, 0.78f),
+        ],
+        Details =
+        [
+            B(0.0f, 0.58f, 2.41f, 1.4f, 0.22f, 0.05f, Role.Dark),
+            B(0.58f, 0.6f, 2.42f, 0.16f, 0.14f, 0.04f, Role.Head),
+            B(-0.58f, 0.6f, 2.42f, 0.16f, 0.14f, 0.04f, Role.Head),
+            B(0.76f, 0.6f, 2.42f, 0.14f, 0.13f, 0.04f, Role.Head),
+            B(-0.76f, 0.6f, 2.42f, 0.14f, 0.13f, 0.04f, Role.Head),
+            B(0.0f, 0.36f, 2.44f, 1.86f, 0.12f, 0.1f, Role.Chrome),
+            B(0.0f, 0.4f, -2.44f, 1.86f, 0.12f, 0.1f, Role.Chrome),
+            B(0.0f, 0.9f, 1.25f, 0.56f, 0.14f, 0.9f, Role.Dark),
+            B(0.0f, 0.72f, -2.42f, 1.5f, 0.1f, 0.04f, Role.Tail),
+            B(0.0f, 0.95f, -2.3f, 1.56f, 0.05f, 0.16f, Role.Paint),
+            B(0.52f, 0.3f, -2.42f, 0.12f, 0.1f, 0.2f, Role.Chrome),
+            B(-0.52f, 0.3f, -2.42f, 0.12f, 0.1f, 0.2f, Role.Chrome),
+            B(1.0f, 0.98f, 0.15f, 0.1f, 0.08f, 0.14f, Role.Chrome),
+            B(-1.0f, 0.98f, 0.15f, 0.1f, 0.08f, 0.14f, Role.Chrome),
+        ],
+        Stripes = (0.1f, 0.3f),
+        Seams = [0.22f, -1.08f],
+        Pillars = [-1.15f],
+        Pillar = Role.Paint,
+        Spokes = 5,
+        Rim = Role.Chrome,
+        Caliper = false,
+        Lip = (Role.Paint, 0.05f),
+        Spare = null,
+    };
 
-    static readonly ModelBox[] RidgeModel =
-    [
-        B(0f, 0.98f, 0f, 1.96f, 0.72f, 4.30f, Role.Paint),
-        B(0f, 1.62f, -0.35f, 1.82f, 0.62f, 2.50f, Role.Glass),
-        B(0f, 1.96f, -0.35f, 1.86f, 0.08f, 2.50f, Role.Paint),
-        B(0f, 2.06f, -0.35f, 1.60f, 0.10f, 2.00f, Role.Dark),
-        B(0f, 0.78f, 2.22f, 1.70f, 0.40f, 0.16f, Role.Dark),
-        B(0f, 1.00f, 2.30f, 1.20f, 0.08f, 0.08f, Role.Chrome),
-        B(0f, 0.70f, 2.30f, 1.20f, 0.08f, 0.08f, Role.Chrome),
-        B(0.98f, 0.72f, 1.35f, 0.12f, 0.12f, 1.00f, Role.Dark),
-        B(-0.98f, 0.72f, 1.35f, 0.12f, 0.12f, 1.00f, Role.Dark),
-        B(0.98f, 0.72f, -1.35f, 0.12f, 0.12f, 1.00f, Role.Dark),
-        B(-0.98f, 0.72f, -1.35f, 0.12f, 0.12f, 1.00f, Role.Dark),
-        B(0.65f, 1.15f, 2.16f, 0.34f, 0.18f, 0.05f, Role.Head),
-        B(-0.65f, 1.15f, 2.16f, 0.34f, 0.18f, 0.05f, Role.Head),
-        B(0.80f, 1.05f, -2.16f, 0.20f, 0.30f, 0.05f, Role.Tail),
-        B(-0.80f, 1.05f, -2.16f, 0.20f, 0.30f, 0.05f, Role.Tail),
-        B(0f, 1.20f, -2.28f, 0.70f, 0.70f, 0.18f, Role.Dark),
-        B(0.99f, 1.10f, 0f, 0.04f, 0.10f, 3.80f, Role.Stripe),
-        B(-0.99f, 1.10f, 0f, 0.04f, 0.10f, 3.80f, Role.Stripe),
-    ];
+    static readonly CarModel RidgeModel = new()
+    {
+        Body =
+        [
+        St(2.2f, 0.45f, 0.95f, 1.1f, 0.86f, 0.9f, 0.8f),
+        St(2.05f, 0.42f, 1.08f, 1.18f, 0.92f, 0.95f, 0.86f),
+        St(1.35f, 0.42f, 1.12f, 1.2f, 0.93f, 0.95f, 0.86f),
+        St(0.95f, 0.42f, 1.14f, 1.22f, 0.93f, 0.95f, 0.87f),
+        St(-1.35f, 0.42f, 1.16f, 1.22f, 0.93f, 0.95f, 0.88f),
+        St(-2.05f, 0.45f, 1.16f, 1.22f, 0.92f, 0.94f, 0.88f),
+        St(-2.2f, 0.5f, 1.14f, 1.2f, 0.9f, 0.92f, 0.86f),
+        ],
+        Cabin =
+        [
+        St(0.95f, 1.22f, 1.22f, 1.22f, 0.88f, 0.88f, 0.84f),
+        St(0.35f, 1.22f, 1.74f, 1.8f, 0.9f, 0.86f, 0.82f),
+        St(-2.05f, 1.22f, 1.74f, 1.8f, 0.9f, 0.86f, 0.82f),
+        St(-2.15f, 1.2f, 1.72f, 1.78f, 0.9f, 0.86f, 0.82f),
+        ],
+        Details =
+        [
+            B(0.0f, 0.85f, 2.21f, 1.2f, 0.3f, 0.05f, Role.Dark),
+            B(0.0f, 0.92f, 2.235f, 1.2f, 0.04f, 0.03f, Role.Chrome),
+            B(0.0f, 0.8f, 2.235f, 1.2f, 0.04f, 0.03f, Role.Chrome),
+            B(0.66f, 0.98f, 2.215f, 0.3f, 0.14f, 0.05f, Role.Head),
+            B(-0.66f, 0.98f, 2.215f, 0.3f, 0.14f, 0.05f, Role.Head),
+            B(0.0f, 0.52f, 2.24f, 1.8f, 0.16f, 0.14f, Role.Dark),
+            B(0.0f, 0.4f, 2.1f, 1.0f, 0.05f, 0.4f, Role.Chrome),
+            B(0.8f, 1.0f, -2.215f, 0.18f, 0.34f, 0.05f, Role.Tail),
+            B(-0.8f, 1.0f, -2.215f, 0.18f, 0.34f, 0.05f, Role.Tail),
+            B(0.0f, 0.58f, -2.24f, 1.84f, 0.16f, 0.12f, Role.Dark),
+            B(0.7f, 1.84f, -0.85f, 0.05f, 0.06f, 2.4f, Role.Dark),
+            B(-0.7f, 1.84f, -0.85f, 0.05f, 0.06f, 2.4f, Role.Dark),
+            B(0.0f, 1.86f, 0.0f, 1.45f, 0.04f, 0.05f, Role.Dark),
+            B(0.0f, 1.86f, -1.6f, 1.45f, 0.04f, 0.05f, Role.Dark),
+            B(1.02f, 1.32f, 0.85f, 0.1f, 0.14f, 0.18f, Role.Dark),
+            B(-1.02f, 1.32f, 0.85f, 0.1f, 0.14f, 0.18f, Role.Dark),
+            B(0.95f, 0.4f, 0.0f, 0.12f, 0.05f, 1.6f, Role.Dark),
+            B(-0.95f, 0.4f, 0.0f, 0.12f, 0.05f, 1.6f, Role.Dark),
+        ],
+        Stripes = null,
+        Seams = [0.33f, -0.78f],
+        Pillars = [-0.75f, -1.55f],
+        Pillar = Role.Dark,
+        Spokes = 6,
+        Rim = Role.Dark,
+        Caliper = false,
+        Lip = (Role.Dark, 0.09f),
+        Spare = (new Vector3(0.0f, 1.25f, -2.33f), 0.38f),
+    };
+
 
     public static readonly CarSpec[] Specs =
     [

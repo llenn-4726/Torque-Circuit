@@ -25,6 +25,8 @@ public sealed class Hud
 
     readonly List<Popup> popups = [];
     float goTimer;
+    /// <summary>training: highest speed reached (km/h)</summary>
+    float topSpeed;
 
     /// <summary>"1er", "2e", "3e"...</summary>
     public static string Ordinal(int n) => n == 1 ? "1er" : $"{n}e";
@@ -42,6 +44,7 @@ public sealed class Hud
         popups.RemoveAll(p => p.Age >= 2.2f);
         goTimer += dt;
         if (race.Player is not int me) return;
+        topSpeed = MathF.Max(topSpeed, race.Entrants[me].Car.Speed * 3.6f);
         foreach (var ev in race.Events)
         {
             switch (ev)
@@ -66,6 +69,29 @@ public sealed class Hud
         }
     }
 
+    /// <summary>Training: no clock, only what helps to feel the car.</summary>
+    void DrawTraining(Race race, int me, Color accent, float s, float pw)
+    {
+        var e = race.Entrants[me];
+        Panel(16f * s, 16f * s, pw, 170f * s, 0.55f);
+        float x = 30f * s;
+        Text("ENTRAÎNEMENT", x, 50f * s, 24f * s, accent);
+        string F0(float v) => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+        (string label, string value)[] rows =
+        [
+            ("VITESSE", $"{F0(e.Car.Speed * 3.6f)} km/h"),
+            ("VITESSE MAX", $"{F0(topSpeed)} km/h"),
+            ("DÉRIVE", $"{F0(e.Car.Speed > 3f ? MathF.Abs(e.Car.SlipAngle()) * 180f / MathF.PI : 0f)}°"),
+            ("ACCÉL. LATÉRALE", $"{(MathF.Abs(e.Car.AccelLat) / 9.81f).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} g"),
+        ];
+        for (int k = 0; k < rows.Length; k++)
+        {
+            float y = (102f + k * 22f) * s;
+            Text(rows[k].label, x, y, 18f * s, WithAlpha(Color.White, 0.75f));
+            TextRight(rows[k].value, 16f * s + pw - 14f * s, y, 20f * s, Color.White);
+        }
+    }
+
     public void Draw(Race race, float? record, bool showFps)
     {
         float w = GetScreenWidth(), h = GetScreenHeight();
@@ -74,8 +100,20 @@ public sealed class Hud
         var e = race.Entrants[me];
         var accent = World.MapAccent(race.World.Map);
 
-        // --- top left: position, lap, times
         float pw = 300f * s;
+        if (race.Mode == Mode.Training)
+        {
+            DrawTraining(race, me, accent, s, pw);
+            DrawMinimap(race, w - 250f * s, 16f * s, 234f * s);
+            DrawSpeedometer(race, w - 160f * s, h - 150f * s, 125f * s);
+            if (e.WrongWay) TextCenter("SENS INVERSE", w * 0.5f, h * 0.6f, 46f * s, Red);
+            else if (e.OffRoad && e.Car.Speed > 3f && !race.World.Map.Barriers) TextCenter("HORS PISTE", w * 0.5f, h * 0.6f, 36f * s, Gold);
+            Text($"Échap : menu   {race.KeyHints.camera} : caméra ({Race.CameraNames[race.CamMode]})   {race.KeyHints.respawn} : replacer", 18f * s, h - 16f * s, 16f * s, WithAlpha(Color.White, 0.55f));
+            if (showFps) TextRight($"{GetFPS()} i/s", w - 18f * s, h - 290f * s, 18f * s, WithAlpha(Color.White, 0.6f));
+            return;
+        }
+
+        // --- top left: position, lap, times
         Panel(16f * s, 16f * s, pw, 170f * s, 0.55f);
         float x = 30f * s;
         if (race.Mode == Mode.TimeTrial) Text("CONTRE-LA-MONTRE", x, 50f * s, 24f * s, accent);
@@ -167,7 +205,7 @@ public sealed class Hud
             TextCenter("Les autres pilotes terminent...  (Entrée : résultats)", w * 0.5f, h * 0.2f + 36f * s, 20f * s, LightGray);
         }
 
-        Text($"Échap : pause   C : caméra ({Race.CameraNames[race.CamMode]})   R : replacer", 18f * s, h - 16f * s, 16f * s, WithAlpha(Color.White, 0.55f));
+        Text($"Échap : pause   {race.KeyHints.camera} : caméra ({Race.CameraNames[race.CamMode]})   {race.KeyHints.respawn} : replacer", 18f * s, h - 16f * s, 16f * s, WithAlpha(Color.White, 0.55f));
         if (showFps) TextRight($"{GetFPS()} i/s", w - 18f * s, h - 290f * s, 18f * s, WithAlpha(Color.White, 0.6f));
     }
 

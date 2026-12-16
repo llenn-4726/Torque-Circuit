@@ -8,11 +8,11 @@ use crate::audio::{Audio, Sfx};
 use crate::cars::{all_specs, build_params, measure, Handling, Levels, Stats, MAX_LEVEL, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES};
 use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
 use crate::hud::{ordinal, Hud};
-use crate::input::{Controls, Nav};
+use crate::input::{default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, MAX_KEYS};
 use crate::maps::all_maps;
-use crate::net::{lan_ip, Client, Host, Msg, Net, NetEvent, PlayerInfo, PORT};
+use crate::net::{lan_ip, Client, Host, Msg, Net, NetEvent, PlayerInfo, PORT, SEND_EVERY};
 use crate::physics::Input;
-use crate::profile::{clean_name, Profile};
+use crate::profile::{clean_name, Profile, RESOLUTIONS};
 use crate::race::{gear_and_rpm, race_prize, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceSetup};
 use crate::ui::{wrap, draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, title, toast, Action, Menu, Row, ACCENT, DIM};
 use macroquad::prelude::*;
@@ -25,6 +25,10 @@ pub const DIFFICULTIES: [(&str, f32, usize, f32); 3] = [("Facile", 0.86, 0, 0.7)
 const WINDOWS_FIREWALL: &str = "Windows : autorisez le jeu dans le pare-feu, ou lancez autoriser-pare-feu.bat";
 const AI_NAMES: [&str; 5] = ["Marco", "Yuki", "Sofia", "Kofi", "Lena"];
 const QUALITY: [&str; 3] = ["Basse", "Moyenne", "Haute"];
+const VIEW_DISTANCES: [&str; 3] = ["Courte", "Moyenne", "Longue"];
+const SETTINGS_PAGES: [&str; 5] = ["Graphismes", "Audio", "Conduite et manette", "Touches du clavier", "Profil"];
+/// Solo modes in the order the "Mode" row cycles through them.
+const SOLO_MODES: [(Mode, &str); 3] = [(Mode::Race, "Course contre l'IA"), (Mode::TimeTrial, "Contre-la-montre"), (Mode::Training, "Entraînement")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Screen {
@@ -106,6 +110,23 @@ pub struct App {
     pub quit: bool,
     /// message the player must acknowledge (a broken save found at start-up)
     alert: Option<String>,
+    /// settings: 0 = list of pages, then one page per entry of SETTINGS_PAGES
+    settings_page: usize,
+    /// keys page: (action, slot) waiting for a key press
+    binding: Option<(usize, usize)>,
+    /// keys page: slot under the cursor (0..MAX_KEYS)
+    bind_slot: usize,
+}
+
+/// Green, yellow or red for a round trip in seconds.
+fn ping_color(rtt: f32) -> Color {
+    if rtt < 0.08 {
+        Color::from_rgba(120, 220, 120, 255)
+    } else if rtt < 0.16 {
+        Color::from_rgba(240, 200, 80, 255)
+    } else {
+        Color::from_rgba(240, 90, 80, 255)
+    }
 }
 
 fn demo_setup(map: usize, quality: usize) -> RaceSetup {
@@ -128,7 +149,7 @@ impl App {
         audio.set_volumes(s.master_volume, s.engine_volume, s.effects_volume);
         let demo = Race::new(&demo_setup(0, s.quality));
         let car = profile.car;
-        App {
+        let mut app = App {
             audio,
             controls: Controls::new(),
             screen: Screen::Main,
@@ -161,8 +182,13 @@ impl App {
             autopilot: None,
             quit: false,
             alert,
+            settings_page: 0,
+            binding: None,
+            bind_slot: 0,
             profile,
-        }
+        };
+        app.controls.set_bindings(&app.profile.settings.keys);
+        app
     }
 
     /// Saves the profile; a failure is shown instead of being lost.
@@ -190,17 +216,19 @@ impl App {
 
     pub fn frame(&mut self) {
         let dt = get_frame_time().min(0.1);
-        self.controls.poll(self.profile.settings.deadzone);
+        self.controls.poll(self.profile.settings.deadzone, self.profile.settings.pad_sensitivity);
         self.message.1 += dt;
         self.turn += dt * 0.35;
         if is_key_pressed(KeyCode::F11) {
             self.profile.settings.fullscreen = !self.profile.settings.fullscreen;
-            set_fullscreen(self.profile.settings.fullscreen);
+            self.apply_window();
             self.save();
         }
         self.poll_net(dt);
 
         let nav = if self.editing.is_some() || self.alert.is_some() { Nav::default() } else { self.controls.nav() };
+        // a key being bound is not a menu move
+        let nav = if self.binding.is_some() { Nav::default() } else { nav };
         if self.editing.is_some() {
             self.edit_text();
         }
@@ -294,7 +322,10 @@ impl App {
                     self.garage_cursor = self.profile.garage[self.garage_car].equipped;
                     self.go(Screen::Garage);
                 }
-                (3, Action::Activate) => self.go(Screen::Settings),
+                (3, Action::Activate) => {
+                    self.settings_page = 0;
+                    self.go(Screen::Settings);
+                }
                 (4, Action::Activate) => self.quit = true,
                 _ => {}
             }
@@ -305,18 +336,20 @@ impl App {
 
     fn solo_menu(&mut self, nav: Nav) {
         let s = scale();
-        title("Solo", "Course contre l'IA ou contre-la-montre");
+        title("Solo", "Course contre l'IA, contre-la-montre ou entraînement libre");
         self.money_corner();
-        let tt = self.solo.mode == Mode::TimeTrial;
+        let mode = self.solo.mode;
+        let tt = mode == Mode::TimeTrial;
+        let training = mode == Mode::Training;
         let car = self.profile.car;
         let rows = vec![
-            Row::value("Mode", if tt { "Contre-la-montre" } else { "Course contre l'IA" }),
+            Row::value("Mode", SOLO_MODES.iter().find(|m| m.0 == mode).map_or("", |m| m.1)),
             Row::value("Circuit", all_maps()[self.solo.map].name),
             Row::value("Voiture", all_specs()[car].name),
-            Row::value("Adversaires", self.solo.opponents.to_string()).disabled(tt),
-            Row::value("Difficulté", DIFFICULTIES[self.solo.difficulty].0).disabled(tt),
-            Row::value("Tours", self.solo.laps.to_string()),
-            Row::button("Lancer la course"),
+            Row::value("Adversaires", self.solo.opponents.to_string()).disabled(mode != Mode::Race),
+            Row::value("Difficulté", DIFFICULTIES[self.solo.difficulty].0).disabled(mode != Mode::Race),
+            Row::value("Tours", self.solo.laps.to_string()).disabled(training),
+            Row::button(if training { "Lancer l'entraînement" } else { "Lancer la course" }),
             Row::button("Retour"),
         ];
         let action = self.menu.run(&rows, 60.0 * s, 180.0 * s, 520.0 * s, nav);
@@ -328,7 +361,9 @@ impl App {
         panel(w - pw - 40.0 * s, 590.0 * s, pw, 240.0 * s, 0.7);
         text(&format!("{} · {}", all_specs()[car].name, all_specs()[car].class), w - pw - 20.0 * s, 624.0 * s, 20.0 * s, WHITE);
         draw_stats(&st, None, w - pw - 20.0 * s, 636.0 * s, pw - 40.0 * s);
-        if !tt {
+        if training {
+            text("Conduite libre : ni chrono, ni adversaires, ni gain.", 60.0 * s, 580.0 * s, 20.0 * s, DIM);
+        } else if !tt {
             let prize = race_prize(1, DIFFICULTIES[self.solo.difficulty].3, self.solo.laps);
             text(&format!("Victoire : {}", fmt_money(prize)), 60.0 * s, 580.0 * s, 20.0 * s, Color::new(1.0, 0.85, 0.3, 1.0));
         } else {
@@ -341,7 +376,10 @@ impl App {
         };
         match (i, a) {
             (_, Action::Back) | (7, Action::Activate) => self.go(Screen::Main),
-            (0, _) => self.solo.mode = if tt { Mode::Race } else { Mode::TimeTrial },
+            (0, _) => {
+                let k = SOLO_MODES.iter().position(|m| m.0 == mode).unwrap_or(0) as i32;
+                self.solo.mode = SOLO_MODES[(k + d).rem_euclid(SOLO_MODES.len() as i32) as usize].0;
+            }
             (1, _) => self.solo.map = (self.solo.map as i32 + d).rem_euclid(3) as usize,
             (2, _) => {
                 self.profile.car = (car as i32 + d).rem_euclid(3) as usize;
@@ -512,65 +550,213 @@ impl App {
 
     fn settings(&mut self, nav: Nav) {
         let s = scale();
-        title("Paramètres", "Son, graphismes et commandes");
+        let page = self.settings_page;
+        title("Paramètres", if page == 0 { "Graphismes, son, conduite et touches" } else { SETTINGS_PAGES[page - 1] });
         let st = &self.profile.settings;
         let pct = |v: f32| format!("{:.0} %", v * 100.0);
-        let name = if self.editing == Some(Field::Name) { format!("{}_", self.profile.name) } else { self.profile.name.clone() };
-        let rows = vec![
-            Row::value("Volume général", pct(st.master_volume)),
-            Row::value("Volume moteur", pct(st.engine_volume)),
-            Row::value("Volume effets", pct(st.effects_volume)),
-            Row::value("Qualité graphique", QUALITY[st.quality]),
-            Row::value("Plein écran", if st.fullscreen { "Oui" } else { "Non" }),
-            Row::value("Afficher les i/s", if st.show_fps { "Oui" } else { "Non" }),
-            Row::value("Direction à haute vitesse", match (st.steer_sensitivity * 4.0).round() as i32 { 0 => "Très douce", 1 => "Douce", 2 => "Normale", 3 => "Vive", _ => "Très vive" }),
-            Row::value("Aide au contre-braquage", pct(st.assist)),
-            Row::value("Zone morte manette", pct(st.deadzone)),
-            Row::button(format!("Nom du pilote : {name}")),
-            Row::button("Retour"),
-        ];
-        let action = self.menu.run(&rows, 60.0 * s, 180.0 * s, 620.0 * s, nav);
-        let help = [
-            "Direction : à quel point elle reste vive à haute vitesse (progressive).",
-            "Aide : contre-braque un peu pour vous quand l'arrière glisse.",
-            "Commandes : Z/W/↑ accélérer, S/↓ freiner et reculer, Q/A/D/←/→ tourner,",
-            "Espace frein à main, C caméra, R replacer la voiture, Échap pause.",
-            "Manette : gâchettes RT/LT, stick gauche, A frein à main, Y caméra.",
-        ];
+        let yes = |b: bool| if b { "Oui" } else { "Non" };
+        let rows: Vec<Row> = match page {
+            0 => SETTINGS_PAGES.iter().map(|p| Row::button(*p)).chain([Row::button("Retour")]).collect(),
+            1 => {
+                let (rw, rh) = RESOLUTIONS[st.resolution];
+                vec![
+                    Row::value("Qualité graphique", QUALITY[st.quality]),
+                    Row::value("Résolution (fenêtre)", format!("{rw} × {rh}")),
+                    Row::value("Plein écran", yes(st.fullscreen)),
+                    Row::value("Champ de vision", format!("{:.0}°", st.fov)),
+                    Row::value("Distance d'affichage", VIEW_DISTANCES[st.view_distance]),
+                    Row::value("Afficher les i/s", yes(st.show_fps)),
+                    Row::button("Retour"),
+                ]
+            }
+            2 => vec![
+                Row::value("Volume général", pct(st.master_volume)),
+                Row::value("Volume moteur", pct(st.engine_volume)),
+                Row::value("Volume effets", pct(st.effects_volume)),
+                Row::button("Retour"),
+            ],
+            3 => vec![
+                Row::value("Direction à haute vitesse", match (st.steer_sensitivity * 4.0).round() as i32 {
+                    0 => "Très douce",
+                    1 => "Douce",
+                    2 => "Normale",
+                    3 => "Vive",
+                    _ => "Très vive",
+                }),
+                Row::value("Aide au contre-braquage", pct(st.assist)),
+                Row::value("Sensibilité du stick", pct(st.pad_sensitivity)),
+                Row::value("Zone morte manette", pct(st.deadzone)),
+                Row::button("Retour"),
+            ],
+            4 => {
+                let mut rows: Vec<Row> = ACTIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(a, (id, label))| {
+                        let keys = st.keys.get(*id).cloned().unwrap_or_default();
+                        let value = if self.binding.map(|(b, _)| b) == Some(a) {
+                            "Appuyez sur une touche...".to_string()
+                        } else {
+                            (0..MAX_KEYS)
+                                .map(|k| {
+                                    let name = keys.get(k).map_or("—", |n| key_label(n));
+                                    if self.menu.sel == a && k == self.bind_slot { format!("[{name}]") } else { name.to_string() }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("  ")
+                        };
+                        Row::value(*label, value)
+                    })
+                    .collect();
+                rows.push(Row::button("Touches par défaut"));
+                rows.push(Row::button("Retour"));
+                rows
+            }
+            _ => {
+                let name = if self.editing == Some(Field::Name) { format!("{}_", self.profile.name) } else { self.profile.name.clone() };
+                vec![Row::button(format!("Nom du pilote : {name}")), Row::button("Retour")]
+            }
+        };
+        let last = rows.len() - 1;
+
+        // keys page: Entrée waits for a key, Suppr clears the slot, ←/→ pick the slot
+        let mut nav = nav;
+        if page == 4 {
+            if let Some((a, slot)) = self.binding {
+                if is_key_pressed(KeyCode::Escape) {
+                    self.binding = None;
+                } else if let Some(name) = pressed_key_name() {
+                    self.bind_key(a, slot, name);
+                    self.binding = None;
+                }
+                nav = Nav::default();
+            } else if self.menu.sel < ACTIONS.len() {
+                if nav.ok {
+                    self.binding = Some((self.menu.sel, self.bind_slot));
+                    nav.ok = false;
+                }
+                if is_key_pressed(KeyCode::Delete) {
+                    let id = ACTIONS[self.menu.sel].0;
+                    if let Some(list) = self.profile.settings.keys.get_mut(id) {
+                        if self.bind_slot < list.len() {
+                            list.remove(self.bind_slot);
+                        }
+                    }
+                    self.controls.set_bindings(&self.profile.settings.keys);
+                    self.save();
+                }
+            }
+        }
+
+        let action = self.menu.run(&rows, 60.0 * s, 180.0 * s, 720.0 * s, nav);
+        let help: &[&str] = match page {
+            1 => &["Qualité : densité du décor et lissage (la qualité de l'antialiasing s'applique au prochain lancement).", "Distance d'affichage : brouillard et décor lointain ; plus courte, plus fluide."],
+            3 => &["Direction : à quel point elle reste vive à haute vitesse (progressive).", "Aide : contre-braque un peu pour vous quand l'arrière glisse.", "Stick : 50 % = linéaire ; moins = plus doux au centre ; plus = plus vif."],
+            4 => &["Entrée : changer la touche choisie   ·   ← → : choisir l'emplacement   ·   Suppr : effacer", "Échap met toujours en pause. Une touche déjà utilisée est retirée de l'autre action.", "Manette : gâchettes RT/LT, stick gauche, A frein à main, Y caméra, Select replacer."],
+            _ => &[],
+        };
         for (k, l) in help.iter().enumerate() {
             text(l, 60.0 * s, 720.0 * s + k as f32 * 24.0 * s, 17.0 * s, DIM);
         }
         let Some((i, a)) = action else { return };
-        let d = if let Action::Adjust(d) = a { d as f32 } else { 0.0 };
-        let st = &mut self.profile.settings;
-        match (i, a) {
-            (_, Action::Back) | (10, Action::Activate) => {
+        let back = a == Action::Back || (i == last && a == Action::Activate);
+        if page == 0 {
+            if back {
                 self.save();
                 self.go(Screen::Main);
-                return;
+            } else if a == Action::Activate {
+                self.settings_page = i + 1;
+                self.menu = Menu::new();
             }
-            (0, _) => st.master_volume = (st.master_volume + d * 0.1).clamp(0.0, 1.0),
-            (1, _) => st.engine_volume = (st.engine_volume + d * 0.1).clamp(0.0, 1.0),
-            (2, _) => st.effects_volume = (st.effects_volume + d * 0.1).clamp(0.0, 1.0),
-            (3, _) => {
-                st.quality = (st.quality as i32 + d as i32).clamp(0, 2) as usize;
+            return;
+        }
+        if back {
+            self.save();
+            self.binding = None;
+            self.settings_page = 0;
+            self.menu = Menu::new();
+            self.menu.sel = page - 1;
+            return;
+        }
+        let d = if let Action::Adjust(d) = a { d } else { 0 };
+        let df = d as f32;
+        let st = &mut self.profile.settings;
+        match (page, i) {
+            (1, 0) => {
+                st.quality = (st.quality as i32 + d).clamp(0, 2) as usize;
                 self.demo = Race::new(&demo_setup(self.demo_map, st.quality));
                 self.demo.clock = 0.0;
             }
-            (4, _) => {
-                st.fullscreen = !st.fullscreen;
-                set_fullscreen(st.fullscreen);
+            (1, 1) => {
+                st.resolution = (st.resolution as i32 + d).clamp(0, RESOLUTIONS.len() as i32 - 1) as usize;
+                self.apply_window();
             }
-            (5, _) => st.show_fps = !st.show_fps,
-            (6, _) => st.steer_sensitivity = (st.steer_sensitivity + d * 0.25).clamp(0.0, 1.0),
-            (7, _) => st.assist = (st.assist + d * 0.25).clamp(0.0, 1.0),
-            (8, _) => st.deadzone = (st.deadzone + d * 0.02).clamp(0.0, 0.4),
-            (9, Action::Activate) => self.editing = Some(Field::Name),
+            (1, 2) => {
+                st.fullscreen = !st.fullscreen;
+                self.apply_window();
+            }
+            (1, 3) => st.fov = (st.fov + df * 5.0).clamp(45.0, 90.0),
+            (1, 4) => st.view_distance = (st.view_distance as i32 + d).clamp(0, 2) as usize,
+            (1, 5) => st.show_fps = !st.show_fps,
+            (2, 0) => st.master_volume = (st.master_volume + df * 0.1).clamp(0.0, 1.0),
+            (2, 1) => st.engine_volume = (st.engine_volume + df * 0.1).clamp(0.0, 1.0),
+            (2, 2) => st.effects_volume = (st.effects_volume + df * 0.1).clamp(0.0, 1.0),
+            (3, 0) => st.steer_sensitivity = (st.steer_sensitivity + df * 0.25).clamp(0.0, 1.0),
+            (3, 1) => st.assist = (st.assist + df * 0.25).clamp(0.0, 1.0),
+            (3, 2) => st.pad_sensitivity = (st.pad_sensitivity + df * 0.1).clamp(0.0, 1.0),
+            (3, 3) => st.deadzone = (st.deadzone + df * 0.02).clamp(0.0, 0.4),
+            (4, k) if k < ACTIONS.len() => {
+                // ←/→ (or a click on either side) moves between the key slots
+                self.bind_slot = (self.bind_slot as i32 + d).clamp(0, MAX_KEYS as i32 - 1) as usize;
+                return;
+            }
+            (4, k) if k == ACTIONS.len() => {
+                st.keys = default_keys();
+                self.controls.set_bindings(&st.keys);
+                self.say("Touches par défaut rétablies");
+            }
+            (5, 0) if a == Action::Activate => self.editing = Some(Field::Name),
             _ => {}
         }
         let st = &self.profile.settings;
         self.audio.set_volumes(st.master_volume, st.engine_volume, st.effects_volume);
         self.save();
+    }
+
+    /// Puts key `name` in `slot` of `action`; it leaves any other action that had it.
+    fn bind_key(&mut self, action: usize, slot: usize, name: &str) {
+        let mut taken_from = None;
+        for (k, (id, label)) in ACTIONS.iter().enumerate() {
+            if let Some(list) = self.profile.settings.keys.get_mut(*id) {
+                if let Some(pos) = list.iter().position(|n| n == name) {
+                    list.remove(pos);
+                    if k != action {
+                        taken_from = Some(*label);
+                    }
+                }
+            }
+        }
+        let list = self.profile.settings.keys.entry(ACTIONS[action].0.to_string()).or_default();
+        if slot < list.len() {
+            list[slot] = name.to_string();
+        } else {
+            list.push(name.to_string());
+        }
+        self.controls.set_bindings(&self.profile.settings.keys);
+        self.save();
+        if let Some(label) = taken_from {
+            self.say(format!("{} retirée de « {label} »", key_label(name)));
+        }
+    }
+
+    /// Window size and fullscreen from the settings.
+    fn apply_window(&mut self) {
+        let st = &self.profile.settings;
+        set_fullscreen(st.fullscreen);
+        if !st.fullscreen {
+            let (w, h) = RESOLUTIONS[st.resolution];
+            request_new_screen_size(w as f32, h as f32);
+        }
     }
 
     fn edit_text(&mut self) {
@@ -643,16 +829,13 @@ impl App {
                 }
             }
             (3, Action::Activate) => {
+                // the connection comes up in the background: the lobby shows "Connexion..."
                 let car = self.profile.car;
-                match Client::connect(&self.profile.last_host, &self.profile.name, car, self.profile.garage[car].color) {
-                    Ok(c) => {
-                        self.save();
-                        self.lobby_players.clear();
-                        self.net = Some(Net::Client(c));
-                        self.go(Screen::Lobby);
-                    }
-                    Err(e) => self.say(e),
-                }
+                let c = Client::connect(&self.profile.last_host, &self.profile.name, car, self.profile.garage[car].color);
+                self.save();
+                self.lobby_players.clear();
+                self.net = Some(Net::Client(c));
+                self.go(Screen::Lobby);
             }
             _ => {}
         }
@@ -694,9 +877,21 @@ impl App {
             let me = self.net.as_ref().and_then(|n| n.my_id()) == Some(p.id);
             text(&format!("{}{}", p.name, if p.id == 0 { "  (hôte)" } else { "" }), 100.0 * s, y, 19.0 * s, if me { WHITE } else { DIM });
             text_right(all_specs()[p.car.min(2)].name, 560.0 * s, y, 17.0 * s, DIM);
+            // the host sees each player's round trip
+            if let Some(rtt) = match &self.net {
+                Some(Net::Host(h)) => h.peer_rtt(p.id),
+                _ => None,
+            } {
+                text_right(&format!("{:.0} ms", rtt * 1000.0), 440.0 * s, y, 17.0 * s, ping_color(rtt));
+            }
         }
         if self.lobby_players.is_empty() {
-            text("Connexion...", 80.0 * s, top + 64.0 * s, 19.0 * s, DIM);
+            text(&format!("Connexion à {}...", self.profile.last_host), 80.0 * s, top + 64.0 * s, 19.0 * s, DIM);
+        }
+        if let Some(Net::Client(c)) = &self.net {
+            if let Some(rtt) = c.rtt {
+                text(&format!("Ping vers l'hôte : {:.0} ms", rtt * 1000.0), 60.0 * s, 370.0 * s, 19.0 * s, ping_color(rtt));
+            }
         }
         let w = screen_width();
         let pw = (w - 700.0 * s).clamp(300.0 * s, 620.0 * s);
@@ -761,6 +956,13 @@ impl App {
                     if !matches!(self.net, Some(Net::Host(_))) {
                         self.lobby_map = map;
                         self.lobby_laps = laps;
+                        // the host is back in the lobby: its race is over, this one too
+                        if self.screen == Screen::Race && self.race.as_ref().is_some_and(|r| r.mode == Mode::Online) {
+                            let map_index = self.race.as_ref().map_or(0, |r| all_maps().iter().position(|m| std::ptr::eq(m, r.world.map)).unwrap_or(0));
+                            self.finish_race(map_index);
+                            self.say("L'hôte a clos la course");
+                            return;
+                        }
                     }
                 }
                 NetEvent::Joined(id) => {
@@ -769,15 +971,22 @@ impl App {
                     }
                 }
                 NetEvent::Start { players, map, laps } => {
-                    if self.screen == Screen::Lobby || self.screen == Screen::Results {
+                    // also from the race screen: a player still on the track (or waiting
+                    // for the others) must not miss the next race
+                    if matches!(self.screen, Screen::Lobby | Screen::Results | Screen::Race) {
                         self.lobby_map = map;
                         self.lobby_laps = laps;
                         self.start_online(players, map, laps);
+                        // the start left the host half a round trip ago: same lights as the host
+                        if let (Some(Net::Client(c)), Some(r)) = (&self.net, self.race.as_mut()) {
+                            r.clock += c.one_way();
+                        }
+                        return;
                     }
                 }
-                NetEvent::State(Msg::State { id, x, z, h, vx, vz, yaw, steer, cp, brake, slide }) => {
+                NetEvent::State(Msg::State { id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts }) => {
                     if let Some(r) = self.race.as_mut() {
-                        r.apply_remote(id, NetState { pos: vec2(x, z), vel: vec2(vx, vz), heading: h, yaw_rate: yaw, steer, braking: brake, slide, progress: cp, age: 0.0 });
+                        r.apply_remote(id, NetState { pos: vec2(x, z), vel: vec2(vx, vz), heading: h, yaw_rate: yaw, steer, braking: brake, slide, progress: cp, ts });
                     }
                 }
                 NetEvent::State(_) => {}
@@ -797,7 +1006,7 @@ impl App {
                     return;
                 }
                 NetEvent::Disconnected(reason) => {
-                    self.leave_online(Some(format!("Déconnecté : {reason}")));
+                    self.leave_online(Some(reason));
                     return;
                 }
             }
@@ -805,10 +1014,11 @@ impl App {
         // send our car 20 times a second
         if let (Some(net), Some(race)) = (self.net.as_ref(), self.race.as_ref()) {
             self.send_timer += dt;
-            if self.send_timer >= 0.05 {
-                self.send_timer = 0.0;
+            if self.send_timer >= SEND_EVERY {
+                // keep the pace whatever the frame rate, without bursts after a slow frame
+                self.send_timer = (self.send_timer - SEND_EVERY).min(SEND_EVERY);
                 if let (Some(id), Some(st)) = (net.my_id(), race.local_state()) {
-                    net.send(&Msg::State { id, x: st.pos.x, z: st.pos.y, h: st.heading, vx: st.vel.x, vz: st.vel.y, yaw: st.yaw_rate, steer: st.steer, cp: st.progress, brake: st.braking, slide: st.slide });
+                    net.send(&Msg::State { id, x: st.pos.x, z: st.pos.y, h: st.heading, vx: st.vel.x, vz: st.vel.y, yaw: st.yaw_rate, steer: st.steer, cp: st.progress, brake: st.braking, slide: st.slide, ts: st.ts });
                 }
             }
         }
@@ -831,10 +1041,9 @@ impl App {
 
     fn start_solo(&mut self) {
         let mut entrants = Vec::new();
-        let tt = self.solo.mode == Mode::TimeTrial;
         let me = self.me(Driver::Player);
         let my_paint = me.paint;
-        if !tt {
+        if self.solo.mode == Mode::Race {
             let (_, skill, level, _) = DIFFICULTIES[self.solo.difficulty];
             let mut paints = (0..PAINTS.len()).filter(|&p| p != my_paint);
             for k in 0..self.solo.opponents {
@@ -871,7 +1080,11 @@ impl App {
         self.begin(Race::new(&setup));
     }
 
-    fn begin(&mut self, race: Race) {
+    fn begin(&mut self, mut race: Race) {
+        race.fov = self.profile.settings.fov;
+        race.world.view = crate::world::VIEW_DISTANCES[self.profile.settings.view_distance.min(2)];
+        let first = |id: &str| self.profile.settings.keys.get(id).and_then(|l| l.first()).map_or("—", |n| key_label(n)).to_string();
+        race.key_hints = (first("camera"), first("respawn"));
         self.race = Some(race);
         self.hud = Hud::new();
         self.paused = false;
@@ -984,7 +1197,15 @@ impl App {
         if online {
             text_center("En ligne, la course continue pendant la pause", screen_width() * 0.5, 268.0 * s, 18.0 * s, DIM);
         }
-        let rows = vec![Row::button("Reprendre"), Row::button("Recommencer").disabled(online), Row::button(if online { "Quitter la partie" } else { "Abandonner" })];
+        let training = self.race.as_ref().is_some_and(|r| r.mode == Mode::Training);
+        let quit = if online {
+            "Quitter la partie"
+        } else if training {
+            "Quitter l'entraînement"
+        } else {
+            "Abandonner"
+        };
+        let rows = vec![Row::button("Reprendre"), Row::button("Recommencer").disabled(online), Row::button(quit)];
         let nav = self.controls.nav();
         let w = 420.0 * s;
         // Échap is read by race_keys to close the pause, not as "back" here
@@ -994,7 +1215,7 @@ impl App {
                 (0, Action::Activate) => self.paused = false,
                 (1, Action::Activate) => {
                     self.paused = false;
-                    if self.race.as_ref().is_some_and(|r| r.mode == Mode::TimeTrial || r.mode == Mode::Race) {
+                    if self.race.as_ref().is_some_and(|r| r.mode != Mode::Online) {
                         self.start_solo();
                     }
                 }
@@ -1034,6 +1255,8 @@ impl App {
                 lines.push(format!("{} place ({}) : {}", ordinal(position), DIFFICULTIES[self.solo.difficulty].0, fmt_money(p)));
                 p
             }
+            // training never ends by itself; nothing to pay
+            Mode::Training => 0,
             Mode::Online => {
                 if race.entrants.len() >= 2 {
                     let p = race_prize(position, 1.0, race.laps);
@@ -1175,7 +1398,28 @@ impl App {
                 None
             }
             1960 => Some("results"),
-            1970 => Some("end"),
+            1970 => {
+                self.go(Screen::Settings);
+                self.settings_page = 4;
+                self.menu.sel = 2;
+                self.bind_slot = 1;
+                None
+            }
+            2000 => Some("settings-keys"),
+            2010 => {
+                self.go(Screen::Settings);
+                self.settings_page = 1;
+                None
+            }
+            2040 => Some("settings-graphics"),
+            2050 => {
+                self.solo.mode = Mode::Training;
+                self.solo.map = 1;
+                self.start_solo();
+                None
+            }
+            2400 => Some("training"),
+            2410 => Some("end"),
             _ => None,
         }
     }

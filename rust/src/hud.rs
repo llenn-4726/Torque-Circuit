@@ -22,6 +22,8 @@ struct Popup {
 pub struct Hud {
     popups: Vec<Popup>,
     go_timer: f32,
+    /// training: highest speed reached (km/h)
+    top_speed: f32,
 }
 
 /// "1er", "2e", "3e"...
@@ -31,7 +33,7 @@ pub fn ordinal(n: usize) -> String {
 
 impl Hud {
     pub fn new() -> Hud {
-        Hud { popups: Vec::new(), go_timer: 0.0 }
+        Hud { popups: Vec::new(), go_timer: 0.0, top_speed: 0.0 }
     }
 
     fn popup(&mut self, text: impl Into<String>, color: Color) {
@@ -49,6 +51,7 @@ impl Hud {
         self.popups.retain(|p| p.age < 2.2);
         self.go_timer += dt;
         let Some(me) = race.player else { return };
+        self.top_speed = self.top_speed.max(race.entrants[me].car.speed() * 3.6);
         for ev in &race.events {
             match ev {
                 RaceEvent::Go => self.go_timer = 0.0,
@@ -84,8 +87,24 @@ impl Hud {
         let e = &race.entrants[me];
         let accent = map_accent(race.world.map);
 
-        // --- top left: position, lap, times
         let pw = 300.0 * s;
+        if race.mode == Mode::Training {
+            self.draw_training(race, me, accent, s, pw);
+            self.draw_minimap(race, w - 250.0 * s, 16.0 * s, 234.0 * s);
+            self.draw_speedometer(race, w - 160.0 * s, h - 150.0 * s, 125.0 * s);
+            if e.wrong_way {
+                text_center("SENS INVERSE", w * 0.5, h * 0.6, 46.0 * s, RED);
+            } else if e.off_road && e.car.speed() > 3.0 && !race.world.map.barriers {
+                text_center("HORS PISTE", w * 0.5, h * 0.6, 36.0 * s, GOLD);
+            }
+            text(&format!("Échap : menu   {} : caméra ({})   {} : replacer", race.key_hints.0, crate::race::CAMERA_NAMES[race.cam_mode], race.key_hints.1), 18.0 * s, h - 16.0 * s, 16.0 * s, with_alpha(WHITE, 0.55));
+            if show_fps {
+                text_right(&format!("{} i/s", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
+            }
+            return;
+        }
+
+        // --- top left: position, lap, times
         panel(16.0 * s, 16.0 * s, pw, 170.0 * s, 0.55);
         let x = 30.0 * s;
         if race.mode == Mode::TimeTrial {
@@ -176,9 +195,28 @@ impl Hud {
             }
         }
 
-        text(&format!("Échap : pause   C : caméra ({})   R : replacer", crate::race::CAMERA_NAMES[race.cam_mode]), 18.0 * s, h - 16.0 * s, 16.0 * s, with_alpha(WHITE, 0.55));
+        text(&format!("Échap : pause   {} : caméra ({})   {} : replacer", race.key_hints.0, crate::race::CAMERA_NAMES[race.cam_mode], race.key_hints.1), 18.0 * s, h - 16.0 * s, 16.0 * s, with_alpha(WHITE, 0.55));
         if show_fps {
             text_right(&format!("{} i/s", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
+        }
+    }
+
+    /// Training: no clock, only what helps to feel the car.
+    fn draw_training(&self, race: &Race, me: usize, accent: Color, s: f32, pw: f32) {
+        let e = &race.entrants[me];
+        panel(16.0 * s, 16.0 * s, pw, 170.0 * s, 0.55);
+        let x = 30.0 * s;
+        text("ENTRAÎNEMENT", x, 50.0 * s, 24.0 * s, accent);
+        let rows = [
+            ("VITESSE", format!("{:.0} km/h", e.car.speed() * 3.6)),
+            ("VITESSE MAX", format!("{:.0} km/h", self.top_speed)),
+            ("DÉRIVE", format!("{:.0}°", if e.car.speed() > 3.0 { e.car.slip_angle().abs().to_degrees() } else { 0.0 })),
+            ("ACCÉL. LATÉRALE", format!("{:.2} g", e.car.accel_lat.abs() / 9.81)),
+        ];
+        for (k, (label, value)) in rows.iter().enumerate() {
+            let y = (102.0 + k as f32 * 22.0) * s;
+            text(label, x, y, 18.0 * s, with_alpha(WHITE, 0.75));
+            text_right(value, 16.0 * s + pw - 14.0 * s, y, 20.0 * s, WHITE);
         }
     }
 

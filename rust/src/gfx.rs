@@ -3,9 +3,9 @@
 //! Port twin: ../csharp/Gfx.cs.
 
 use crate::maps::{Lighting, Rgb};
-use macroquad::miniquad::PipelineParams;
+use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Comparison, Equation, PipelineParams, UniformType};
 use macroquad::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
 
 pub fn rgb(c: Rgb) -> Color {
@@ -24,34 +24,136 @@ pub fn to3(p: Vec2, y: f32) -> Vec3 {
     vec3(p.x, y, p.y)
 }
 
-/// Flat lighting: one directional "sun" (or moon) plus ambient light.
+/// Flat lighting: one directional "sun" (or moon) plus an ambient light
+/// that comes from the sky above and from the ground below (hemisphere).
 #[derive(Clone, Copy)]
 pub struct Light {
     pub ambient: f32,
     pub sun: f32,
     pub dir: Vec3,
     pub color: Vec3,
+    /// ambient tint of faces looking up, and of faces looking down
+    pub sky: Vec3,
+    pub ground: Vec3,
+}
+
+/// A colour's hue at full strength, a third of the way from white.
+fn tint(c: Rgb) -> Vec3 {
+    let v = vec3(c.0 as f32, c.1 as f32, c.2 as f32);
+    let v = v / v.max_element().max(1.0);
+    Vec3::ONE + (v - Vec3::ONE) * 0.35
 }
 
 impl Light {
     pub fn from_map(l: &Lighting) -> Light {
-        Light { ambient: l.ambient, sun: l.sun, dir: Vec3::from(l.sun_dir).normalize(), color: Vec3::from(l.sun_color) }
+        Light { ambient: l.ambient, sun: l.sun, dir: Vec3::from(l.sun_dir).normalize(), color: Vec3::from(l.sun_color), sky: Vec3::ONE, ground: Vec3::ONE }
+    }
+
+    /// Ambient light tinted by the sky above and the ground below.
+    pub fn hemisphere(self, sky: Rgb, ground: Rgb) -> Light {
+        Light { sky: tint(sky), ground: tint(ground) * 0.85, ..self }
     }
 
     /// Light used by the menus (garage turntable).
     pub fn studio() -> Light {
-        Light { ambient: 0.55, sun: 0.5, dir: vec3(0.4, 0.8, 0.45).normalize(), color: Vec3::ONE }
+        Light { ambient: 0.55, sun: 0.5, dir: vec3(0.4, 0.8, 0.45).normalize(), color: Vec3::ONE, sky: Vec3::ONE, ground: Vec3::ONE }
     }
 
     pub fn shade(&self, c: Color, n: Vec3) -> Color {
         let d = self.sun * n.dot(self.dir).max(0.0);
+        let amb = (self.ground + (self.sky - self.ground) * (n.y * 0.5 + 0.5)) * self.ambient;
         Color::new(
-            (c.r * (self.ambient + d * self.color.x)).min(1.0),
-            (c.g * (self.ambient + d * self.color.y)).min(1.0),
-            (c.b * (self.ambient + d * self.color.z)).min(1.0),
+            (c.r * (amb.x + d * self.color.x)).min(1.0),
+            (c.g * (amb.y + d * self.color.y)).min(1.0),
+            (c.b * (amb.z + d * self.color.z)).min(1.0),
             c.a,
         )
     }
+}
+
+/// Distance fog: the world fades into the horizon colour from `start` to
+/// `end` metres, up to `max` (far mountains stay as hazy outlines).
+#[derive(Clone, Copy)]
+pub struct Fog {
+    pub color: Color,
+    pub start: f32,
+    pub end: f32,
+    pub max: f32,
+}
+
+const FOG_VERTEX: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+varying lowp vec4 color;
+varying lowp vec2 uv;
+varying highp float dist;
+uniform mat4 Model;
+uniform mat4 Projection;
+uniform vec3 fog_cam;
+void main() {
+    vec4 world = Model * vec4(position, 1.0);
+    gl_Position = Projection * world;
+    color = color0 / 255.0;
+    uv = texcoord;
+    dist = length(world.xyz - fog_cam);
+}
+"#;
+
+const FOG_FRAGMENT: &str = r#"#version 100
+precision mediump float;
+varying lowp vec4 color;
+varying lowp vec2 uv;
+varying highp float dist;
+uniform sampler2D Texture;
+uniform vec4 fog_color;
+uniform vec3 fog_range;
+void main() {
+    vec4 c = color * texture2D(Texture, uv);
+    float f = clamp((dist - fog_range.x) / max(fog_range.y - fog_range.x, 1.0), 0.0, 1.0) * fog_range.z;
+    gl_FragColor = vec4(mix(c.rgb, fog_color.rgb, f), c.a);
+}
+"#;
+
+thread_local! {
+    static FOG: RefCell<Option<Option<Material>>> = const { RefCell::new(None) };
+}
+
+/// Draws what follows with distance fog (until fog_off). Flush the batch first.
+pub fn fog_on(fog: &Fog, cam: Vec3) {
+    FOG.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let material = slot.get_or_insert_with(|| {
+            load_material(
+                ShaderSource::Glsl { vertex: FOG_VERTEX, fragment: FOG_FRAGMENT },
+                MaterialParams {
+                    uniforms: vec![
+                        UniformDesc::new("fog_cam", UniformType::Float3),
+                        UniformDesc::new("fog_color", UniformType::Float4),
+                        UniformDesc::new("fog_range", UniformType::Float3),
+                    ],
+                    pipeline_params: PipelineParams {
+                        depth_write: true,
+                        depth_test: Comparison::LessOrEqual,
+                        color_blend: Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha))),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .ok()
+        });
+        if let Some(m) = material {
+            m.set_uniform("fog_cam", [cam.x, cam.y, cam.z]);
+            m.set_uniform("fog_color", [fog.color.r, fog.color.g, fog.color.b, 1.0]);
+            m.set_uniform("fog_range", [fog.start, fog.end, fog.max]);
+            gl_use_material(m);
+        }
+    });
+}
+
+pub fn fog_off() {
+    gl_use_default_material();
 }
 
 const MAX_VERTS: usize = 8000;
@@ -121,6 +223,18 @@ impl Batch {
         let base = self.mesh.vertices.len() as u16;
         for v in p {
             self.mesh.vertices.push(Vertex::new2(v, Vec2::ZERO, c));
+        }
+        self.mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// Quad with one colour per corner (smooth shading).
+    pub fn quad_colors(&mut self, p: [Vec3; 4], c: [Color; 4]) {
+        if self.mesh.vertices.len() + 4 > MAX_VERTS || self.mesh.indices.len() + 6 > MAX_INDICES {
+            self.flush();
+        }
+        let base = self.mesh.vertices.len() as u16;
+        for k in 0..4 {
+            self.mesh.vertices.push(Vertex::new2(p[k], Vec2::ZERO, c[k]));
         }
         self.mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }

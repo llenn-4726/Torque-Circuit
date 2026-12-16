@@ -10,7 +10,8 @@ using static TorqueCircuit.Gfx;
 
 namespace TorqueCircuit;
 
-public enum Mode { TimeTrial, Race, Online }
+/// <summary>Training: free driving, no opponents, no countdown, no clock, no laps.</summary>
+public enum Mode { TimeTrial, Race, Online, Training }
 
 public enum Driver
 {
@@ -35,13 +36,13 @@ public sealed class RaceSetup
     public int Quality;
 }
 
-/// <summary>Last network state of a remote car, and when it arrived.</summary>
+/// <summary>A network state of a remote car; Ts is the sender's race clock.</summary>
 public struct NetState
 {
     public Vector2 Pos, Vel;
     public float Heading, YawRate, Steer;
     public bool Braking;
-    public float Slide, Progress, Age;
+    public float Slide, Progress, Ts;
 }
 
 public sealed class Entrant
@@ -60,6 +61,10 @@ public sealed class Entrant
     public readonly Vector2?[] LastSkid = new Vector2?[2];
     public float SmokeAcc;
     public NetState? Net;
+    /// <summary>remote car: its last states, oldest first</summary>
+    public readonly List<NetState> Snaps = [];
+    /// <summary>remote car: this computer's clock minus the sender's, as low as seen</summary>
+    public float? ClockOffset;
     /// <summary>rough top speed (km/h), for the gear and rev display</summary>
     public float TopKmh;
 
@@ -127,6 +132,10 @@ public sealed class Race : IDisposable
     public readonly List<RaceEvent> Events = [];
     public Camera3D Camera;
     public int CamMode;
+    /// <summary>camera field of view at rest (degrees), from the settings</summary>
+    public float Fov = 55f;
+    /// <summary>labels of the camera and "back on the road" keys, for the HUD</summary>
+    public (string camera, string respawn) KeyHints = ("C", "R");
     float camYaw;
     // demo camera: which car it follows and for how long
     int demoFocus;
@@ -144,6 +153,7 @@ public sealed class Race : IDisposable
         World = new World(setup.Map, setup.Quality, gpu);
         Mode = setup.Mode;
         Laps = setup.Laps;
+        if (Mode == Mode.Training) Clock = 0f;
         var track = World.Track;
         for (int slot = 0; slot < setup.Entrants.Count; slot++)
         {
@@ -293,17 +303,15 @@ public sealed class Race : IDisposable
             accumulator -= PhysicsDt;
         }
 
-        // remote cars: dead reckoning from their last state, eased in
+        // remote cars: played InterpDelay in the past, between two known states
         foreach (var e in Entrants)
         {
-            if (e.Net is not { } net) continue;
-            net.Age += dt;
-            e.Net = net;
-            var target = net.Pos + net.Vel * MathF.Min(net.Age, 0.5f);
-            float k = 1f - MathF.Exp(-dt * 12f);
+            if (e.Net is not { } net || e.ClockOffset is not float offset) continue;
+            var (target, h) = SampleRemote(e.Snaps, Clock - offset - InterpDelay);
+            // a light easing hides the small corrections when a late state lands
+            float k = 1f - MathF.Exp(-dt * 25f);
             e.Car.Pos += (target - e.Car.Pos) * k;
             if (Vector2.Distance(e.Car.Pos, target) > 12f) e.Car.Pos = target;
-            float h = net.Heading + net.YawRate * MathF.Min(net.Age, 0.5f);
             e.Car.Heading += AiDriver.WrapAngle(h - e.Car.Heading) * k;
             e.Car.Vel = net.Vel;
             e.Car.YawRate = net.YawRate;
@@ -340,7 +348,8 @@ public sealed class Race : IDisposable
             if (rel < 10 && e.Tp.Dist < width * 0.5f + 14f)
             {
                 e.LastCpIndex = cpIndex;
-                if (e.NextCp == 0)
+                // training: checkpoints only say where "R" puts the car back
+                if (Mode != Mode.Training && e.NextCp == 0)
                 {
                     if (!e.Started) e.Started = true;
                     else
@@ -603,9 +612,8 @@ public sealed class Race : IDisposable
         camYaw += AiDriver.WrapAngle(desired - camYaw) * (1f - MathF.Exp(-dt * 5f));
         var back = new Vector3(MathF.Sin(camYaw), 0f, MathF.Cos(camYaw));
         var fwd = To3(e.Car.Forward, 0f);
-        float fov = 55f + MathF.Min(speed * 3.6f * 0.05f, 14f);
-        var body = Cars.Specs[e.Setup.Car].Model[0];
-        float tall = body.Size.Y + body.Center.Y;
+        float fov = Fov + MathF.Min(speed * 3.6f * 0.05f, 14f);
+        float tall = Cars.Specs[e.Setup.Car].Model.Deck();
         int mode = Player is null ? 1 : CamMode;
         var (position, target) = mode switch
         {
@@ -623,11 +631,16 @@ public sealed class Race : IDisposable
     /// <summary>Applies a state received for a remote car.</summary>
     public void ApplyRemote(byte netId, NetState s)
     {
-        if (RemoteById(netId) is { } e)
-        {
-            s.Age = 0f;
-            e.Net = s;
-        }
+        if (RemoteById(netId) is not { } e) return;
+        // how far behind the sender this computer's clock runs, transit included:
+        // the lowest value seen (the least delayed state), drifting up slowly
+        float sample = Clock - s.Ts;
+        e.ClockOffset = e.ClockOffset is float o && sample >= o ? o + (sample - o) * 0.02f : sample;
+        // the sender's clock went back (a new race): start over
+        if (e.Snaps.Count > 0 && s.Ts <= e.Snaps[^1].Ts) e.Snaps.Clear();
+        e.Snaps.Add(s);
+        if (e.Snaps.Count > SnapsKept) e.Snaps.RemoveRange(0, e.Snaps.Count - SnapsKept);
+        e.Net = s;
     }
 
     /// <summary>The host's official finish time for a player, this computer's player included:
@@ -656,6 +669,8 @@ public sealed class Race : IDisposable
             net.Vel = Vector2.Zero;
             e.Net = net;
         }
+        // the car stops where it was last seen
+        if (e.Snaps.Count > 0) e.Snaps[^1] = e.Snaps[^1] with { Vel = Vector2.Zero, YawRate = 0f };
         e.Setup.Name = $"{e.Setup.Name} (parti)";
         e.FinishTime ??= float.MaxValue;
     }
@@ -668,8 +683,44 @@ public sealed class Race : IDisposable
         {
             Pos = e.Car.Pos, Vel = e.Car.Vel, Heading = e.Car.Heading, YawRate = e.Car.YawRate,
             Steer = e.Car.Steer, Braking = e.Input.Brake > 0.1f || e.Input.Handbrake,
-            Slide = e.Car.RearSlide, Progress = e.Progress(N),
+            Slide = e.Car.RearSlide, Progress = e.Progress(N), Ts = Clock,
         };
+    }
+
+    /// <summary>Remote cars are shown this far in the past (seconds), between two known states.</summary>
+    public const float InterpDelay = 0.1f;
+    /// <summary>When states stop coming, a remote car goes on in a straight line this long at most.</summary>
+    public const float MaxExtrapolation = 0.3f;
+    /// <summary>States kept per remote car (a bit more than a second at 20 a second).</summary>
+    const int SnapsKept = 24;
+
+    /// <summary>Where a remote car is at the sender's time t, from its states (oldest
+    /// first): between two states a cubic curve that matches both speeds, after
+    /// the last one a straight line for MaxExtrapolation at most. A jump (back
+    /// on the road) is not smoothed. Returns the position and the heading.</summary>
+    public static (Vector2 pos, float heading) SampleRemote(List<NetState> snaps, float t)
+    {
+        if (snaps.Count == 0) return (Vector2.Zero, 0f);
+        var first = snaps[0];
+        var last = snaps[^1];
+        if (t <= first.Ts) return (first.Pos, first.Heading);
+        if (t >= last.Ts)
+        {
+            float a = MathF.Min(t - last.Ts, MaxExtrapolation);
+            return (last.Pos + last.Vel * a, last.Heading + last.YawRate * a);
+        }
+        int k = snaps.FindLastIndex(x => x.Ts <= t);
+        if (k < 0) k = 0;
+        var s0 = snaps[k];
+        var s1 = snaps[Math.Min(k + 1, snaps.Count - 1)];
+        float h = s1.Ts - s0.Ts;
+        if (h < 1e-4f) return (s1.Pos, s1.Heading);
+        float fastest = MathF.Max(s0.Vel.Length(), s1.Vel.Length());
+        if (Vector2.Distance(s0.Pos, s1.Pos) > fastest * h * 2f + 8f) return (s0.Pos, s0.Heading);
+        float u = (t - s0.Ts) / h;
+        float u2 = u * u, u3 = u * u * u;
+        var pos = s0.Pos * (2f * u3 - 3f * u2 + 1f) + s0.Vel * (h * (u3 - 2f * u2 + u)) + s1.Pos * (3f * u2 - 2f * u3) + s1.Vel * (h * (u3 - u2));
+        return (pos, s0.Heading + AiDriver.WrapAngle(s1.Heading - s0.Heading) * u);
     }
 
     // ---------------------------------------------------------------- draw
@@ -696,6 +747,7 @@ public sealed class Race : IDisposable
         }
         End();
         Rlgl.DrawRenderBatchActive();
+        World.EndFog();
         foreach (var p in particles)
         {
             float t = p.Age / p.Life;

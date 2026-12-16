@@ -118,6 +118,44 @@ public sealed class Track
         int n = Len;
         return V2.PerpDot(Dir[(i + n - 1) % n], Dir[(i + 1) % n]);
     }
+
+    /// <summary>The turn averaged over 2 * half + 1 segments around i: how much of a corner i is in.</summary>
+    public float BendAt(int i, int half)
+    {
+        int n = Len;
+        float sum = 0f;
+        for (int k = 0; k <= 2 * half; k++) sum += TurnAt((i + n + k - half) % n);
+        return sum / (2 * half + 1);
+    }
+
+    /// <summary>The corners: (apex index, turn there), where the bend goes past threshold.</summary>
+    public List<(int apex, float turn)> Corners(float threshold)
+    {
+        int n = Len;
+        var bend = new float[n];
+        for (int i = 0; i < n; i++) bend[i] = BendAt(i, 3);
+        // start on a straight so that no corner is cut in two
+        int start = 0;
+        for (int i = 0; i < n; i++)
+            if (MathF.Abs(bend[i]) <= threshold) { start = i; break; }
+        var outList = new List<(int, float)>();
+        (int, float)? best = null;
+        for (int k = 0; k < n; k++)
+        {
+            int i = (start + k) % n;
+            if (MathF.Abs(bend[i]) > threshold)
+            {
+                if (best is not var (_, b) || MathF.Abs(bend[i]) > MathF.Abs(b)) best = (i, bend[i]);
+            }
+            else if (best is { } done)
+            {
+                outList.Add(done);
+                best = null;
+            }
+        }
+        if (best is { } last) outList.Add(last);
+        return outList;
+    }
 }
 
 /// <summary>Tiny deterministic RNG so that both ports place scenery the same way.</summary>
@@ -139,7 +177,17 @@ public sealed class Rng(uint state)
     public float Range(float lo, float hi) => lo + (hi - lo) * Next();
 }
 
-public enum PropKind { Pine, Tree, Lamp, Cone, Rock, Cactus, Peak, Mesa, Grandstand }
+/// <summary>Building: a tower of the city skyline (scale: height / 40 m); TyreStack: old tyres on
+/// the outside of a corner; Billboard: an advertising board facing the track; BrakeBoard: a
+/// braking marker (scale: 3, 2 or 1 bars for 150, 100, 50 m); Fence: wooden, along the road
+/// (scale: its length); Pole: a telegraph pole, the wires run Scale metres along Yaw.</summary>
+public enum PropKind { Pine, Tree, Lamp, Cone, Rock, Cactus, Peak, Mesa, Grandstand, Building, TyreStack, Billboard, BrakeBoard, Fence, Bush, Chalet, Dune, Pole, WaterTower }
+
+public static class PropKinds
+{
+    /// <summary>Big pieces of the horizon: drawn at any distance.</summary>
+    public static bool Far(this PropKind k) => k is PropKind.Peak or PropKind.Mesa or PropKind.Building or PropKind.Dune;
+}
 
 public readonly record struct Prop(PropKind Kind, Vector2 Pos, float Scale, float Yaw, float Tint, float Radius);
 
@@ -221,6 +269,8 @@ public static class Scenery3
                 break;
         }
 
+        Decor(map, track, density, props);
+
         // cones on the inside of the tight corners
         if (!map.Barriers)
         {
@@ -237,5 +287,147 @@ public static class Scenery3
             }
         }
         return props;
+    }
+
+    /// <summary>Braking markers on the mountain road stand behind the guard rails.</summary>
+    const float RailBehind = 2.5f;
+
+    /// <summary>The extra scenery of each map, with its own random numbers (so the older
+    /// props keep their places): skyline, tyre stacks, boards, fences, bushes,
+    /// chalets, dunes, telegraph poles.</summary>
+    static void Decor(MapSpec map, Track track, float density, List<Prop> props)
+    {
+        var rng = new Rng(0xDEC0_2026);
+        int n = track.Len;
+        float seg = track.Length / n;
+        float half = track.Width * 0.5f;
+        int Count(int c) => (int)(c * density);
+        // a point beside the road: d metres past the edge, on the given side
+        Vector2 Beside(int i, bool left, float d) => left ? track.LeftEdge(i, d) : track.RightEdge(i, d);
+        var corners = track.Corners(0.08f);
+        // braking markers before the sharpest corners, on the outside
+        void Markers(float gap)
+        {
+            foreach (var (apex, turn) in corners)
+            {
+                if (MathF.Abs(turn) <= 0.1f) continue;
+                foreach (var (bars, d) in new[] { (3f, 150f), (2f, 100f), (1f, 50f) })
+                {
+                    int i = (apex + n - (int)AiDriver.RoundAway(d / seg) % n) % n;
+                    // turn < 0 bends toward the left edge: the outside is on the right
+                    props.Add(new Prop(PropKind.BrakeBoard, Beside(i, turn > 0f, gap), bars, track.HeadingAt(i), 1f, 0f));
+                }
+            }
+        }
+        switch (map.Scenery)
+        {
+            case Scenery.NightCity:
+            {
+                // skyline around the circuit
+                const int towers = 46;
+                for (int k = 0; k < towers; k++)
+                {
+                    float a = k / (float)towers * MathF.Tau + rng.Range(-0.06f, 0.06f);
+                    float r = rng.Range(340f, 620f);
+                    var pos = new Vector2(MathF.Cos(a) * r * 1.3f, MathF.Sin(a) * r);
+                    float scale = rng.Range(0.6f, 3f);
+                    float yaw = rng.Range(0f, MathF.PI / 2f);
+                    float tint = rng.Range(0.8f, 1.2f);
+                    if (track.MinCenterDistance(pos) > 90f) props.Add(new Prop(PropKind.Building, pos, scale, yaw, tint, 0f));
+                }
+                // tyre stacks on the outside of the corners
+                foreach (var (apex, turn) in corners)
+                    foreach (int di in new[] { -5, 0, 5 })
+                    {
+                        int i = ((apex + di) % n + n) % n;
+                        props.Add(new Prop(PropKind.TyreStack, Beside(i, turn > 0f, 7f), 1f, rng.Range(0f, MathF.Tau), rng.Range(0.85f, 1.15f), 0.9f));
+                    }
+                // advertising boards along the straights
+                bool side = true;
+                int step = (int)(30f / MathF.Max(density, 0.3f));
+                for (int i = 10; i < n; i += step)
+                {
+                    if (MathF.Abs(track.BendAt(i, 3)) >= 0.04f) continue;
+                    float yaw = track.HeadingAt(i) + (side ? -MathF.PI / 2f : MathF.PI / 2f);
+                    props.Add(new Prop(PropKind.Billboard, Beside(i, side, 12f), 1f, yaw, rng.Range(0f, 1f), 0f));
+                    side = !side;
+                }
+                Markers(4f);
+                break;
+            }
+            case Scenery.Mountain:
+            {
+                // bushes near the road
+                for (int k = 0, c = Count(170); k < c; k++)
+                {
+                    int i = (int)(rng.Next() * n) % n;
+                    bool left = rng.Next() < 0.5f;
+                    var pos = Beside(i, left, rng.Range(5f, 45f));
+                    if (track.MinCenterDistance(pos) > half + 4f)
+                        props.Add(new Prop(PropKind.Bush, pos, rng.Range(0.7f, 1.4f), rng.Range(0f, MathF.Tau), rng.Range(0.85f, 1.15f), 0f));
+                }
+                // wooden fences beside the gentle parts
+                for (int i = 0; i < n; i += 4)
+                {
+                    if (MathF.Abs(track.BendAt(i, 3)) >= 0.045f) continue;
+                    int j = (i + 3) % n;
+                    foreach (bool left in new[] { true, false })
+                    {
+                        Vector2 a = Beside(i, left, 8f), b = Beside(j, left, 8f);
+                        var d = b - a;
+                        if (track.MinCenterDistance(a) > half + 6f)
+                            props.Add(new Prop(PropKind.Fence, a, d.Length(), MathF.Atan2(d.X, d.Y), 1f, 0f));
+                    }
+                }
+                // chalets on the slopes
+                for (int k = 0; k < 7; k++)
+                {
+                    int i = (int)(rng.Next() * n) % n;
+                    var pos = Beside(i, rng.Next() < 0.5f, rng.Range(45f, 95f));
+                    if (track.MinCenterDistance(pos) > half + 35f)
+                        props.Add(new Prop(PropKind.Chalet, pos, rng.Range(0.9f, 1.2f), rng.Range(0f, MathF.Tau), rng.Range(0.9f, 1.1f), 0f));
+                }
+                Markers(RailBehind);
+                break;
+            }
+            case Scenery.Desert:
+            {
+                // dunes in the distance
+                for (int k = 0; k < 26; k++)
+                {
+                    float a = rng.Range(0f, MathF.Tau);
+                    float r = rng.Range(260f, 620f);
+                    var pos = new Vector2(MathF.Cos(a) * r * 1.3f, MathF.Sin(a) * r);
+                    if (track.MinCenterDistance(pos) > 120f)
+                        props.Add(new Prop(PropKind.Dune, pos, rng.Range(0.7f, 1.6f), rng.Range(0f, MathF.PI), rng.Range(0.9f, 1.1f), 0f));
+                }
+                // a telegraph line beside the road
+                var poles = new List<Vector2>();
+                for (int i = 0; i < n; i += 10)
+                {
+                    var p = track.RightEdge(i, 16f);
+                    poles.Add(track.MinCenterDistance(p) > half + 12f ? p : new Vector2(float.NaN, float.NaN));
+                }
+                for (int k = 0; k < poles.Count; k++)
+                {
+                    Vector2 p = poles[k], q = poles[(k + 1) % poles.Count];
+                    if (float.IsNaN(p.X)) continue;
+                    var d = q - p;
+                    var (span, yaw) = float.IsNaN(q.X) || d.Length() > 70f ? (0f, 0f) : (d.Length(), MathF.Atan2(d.X, d.Y));
+                    props.Add(new Prop(PropKind.Pole, p, span, yaw, rng.Range(0.9f, 1.1f), 0.25f));
+                }
+                // dry bushes
+                for (int k = 0, c = Count(140); k < c; k++)
+                {
+                    int i = (int)(rng.Next() * n) % n;
+                    var pos = Beside(i, rng.Next() < 0.5f, rng.Range(6f, 70f));
+                    if (track.MinCenterDistance(pos) > half + 5f)
+                        props.Add(new Prop(PropKind.Bush, pos, rng.Range(0.5f, 1f), rng.Range(0f, MathF.Tau), rng.Range(0.85f, 1.15f), 0f));
+                }
+                // a water tower near the start
+                props.Add(new Prop(PropKind.WaterTower, track.RightEdge(24, 34f), 1f, track.HeadingAt(24), 1f, 0f));
+                break;
+            }
+        }
     }
 }

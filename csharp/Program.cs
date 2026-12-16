@@ -32,7 +32,8 @@ var flags = ConfigFlags.ResizableWindow | ConfigFlags.VSyncHint;
 if (peek.Settings.Quality >= 1) flags |= ConfigFlags.Msaa4xHint;
 SetConfigFlags(flags);
 SetTraceLogLevel(TraceLogLevel.Warning);
-InitWindow(1600, 900, "Torque Circuit");
+var (winW, winH) = Settings.Resolutions[peek.Settings.Resolution];
+InitWindow(winW, winH, "Torque Circuit");
 // Échap is a menu key here, not "close the window"
 SetExitKey(KeyboardKey.Null);
 if (peek.Settings.Fullscreen) ToggleFullscreen();

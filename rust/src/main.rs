@@ -28,10 +28,11 @@ use macroquad::prelude::*;
 
 fn window_conf() -> Conf {
     let p = profile::Profile::peek();
+    let (w, h) = profile::RESOLUTIONS[p.settings.resolution];
     Conf {
         window_title: "Torque Circuit".to_owned(),
-        window_width: 1600,
-        window_height: 900,
+        window_width: w,
+        window_height: h,
         fullscreen: p.settings.fullscreen,
         sample_count: if p.settings.quality >= 1 { 4 } else { 1 },
         window_resizable: true,

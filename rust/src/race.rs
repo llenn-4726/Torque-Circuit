@@ -32,6 +32,8 @@ pub enum Mode {
     TimeTrial,
     Race,
     Online,
+    /// free driving: no opponents, no countdown, no clock, no laps
+    Training,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,7 +65,14 @@ pub struct RaceSetup {
     pub quality: usize,
 }
 
-/// Last network state of a remote car, and when it arrived.
+/// Remote cars are shown this far in the past (seconds), between two known states.
+pub const INTERP_DELAY: f32 = 0.1;
+/// When states stop coming, a remote car goes on in a straight line this long at most.
+pub const MAX_EXTRAPOLATION: f32 = 0.3;
+/// States kept per remote car (a bit more than a second at 20 a second).
+const SNAPS_KEPT: usize = 24;
+
+/// A network state of a remote car; `ts` is the sender's race clock.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NetState {
     pub pos: Vec2,
@@ -74,7 +83,36 @@ pub struct NetState {
     pub braking: bool,
     pub slide: f32,
     pub progress: f32,
-    pub age: f32,
+    pub ts: f32,
+}
+
+/// Where a remote car is at the sender's time `t`, from its states (oldest
+/// first): between two states a cubic curve that matches both speeds, after
+/// the last one a straight line for MAX_EXTRAPOLATION at most. A jump (back
+/// on the road) is not smoothed. Returns the position and the heading.
+pub fn sample_remote(snaps: &VecDeque<NetState>, t: f32) -> (Vec2, f32) {
+    let (Some(first), Some(last)) = (snaps.front(), snaps.back()) else { return (Vec2::ZERO, 0.0) };
+    if t <= first.ts {
+        return (first.pos, first.heading);
+    }
+    if t >= last.ts {
+        let a = (t - last.ts).min(MAX_EXTRAPOLATION);
+        return (last.pos + last.vel * a, last.heading + last.yaw_rate * a);
+    }
+    let k = snaps.iter().rposition(|s| s.ts <= t).unwrap_or(0);
+    let (s0, s1) = (&snaps[k], &snaps[(k + 1).min(snaps.len() - 1)]);
+    let h = s1.ts - s0.ts;
+    if h < 1e-4 {
+        return (s1.pos, s1.heading);
+    }
+    let fastest = s0.vel.length().max(s1.vel.length());
+    if s0.pos.distance(s1.pos) > fastest * h * 2.0 + 8.0 {
+        return (s0.pos, s0.heading);
+    }
+    let u = (t - s0.ts) / h;
+    let (u2, u3) = (u * u, u * u * u);
+    let pos = s0.pos * (2.0 * u3 - 3.0 * u2 + 1.0) + s0.vel * (h * (u3 - 2.0 * u2 + u)) + s1.pos * (3.0 * u2 - 2.0 * u3) + s1.vel * (h * (u3 - u2));
+    (pos, s0.heading + wrap_angle(s1.heading - s0.heading) * u)
 }
 
 pub struct Entrant {
@@ -100,6 +138,10 @@ pub struct Entrant {
     last_skid: [Option<Vec2>; 2],
     smoke_acc: f32,
     pub net: Option<NetState>,
+    /// remote car: its last states, oldest first
+    pub snaps: VecDeque<NetState>,
+    /// remote car: this computer's clock minus the sender's, as low as seen
+    clock_offset: Option<f32>,
     /// rough top speed (km/h), for the gear and rev display
     pub top_kmh: f32,
 }
@@ -169,6 +211,10 @@ pub struct Race {
     pub events: Vec<RaceEvent>,
     pub camera: Camera3D,
     pub cam_mode: usize,
+    /// camera field of view at rest (degrees), from the settings
+    pub fov: f32,
+    /// labels of the camera and "back on the road" keys, for the HUD
+    pub key_hints: (String, String),
     cam_yaw: f32,
     /// demo camera: which car it follows and for how long
     demo_focus: usize,
@@ -217,6 +263,8 @@ impl Race {
                 pitch: 0.0,
                 last_skid: [None, None],
                 smoke_acc: 0.0,
+                snaps: VecDeque::new(),
+                clock_offset: None,
                 net: if e.driver == Driver::Remote { Some(NetState { pos, heading: car_heading(&world, idx), progress: tp.index as f32 / world.track.len() as f32 - 1.0, ..Default::default() }) } else { None },
                 top_kmh,
             });
@@ -229,10 +277,12 @@ impl Race {
             laps: setup.laps,
             entrants,
             player,
-            clock: -COUNTDOWN,
+            clock: if setup.mode == Mode::Training { 0.0 } else { -COUNTDOWN },
             events: Vec::new(),
             camera: Camera3D::default(),
             cam_mode: 0,
+            fov: 55.0,
+            key_hints: ("C".into(), "R".into()),
             cam_yaw,
             // the demo camera starts behind the last car, where nothing blocks the view
             demo_focus: setup.entrants.len().saturating_sub(1),
@@ -357,17 +407,17 @@ impl Race {
             self.accumulator -= PHYSICS_DT;
         }
 
-        // remote cars: dead reckoning from their last state, eased in
+        // remote cars: played INTERP_DELAY in the past, between two known states
+        let clock = self.clock;
         for e in self.entrants.iter_mut() {
-            if let Some(net) = &mut e.net {
-                net.age += dt;
-                let target = net.pos + net.vel * net.age.min(0.5);
-                let k = 1.0 - (-dt * 12.0).exp();
+            if let (Some(net), Some(offset)) = (&e.net, e.clock_offset) {
+                let (target, h) = sample_remote(&e.snaps, clock - offset - INTERP_DELAY);
+                // a light easing hides the small corrections when a late state lands
+                let k = 1.0 - (-dt * 25.0).exp();
                 e.car.pos += (target - e.car.pos) * k;
                 if e.car.pos.distance(target) > 12.0 {
                     e.car.pos = target;
                 }
-                let h = net.heading + net.yaw_rate * net.age.min(0.5);
                 e.car.heading += wrap_angle(h - e.car.heading) * k;
                 e.car.vel = net.vel;
                 e.car.yaw_rate = net.yaw_rate;
@@ -406,7 +456,8 @@ impl Race {
             let rel = (e.tp.index + n - cp_index) % n;
             if rel < 10 && e.tp.dist < width * 0.5 + 14.0 {
                 e.last_cp_index = cp_index;
-                if e.next_cp == 0 {
+                // training: checkpoints only say where "R" puts the car back
+                if self.mode != Mode::Training && e.next_cp == 0 {
                     if !e.started {
                         e.started = true;
                     } else {
@@ -660,9 +711,8 @@ impl Race {
         self.cam_yaw += wrap_angle(desired - self.cam_yaw) * (1.0 - (-dt * 5.0).exp());
         let back = vec3(self.cam_yaw.sin(), 0.0, self.cam_yaw.cos());
         let fwd = to3(e.car.forward(), 0.0);
-        let fov = 55.0 + (speed * 3.6 * 0.05).min(14.0);
-        let size = all_specs()[e.setup.car].model[0].size;
-        let tall = size[1] + all_specs()[e.setup.car].model[0].center[1];
+        let fov = self.fov + (speed * 3.6 * 0.05).min(14.0);
+        let tall = all_specs()[e.setup.car].model.deck();
         let mode = if self.player.is_none() { 1 } else { self.cam_mode };
         let (position, target) = match mode {
             0 => (car - back * 7.5 + Vec3::Y * (2.3 + tall), car + back * 3.0 + Vec3::Y * 1.0),
@@ -677,7 +727,22 @@ impl Race {
     /// Applies a state received for a remote car.
     pub fn apply_remote(&mut self, net_id: u8, s: NetState) {
         if let Some(e) = self.entrants.iter_mut().find(|e| e.setup.net_id == net_id && e.setup.driver == Driver::Remote) {
-            e.net = Some(NetState { age: 0.0, ..s });
+            // how far behind the sender this computer's clock runs, transit included:
+            // the lowest value seen (the least delayed state), drifting up slowly
+            let sample = self.clock - s.ts;
+            e.clock_offset = Some(match e.clock_offset {
+                Some(o) if sample >= o => o + (sample - o) * 0.02,
+                _ => sample,
+            });
+            if e.snaps.back().is_some_and(|b| s.ts <= b.ts) {
+                // the sender's clock went back (a new race): start over
+                e.snaps.clear();
+            }
+            e.snaps.push_back(s);
+            while e.snaps.len() > SNAPS_KEPT {
+                e.snaps.pop_front();
+            }
+            e.net = Some(s);
         }
     }
 
@@ -700,6 +765,11 @@ impl Race {
                 net.progress = -10.0;
                 net.vel = Vec2::ZERO;
             }
+            // the car stops where it was last seen
+            if let Some(last) = e.snaps.back_mut() {
+                last.vel = Vec2::ZERO;
+                last.yaw_rate = 0.0;
+            }
             e.setup.name = format!("{} (parti)", e.setup.name);
             e.finish_time.get_or_insert(f32::MAX);
         }
@@ -716,7 +786,7 @@ impl Race {
             braking: e.input.brake > 0.1 || e.input.handbrake,
             slide: e.car.rear_slide,
             progress: e.progress(self.n()),
-            age: 0.0,
+            ts: self.clock,
         })
     }
 
@@ -741,6 +811,7 @@ impl Race {
             draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.pose(), night);
         }
         b.flush();
+        self.world.end_fog();
         for p in &self.particles {
             let t = p.age / p.life;
             let s = p.size0 + (p.size1 - p.size0) * t;
@@ -771,9 +842,51 @@ pub fn gear_and_rpm(kmh: f32, top_kmh: f32, wheelspin: f32) -> (u32, f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cars::PART_COUNT;
+
+    /// A car on a circle (radius 50 m, 25 m/s), as its states would arrive.
+    pub(crate) fn circle_snaps() -> VecDeque<NetState> {
+        let (r, v) = (50.0f32, 25.0f32);
+        (0..10)
+            .map(|k| {
+                let ts = k as f32 * 0.05;
+                let a = v / r * ts;
+                NetState {
+                    pos: vec2(r * a.cos(), r * a.sin()),
+                    vel: vec2(-a.sin(), a.cos()) * v,
+                    heading: a,
+                    yaw_rate: v / r,
+                    ts,
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn remote_cars_follow_their_curve() {
+        let snaps = circle_snaps();
+        // between two states the car stays on the circle (a straight lerp would cut 4 cm inside)
+        let mut worst = 0.0f32;
+        for k in 0..90 {
+            let t = k as f32 * 0.005;
+            let (p, _) = sample_remote(&snaps, t);
+            worst = worst.max((p.length() - 50.0).abs());
+        }
+        println!("largest gap to the circle: {:.4} m", worst);
+        assert!(worst < 0.005, "{worst}");
+        // after the last state: a straight line, MAX_EXTRAPOLATION at most
+        let last = *snaps.back().unwrap();
+        let (p, _) = sample_remote(&snaps, last.ts + 2.0);
+        assert!((p - (last.pos + last.vel * MAX_EXTRAPOLATION)).length() < 1e-4);
+        // a jump (back on the road) is not smoothed into a slide
+        let mut jumpy = snaps.clone();
+        jumpy[5].pos += vec2(200.0, 0.0);
+        let (p, _) = sample_remote(&jumpy, 0.23);
+        assert_eq!(p, jumpy[4].pos);
+    }
 
     fn ai(name: &str, car: usize, skill: f32) -> EntrantSetup {
         EntrantSetup { name: name.into(), car, paint: car, levels: [0; PART_COUNT], driver: Driver::Ai, skill, net_id: 0 }
@@ -805,5 +918,24 @@ mod tests {
             let last = race.entrants[*order.last().unwrap()].finish_time.unwrap();
             assert!(last - first < 40.0, "map {map}: the field is spread too far ({first:.1} .. {last:.1})");
         }
+    }
+
+    /// Training: no countdown, no laps, no finish, but "R" still knows the last checkpoint.
+    #[test]
+    fn training_has_no_clock_and_never_ends() {
+        let setup = RaceSetup { map: 0, laps: 3, mode: Mode::Training, entrants: vec![ai("Essai", 0, 0.95)], handling: Handling::default(), quality: 0 };
+        let mut race = Race::new(&setup);
+        assert!(race.started(), "training starts at once");
+        let mut events = 0;
+        let mut checkpoints = std::collections::HashSet::new();
+        for _ in 0..(150 * 60) {
+            race.update(1.0 / 60.0, Input::default());
+            events += race.events.iter().filter(|e| matches!(e, RaceEvent::Lap { .. } | RaceEvent::Finish { .. } | RaceEvent::Light(_) | RaceEvent::Go)).count();
+            checkpoints.insert(race.entrants[0].last_cp_index);
+        }
+        println!("training: {} checkpoints seen, clock {:.1} s", checkpoints.len(), race.clock);
+        assert_eq!(events, 0, "no lap, finish or countdown event in training");
+        assert!(race.entrants[0].finish_time.is_none() && race.entrants[0].laps_done == 0);
+        assert!(checkpoints.len() >= CHECKPOINTS, "every checkpoint passed: {checkpoints:?}");
     }
 }

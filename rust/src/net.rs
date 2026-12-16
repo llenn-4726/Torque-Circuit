@@ -11,14 +11,21 @@
 //!   reject  {reason}                           host -> client
 //!   lobby   {players: [{id,name,car,color}], map, laps}
 //!   start   {players, map, laps}               host -> all
-//!   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide}
+//!   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
 //!   finish  {id, time}                         host -> all (official; ignored from clients)
 //!   bye     {id}
+//!   ping    {ms}  /  pong {ms}                 both ways, once a second
+//!
+//! "ts" is the sender's race clock: the receiver plays remote cars a little
+//! in the past, between two known states (see race.rs, sample_remote). The
+//! pings measure the round trip and notice a peer that went silent.
 
 use serde::{Deserialize, Serialize};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use crate::race::COUNTDOWN;
@@ -27,8 +34,19 @@ use tungstenite::{Message, WebSocket};
 
 pub const PORT: u16 = 47820;
 /// 2: the host referees positions and finish times.
-pub const VERSION: u32 = 2;
+/// 3: pings, timeouts, and the sender's clock in each state.
+pub const VERSION: u32 = 3;
 pub const MAX_PLAYERS: usize = 6;
+/// Seconds between two pings, each way.
+pub const PING_EVERY: f32 = 1.0;
+/// Seconds of silence after which the other side counts as gone.
+pub const TIMEOUT: f32 = 6.0;
+/// Seconds a new connection has to say hello.
+pub const HELLO_TIMEOUT: f32 = 5.0;
+/// Seconds between two states of the local car (20 a second).
+pub const SEND_EVERY: f32 = 0.05;
+/// The one-way delay taken into account is at most this (seconds).
+pub const MAX_ONE_WAY: f32 = 0.25;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PlayerInfo {
@@ -46,9 +64,25 @@ pub enum Msg {
     Reject { reason: String },
     Lobby { players: Vec<PlayerInfo>, map: usize, laps: usize },
     Start { players: Vec<PlayerInfo>, map: usize, laps: usize },
-    State { id: u8, x: f32, z: f32, h: f32, vx: f32, vz: f32, yaw: f32, steer: f32, cp: f32, brake: bool, slide: f32 },
+    State {
+        id: u8,
+        x: f32,
+        z: f32,
+        h: f32,
+        vx: f32,
+        vz: f32,
+        yaw: f32,
+        steer: f32,
+        cp: f32,
+        brake: bool,
+        slide: f32,
+        #[serde(default)]
+        ts: f32,
+    },
     Finish { id: u8, time: f32 },
     Bye { id: u8 },
+    Ping { ms: u64 },
+    Pong { ms: u64 },
 }
 
 /// What the game needs to know.
@@ -61,18 +95,46 @@ pub enum NetEvent {
     Finish { id: u8, time: f32 },
     Left(u8),
     Rejected(String),
+    /// The whole sentence to show.
     Disconnected(String),
 }
 
 /// Inside a connection thread: what it reports to the game thread.
 enum Wire {
+    /// the connection is up (client side)
+    Open,
     Msg(Msg),
     Closed,
+    /// the connection never came up (client side)
+    Failed(String),
+}
+
+/// Sends what is still queued (a "reject", say), then closes politely: a
+/// moment for the other side's close, so no unread byte turns into a reset.
+fn shut(mut ws: WebSocket<TcpStream>, out: &Receiver<String>) {
+    while let Ok(text) = out.try_recv() {
+        if ws.send(Message::text(text)).is_err() {
+            return;
+        }
+    }
+    let _ = ws.close(None);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(500) {
+        let _ = ws.flush();
+        match ws.read() {
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => break,
+        }
+    }
 }
 
 /// Runs one WebSocket: sends what arrives on `out`, forwards what it reads.
 fn pump(mut ws: WebSocket<TcpStream>, out: Receiver<String>, inbox: Sender<Wire>) {
-    let _ = ws.get_ref().set_read_timeout(Some(Duration::from_millis(4)));
+    // a short read timeout: this thread also sends, between two reads
+    let _ = ws.get_ref().set_read_timeout(Some(Duration::from_millis(2)));
+    // a peer that stops reading must not hold this thread forever
+    let _ = ws.get_ref().set_write_timeout(Some(Duration::from_secs(3)));
     let _ = ws.get_ref().set_nodelay(true);
     loop {
         loop {
@@ -85,8 +147,7 @@ fn pump(mut ws: WebSocket<TcpStream>, out: Receiver<String>, inbox: Sender<Wire>
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    let _ = ws.close(None);
-                    let _ = ws.flush();
+                    shut(ws, &out);
                     return;
                 }
             }
@@ -95,6 +156,8 @@ fn pump(mut ws: WebSocket<TcpStream>, out: Receiver<String>, inbox: Sender<Wire>
             Ok(Message::Text(t)) => {
                 if let Ok(m) = serde_json::from_str::<Msg>(t.as_str()) {
                     if inbox.send(Wire::Msg(m)).is_err() {
+                        // the game let this peer go: what it still had to say goes out first
+                        shut(ws, &out);
                         return;
                     }
                 }
@@ -117,11 +180,39 @@ fn encode(m: &Msg) -> String {
     serde_json::to_string(m).unwrap_or_default()
 }
 
+/// Milliseconds since `epoch`, for pings.
+fn ms_since(epoch: Instant) -> u64 {
+    epoch.elapsed().as_millis() as u64
+}
+
+/// Round trip in seconds from an echoed ping, folded into the running estimate.
+fn fold_rtt(rtt: Option<f32>, epoch: Instant, ms: u64) -> Option<f32> {
+    let sample = ms_since(epoch).saturating_sub(ms) as f32 / 1000.0;
+    if sample > TIMEOUT {
+        return rtt;
+    }
+    Some(match rtt {
+        None => sample,
+        Some(r) => r + (sample - r) * 0.25,
+    })
+}
+
 struct Peer {
     info: Option<PlayerInfo>,
     tx: Sender<String>,
     rx: Receiver<Wire>,
     alive: bool,
+    joined: Instant,
+    heard: Instant,
+    pinged: Instant,
+    rtt: Option<f32>,
+}
+
+impl Peer {
+    /// Half the round trip: how late this peer's messages arrive.
+    fn one_way(&self) -> f32 {
+        (self.rtt.unwrap_or(0.0) * 0.5).min(MAX_ONE_WAY)
+    }
 }
 
 pub struct Host {
@@ -134,6 +225,9 @@ pub struct Host {
     pub racing: bool,
     referee: Option<Referee>,
     race_start: Instant,
+    epoch: Instant,
+    /// tells the listening thread to let the port go
+    stop: Arc<AtomicBool>,
 }
 
 pub struct Client {
@@ -141,6 +235,12 @@ pub struct Client {
     tx: Sender<String>,
     rx: Receiver<Wire>,
     closed: bool,
+    open: bool,
+    epoch: Instant,
+    heard: Instant,
+    pinged: Instant,
+    /// round trip to the host (seconds), once a pong came back
+    pub rtt: Option<f32>,
 }
 
 pub enum Net {
@@ -152,12 +252,24 @@ impl Host {
     /// Listens on all interfaces; fails when the port is taken.
     pub fn start(me: PlayerInfo, map: usize, laps: usize, port: u16) -> Result<Host, String> {
         let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("port {port} : {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| format!("port {port} : {e}"))?;
         let (peer_tx, new_peers) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
         thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
+            // the listener is dropped (the port freed) when the host is
+            while !stopped.load(Ordering::Relaxed) {
+                let stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                };
                 let peer_tx = peer_tx.clone();
                 thread::spawn(move || {
+                    // on Windows an accepted socket inherits non-blocking mode
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                     let Ok(ws) = tungstenite::accept(stream) else { return };
                     let (out_tx, out_rx) = channel();
@@ -168,13 +280,19 @@ impl Host {
                 });
             }
         });
-        Ok(Host { me: PlayerInfo { id: 0, ..me }, peers: Vec::new(), new_peers, next_id: 1, map, laps, racing: false, referee: None, race_start: Instant::now() })
+        let now = Instant::now();
+        Ok(Host { me: PlayerInfo { id: 0, ..me }, peers: Vec::new(), new_peers, next_id: 1, map, laps, racing: false, referee: None, race_start: now, epoch: now, stop })
     }
 
     pub fn players(&self) -> Vec<PlayerInfo> {
         let mut list = vec![self.me.clone()];
         list.extend(self.peers.iter().filter(|p| p.alive).filter_map(|p| p.info.clone()));
         list
+    }
+
+    /// Round trip to a player (seconds), once known.
+    pub fn peer_rtt(&self, id: u8) -> Option<f32> {
+        self.peers.iter().find(|p| p.alive && p.info.as_ref().is_some_and(|i| i.id == id)).and_then(|p| p.rtt)
     }
 
     fn broadcast(&self, m: &Msg, except: Option<u8>) {
@@ -207,10 +325,23 @@ impl Host {
         self.send_lobby();
     }
 
+    /// A peer is gone: everybody hears about it.
+    fn drop_peer(&mut self, k: usize, events: &mut Vec<NetEvent>) -> bool {
+        if !self.peers[k].alive {
+            return false;
+        }
+        self.peers[k].alive = false;
+        let Some(info) = self.peers[k].info.clone() else { return false };
+        self.broadcast(&Msg::Bye { id: info.id }, None);
+        events.push(NetEvent::Left(info.id));
+        true
+    }
+
     pub fn poll(&mut self) -> Vec<NetEvent> {
         let mut events = Vec::new();
+        let now = Instant::now();
         while let Ok((tx, rx)) = self.new_peers.try_recv() {
-            self.peers.push(Peer { info: None, tx, rx, alive: true });
+            self.peers.push(Peer { info: None, tx, rx, alive: true, joined: now, heard: now, pinged: now, rtt: None });
         }
         let mut lobby_changed = false;
         for k in 0..self.peers.len() {
@@ -220,19 +351,21 @@ impl Host {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => Wire::Closed,
                 };
-                match wire {
-                    Wire::Closed => {
-                        if self.peers[k].alive {
-                            self.peers[k].alive = false;
-                            if let Some(info) = self.peers[k].info.clone() {
-                                self.broadcast(&Msg::Bye { id: info.id }, None);
-                                events.push(NetEvent::Left(info.id));
-                                lobby_changed = true;
-                            }
-                        }
+                let msg = match wire {
+                    Wire::Msg(m) => m,
+                    Wire::Open => continue,
+                    Wire::Closed | Wire::Failed(_) => {
+                        lobby_changed |= self.drop_peer(k, &mut events);
                         break;
                     }
-                    Wire::Msg(Msg::Hello { name, car, color, version }) if self.peers[k].info.is_none() => {
+                };
+                self.peers[k].heard = now;
+                match msg {
+                    Msg::Ping { ms } => {
+                        let _ = self.peers[k].tx.send(encode(&Msg::Pong { ms }));
+                    }
+                    Msg::Pong { ms } => self.peers[k].rtt = fold_rtt(self.peers[k].rtt, self.epoch, ms),
+                    Msg::Hello { name, car, color, version } if self.peers[k].info.is_none() => {
                         let count = self.players().len();
                         let reason = if version != VERSION {
                             Some("version différente du jeu".to_string())
@@ -253,13 +386,17 @@ impl Host {
                         let name = crate::profile::clean_name(&name);
                         self.peers[k].info = Some(PlayerInfo { id, name, car: car.min(2), color: color % crate::cars::PAINTS.len() });
                         let _ = self.peers[k].tx.send(encode(&Msg::Welcome { id }));
+                        // a first ping right away: the round trip is known before the start
+                        let _ = self.peers[k].tx.send(encode(&Msg::Ping { ms: ms_since(self.epoch) }));
+                        self.peers[k].pinged = now;
                         events.push(NetEvent::Joined(id));
                         lobby_changed = true;
                     }
-                    Wire::Msg(Msg::State { x, z, h, vx, vz, yaw, steer, cp, brake, slide, .. }) => {
+                    Msg::State { x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts, .. } => {
                         // a client may only speak for itself
                         let Some(id) = self.peers[k].info.as_ref().map(|i| i.id) else { continue };
-                        let clock = self.race_start.elapsed().as_secs_f32() - COUNTDOWN;
+                        // the host's clock when the car was there: its message took about half a round trip
+                        let clock = self.race_start.elapsed().as_secs_f32() - COUNTDOWN - self.peers[k].one_way();
                         let verdict = match &mut self.referee {
                             Some(r) => r.observe(id, macroquad::math::vec2(x, z), clock),
                             None => Verdict::Accept { progress: cp },
@@ -269,14 +406,11 @@ impl Host {
                             Verdict::Drop => continue,
                             Verdict::Kick => {
                                 let _ = self.peers[k].tx.send(encode(&Msg::Reject { reason: "positions incohérentes".into() }));
-                                self.peers[k].alive = false;
-                                self.broadcast(&Msg::Bye { id }, None);
-                                events.push(NetEvent::Left(id));
-                                lobby_changed = true;
+                                lobby_changed |= self.drop_peer(k, &mut events);
                                 break;
                             }
                         };
-                        let m = Msg::State { id, x, z, h, vx, vz, yaw, steer, cp: progress, brake, slide };
+                        let m = Msg::State { id, x, z, h, vx, vz, yaw, steer, cp: progress, brake, slide, ts };
                         self.broadcast(&m, Some(id));
                         events.push(NetEvent::State(m));
                         if let Verdict::Finished { time, .. } = verdict {
@@ -286,9 +420,22 @@ impl Host {
                         }
                     }
                     // finish times come from the referee, never from the clients
-                    Wire::Msg(Msg::Finish { .. }) => {}
-                    Wire::Msg(_) => {}
+                    Msg::Finish { .. } => {}
+                    _ => {}
                 }
+            }
+            if !self.peers[k].alive {
+                continue;
+            }
+            let p = &self.peers[k];
+            if p.info.is_none() && now.duration_since(p.joined).as_secs_f32() > HELLO_TIMEOUT {
+                // connected but never said who it is
+                self.peers[k].alive = false;
+            } else if now.duration_since(p.heard).as_secs_f32() > TIMEOUT {
+                lobby_changed |= self.drop_peer(k, &mut events);
+            } else if p.info.is_some() && now.duration_since(p.pinged).as_secs_f32() >= PING_EVERY {
+                let _ = p.tx.send(encode(&Msg::Ping { ms: ms_since(self.epoch) }));
+                self.peers[k].pinged = now;
             }
         }
         self.peers.retain(|p| p.alive);
@@ -302,55 +449,118 @@ impl Host {
     }
 }
 
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Resolves, connects and shakes hands: the slow part of joining, run off the game thread.
+fn open_socket(addr: &str) -> Result<WebSocket<TcpStream>, String> {
+    let with_port = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{PORT}") };
+    let target: SocketAddr = with_port
+        .to_socket_addrs()
+        .map_err(|e| format!("adresse invalide : {e}"))?
+        .next()
+        .ok_or("adresse invalide")?;
+    let stream = TcpStream::connect_timeout(&target, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let (ws, _) = tungstenite::client(format!("ws://{with_port}/"), stream).map_err(|e| format!("poignée de main refusée : {e}"))?;
+    Ok(ws)
+}
+
 impl Client {
-    /// Connects to `addr` ("192.168.1.20" or "host:port") and says hello.
-    pub fn connect(addr: &str, name: &str, car: usize, color: usize) -> Result<Client, String> {
-        let with_port = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{PORT}") };
-        let target: SocketAddr = with_port
-            .to_socket_addrs()
-            .map_err(|e| format!("adresse invalide : {e}"))?
-            .next()
-            .ok_or("adresse invalide")?;
-        let stream = TcpStream::connect_timeout(&target, Duration::from_secs(3)).map_err(|e| format!("connexion impossible : {e}"))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let (ws, _) = tungstenite::client(format!("ws://{with_port}/"), stream).map_err(|e| format!("poignée de main refusée : {e}"))?;
+    /// Starts joining `addr` ("192.168.1.20" or "host:port") without waiting:
+    /// poll() reports Joined, or Disconnected with the reason.
+    pub fn connect(addr: &str, name: &str, car: usize, color: usize) -> Client {
         let (out_tx, out_rx) = channel();
         let (in_tx, in_rx) = channel();
-        thread::spawn(move || pump(ws, out_rx, in_tx));
+        let addr = addr.trim().to_string();
+        // queued now, sent as soon as the socket is up
         let _ = out_tx.send(encode(&Msg::Hello { name: name.to_string(), car, color, version: VERSION }));
-        Ok(Client { id: None, tx: out_tx, rx: in_rx, closed: false })
+        thread::spawn(move || match open_socket(&addr) {
+            Ok(ws) => {
+                let _ = in_tx.send(Wire::Open);
+                pump(ws, out_rx, in_tx);
+            }
+            Err(e) => {
+                let _ = in_tx.send(Wire::Failed(e));
+            }
+        });
+        let now = Instant::now();
+        Client { id: None, tx: out_tx, rx: in_rx, closed: false, open: false, epoch: now, heard: now, pinged: now, rtt: None }
+    }
+
+    /// Half the round trip to the host (seconds): how late the host's messages arrive.
+    pub fn one_way(&self) -> f32 {
+        (self.rtt.unwrap_or(0.0) * 0.5).min(MAX_ONE_WAY)
+    }
+
+    fn send(&self, m: &Msg) {
+        let _ = self.tx.send(encode(m));
     }
 
     pub fn poll(&mut self) -> Vec<NetEvent> {
         let mut events = Vec::new();
+        if self.closed {
+            return events;
+        }
+        let now = Instant::now();
         loop {
             let wire = match self.rx.try_recv() {
                 Ok(w) => w,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => Wire::Closed,
             };
-            match wire {
-                Wire::Closed => {
-                    if !self.closed {
-                        self.closed = true;
-                        events.push(NetEvent::Disconnected("l'hôte a fermé la partie".into()));
-                    }
-                    break;
+            let msg = match wire {
+                Wire::Open => {
+                    self.open = true;
+                    self.heard = now;
+                    // a first ping right away
+                    self.send(&Msg::Ping { ms: ms_since(self.epoch) });
+                    self.pinged = now;
+                    continue;
                 }
-                Wire::Msg(Msg::Welcome { id }) => {
+                Wire::Failed(e) => {
+                    self.closed = true;
+                    events.push(NetEvent::Disconnected(format!("Connexion impossible : {e}")));
+                    return events;
+                }
+                Wire::Closed => {
+                    self.closed = true;
+                    events.push(NetEvent::Disconnected("Déconnecté : l'hôte a fermé la partie".into()));
+                    return events;
+                }
+                Wire::Msg(m) => m,
+            };
+            self.heard = now;
+            match msg {
+                Msg::Ping { ms } => self.send(&Msg::Pong { ms }),
+                Msg::Pong { ms } => self.rtt = fold_rtt(self.rtt, self.epoch, ms),
+                Msg::Welcome { id } => {
                     self.id = Some(id);
                     events.push(NetEvent::Joined(id));
                 }
-                Wire::Msg(Msg::Reject { reason }) => {
+                Msg::Reject { reason } => {
                     self.closed = true;
                     events.push(NetEvent::Rejected(reason));
+                    return events;
                 }
-                Wire::Msg(Msg::Lobby { players, map, laps }) => events.push(NetEvent::Lobby { players, map, laps }),
-                Wire::Msg(Msg::Start { players, map, laps }) => events.push(NetEvent::Start { players, map, laps }),
-                Wire::Msg(m @ Msg::State { .. }) => events.push(NetEvent::State(m)),
-                Wire::Msg(Msg::Finish { id, time }) => events.push(NetEvent::Finish { id, time }),
-                Wire::Msg(Msg::Bye { id }) => events.push(NetEvent::Left(id)),
-                Wire::Msg(Msg::Hello { .. }) => {}
+                Msg::Lobby { players, map, laps } => events.push(NetEvent::Lobby { players, map, laps }),
+                Msg::Start { players, map, laps } => events.push(NetEvent::Start { players, map, laps }),
+                m @ Msg::State { .. } => events.push(NetEvent::State(m)),
+                Msg::Finish { id, time } => events.push(NetEvent::Finish { id, time }),
+                Msg::Bye { id } => events.push(NetEvent::Left(id)),
+                Msg::Hello { .. } => {}
+            }
+        }
+        if self.open {
+            if now.duration_since(self.heard).as_secs_f32() > TIMEOUT {
+                self.closed = true;
+                events.push(NetEvent::Disconnected(format!("Déconnecté : plus de nouvelles de l'hôte depuis {TIMEOUT:.0} s")));
+            } else if now.duration_since(self.pinged).as_secs_f32() >= PING_EVERY {
+                self.send(&Msg::Ping { ms: ms_since(self.epoch) });
+                self.pinged = now;
             }
         }
         events
@@ -376,9 +586,7 @@ impl Net {
     pub fn send(&self, m: &Msg) {
         match self {
             Net::Host(h) => h.broadcast(m, None),
-            Net::Client(c) => {
-                let _ = c.tx.send(encode(m));
-            }
+            Net::Client(c) => c.send(m),
         }
     }
 }
@@ -420,9 +628,14 @@ mod tests {
 
     #[test]
     fn messages_use_the_shared_json_shape() {
-        let m = Msg::State { id: 2, x: 1.5, z: -3.0, h: 0.5, vx: 0.0, vz: 10.0, yaw: 0.1, steer: -0.2, cp: 1.25, brake: true, slide: 0.0 };
+        let m = Msg::State { id: 2, x: 1.5, z: -3.0, h: 0.5, vx: 0.0, vz: 10.0, yaw: 0.1, steer: -0.2, cp: 1.25, brake: true, slide: 0.0, ts: 0.0 };
         let text = encode(&m);
         assert!(text.starts_with(r#"{"t":"state","id":2,"x":1.5"#), "{text}");
+        assert!(text.ends_with(r#","slide":0.0,"ts":0.0}"#), "{text}");
+        // "ts" may be missing: it reads as 0
+        let old: Msg = serde_json::from_str(r#"{"t":"state","id":2,"x":1.5,"z":-3,"h":0.5,"vx":0,"vz":10,"yaw":0.1,"steer":-0.2,"cp":1.25,"brake":true,"slide":0}"#).unwrap();
+        assert_eq!(old, m);
+        assert_eq!(encode(&Msg::Ping { ms: 1234 }), r#"{"t":"ping","ms":1234}"#);
         let hello: Msg = serde_json::from_str(r#"{"name":"Ana","t":"hello","car":1,"color":4,"version":1}"#).unwrap();
         assert_eq!(hello, Msg::Hello { name: "Ana".into(), car: 1, color: 4, version: 1 });
     }
@@ -434,9 +647,9 @@ mod tests {
         let me = PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0 };
         let mut host = Net::Host(Host::start(me, 1, 3, port).unwrap());
         let addr = format!("127.0.0.1:{port}");
-        let mut a = Net::Client(Client::connect(&addr, "Alice", 1, 2).unwrap());
+        let mut a = Net::Client(Client::connect(&addr, "Alice", 1, 2));
         assert_eq!(wait_for(&mut host, &mut a, |e| matches!(e, NetEvent::Joined(_))), Some(NetEvent::Joined(1)));
-        let mut b = Net::Client(Client::connect(&addr, "Bob", 2, 5).unwrap());
+        let mut b = Net::Client(Client::connect(&addr, "Bob", 2, 5));
         assert_eq!(wait_for(&mut host, &mut b, |e| matches!(e, NetEvent::Joined(_))), Some(NetEvent::Joined(2)));
         let lobby = wait_for(&mut host, &mut a, |e| matches!(e, NetEvent::Lobby { players, .. } if players.len() == 3)).expect("lobby");
         if let NetEvent::Lobby { players, map, laps } = lobby {
@@ -451,8 +664,8 @@ mod tests {
         // a state far from Bob's grid box is dropped; one on it goes through the
         // host to Alice, with Bob's id forced and the host's own progress
         let grid = grid_spot(1, 2);
-        b.send(&Msg::State { id: 9, x: grid.x + 300.0, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0 });
-        b.send(&Msg::State { id: 9, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0 });
+        b.send(&Msg::State { id: 9, x: grid.x + 300.0, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0, ts: 0.0 });
+        b.send(&Msg::State { id: 9, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0, ts: 0.0 });
         // a client cannot announce its own finish
         b.send(&Msg::Finish { id: 2, time: 1.0 });
         let t0 = Instant::now();
@@ -475,7 +688,7 @@ mod tests {
         assert!(!finish);
 
         // a late player is turned away during the race
-        let mut late = Net::Client(Client::connect(&addr, "Tard", 0, 0).unwrap());
+        let mut late = Net::Client(Client::connect(&addr, "Tard", 0, 0));
         let t0 = Instant::now();
         let mut rejected = false;
         while !rejected && t0.elapsed() < Duration::from_secs(3) {
@@ -495,6 +708,41 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(left);
+
+        // pings went both ways: each side knows the round trip
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(1500) {
+            let _ = host.poll();
+            let _ = a.poll();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let Net::Client(ca) = &a else { unreachable!() };
+        let rtt = ca.rtt.expect("client round trip");
+        assert!((0.0..0.2).contains(&rtt), "{rtt}");
+        let Net::Host(h) = &host else { unreachable!() };
+        assert!(h.peer_rtt(1).is_some_and(|r| r < 0.2), "host round trip");
+
+        // closing the host frees the port at once
+        drop(host);
+        drop(a);
+        thread::sleep(Duration::from_millis(100));
+        let me = PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0 };
+        assert!(Host::start(me, 1, 3, port).is_ok(), "port still taken");
+    }
+
+    /// A wrong address is reported by poll, without blocking the game.
+    #[test]
+    fn failed_join_is_reported() {
+        let t0 = Instant::now();
+        let mut c = Client::connect("127.0.0.1:1", "Ana", 0, 0);
+        assert!(t0.elapsed() < Duration::from_millis(100), "connect blocked");
+        let mut why = None;
+        while why.is_none() && t0.elapsed() < Duration::from_secs(5) {
+            why = c.poll().into_iter().find_map(|e| if let NetEvent::Disconnected(w) = e { Some(w) } else { None });
+            thread::sleep(Duration::from_millis(10));
+        }
+        let why = why.expect("no failure reported");
+        assert!(why.starts_with("Connexion impossible"), "{why}");
     }
 
     /// Cross-port check with the C# build (run by hand, see README):
@@ -534,7 +782,7 @@ mod tests {
                 }
             }
             if started {
-                host.send(&Msg::State { id: 0, x: 1.5, z: -2.0, h: 0.25, vx: 3.0, vz: 4.0, yaw: 0.0, steer: 0.0, cp: 0.5, brake: false, slide: 0.0 });
+                host.send(&Msg::State { id: 0, x: 1.5, z: -2.0, h: 0.25, vx: 3.0, vz: 4.0, yaw: 0.0, steer: 0.0, cp: 0.5, brake: false, slide: 0.0, ts: 0.0 });
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -548,7 +796,7 @@ mod tests {
     }
 
     fn probe_join(addr: &str) -> bool {
-        let mut net = Net::Client(Client::connect(addr, "Rust", 1, 3).unwrap());
+        let mut net = Net::Client(Client::connect(addr, "Rust", 1, 3));
         let t0 = Instant::now();
         let (mut racing, mut got_state) = (false, false);
         while t0.elapsed() < Duration::from_secs(20) && !got_state {
@@ -564,7 +812,7 @@ mod tests {
                 let id = net.my_id().unwrap_or(0);
                 // slot 1 of map 2: where the host expects this car before the start
                 let grid = grid_spot(2, 1);
-                net.send(&Msg::State { id, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 0.25, brake: true, slide: 0.0 });
+                net.send(&Msg::State { id, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 0.25, brake: true, slide: 0.0, ts: 0.0 });
                 net.send(&Msg::Finish { id, time: 12.5 });
             }
             thread::sleep(Duration::from_millis(50));

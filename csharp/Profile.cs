@@ -32,6 +32,19 @@ public sealed class Settings
     public float Assist { get; set; } = 0.75f;
     /// <summary>gamepad stick dead zone</summary>
     public float Deadzone { get; set; } = 0.12f;
+    /// <summary>window size when not in fullscreen: index in Resolutions</summary>
+    public int Resolution { get; set; } = 2;
+    /// <summary>camera field of view at rest (degrees)</summary>
+    public float Fov { get; set; } = 55f;
+    /// <summary>0 = short, 1 = medium, 2 = far: fog and how far scenery is drawn</summary>
+    public int ViewDistance { get; set; } = 2;
+    /// <summary>0..1, gamepad steering response (0.5 = linear)</summary>
+    public float PadSensitivity { get; set; } = 0.5f;
+    /// <summary>keyboard: action id -> key names (see Controls.Actions)</summary>
+    public SortedDictionary<string, List<string>> Keys { get; set; } = Controls.DefaultKeys();
+
+    /// <summary>Window sizes offered in the settings.</summary>
+    public static readonly (int w, int h)[] Resolutions = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
 
     public Handling Handling() => new(SteerSensitivity, Assist);
 }
@@ -233,6 +246,11 @@ public sealed class Profile
         s.SteerSensitivity = Math.Clamp(s.SteerSensitivity, 0f, 1f);
         s.Assist = Math.Clamp(s.Assist, 0f, 1f);
         s.Deadzone = Math.Clamp(s.Deadzone, 0f, 0.5f);
+        s.Resolution = Math.Clamp(s.Resolution, 0, Settings.Resolutions.Length - 1);
+        s.Fov = float.IsFinite(s.Fov) ? Math.Clamp(s.Fov, 45f, 90f) : 55f;
+        s.ViewDistance = Math.Clamp(s.ViewDistance, 0, 2);
+        s.PadSensitivity = float.IsFinite(s.PadSensitivity) ? Math.Clamp(s.PadSensitivity, 0f, 1f) : 0.5f;
+        s.Keys = Controls.SanitizeKeys(s.Keys);
         Records ??= new(StringComparer.Ordinal);
         LastHost ??= "127.0.0.1";
         Name = CleanName(Name);

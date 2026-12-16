@@ -18,9 +18,13 @@ public sealed class App : IDisposable
     /// good player in a stock car; Difficile needs upgrades (see the balance report in SelfTest.cs).</summary>
     /// <summary>Windows asks before letting other computers reach a game that hosts.</summary>
     const string WindowsFirewall = "Windows : autorisez le jeu dans le pare-feu, ou lancez autoriser-pare-feu.bat";
+    /// <summary>Solo modes in the order the "Mode" row cycles through them.</summary>
+    static readonly (Mode mode, string name)[] SoloModes = [(Mode.Race, "Course contre l'IA"), (Mode.TimeTrial, "Contre-la-montre"), (Mode.Training, "Entraînement")];
     public static readonly (string name, float skill, int level, float prize)[] Difficulties = [("Facile", 0.86f, 0, 0.7f), ("Normal", 0.93f, 0, 1f), ("Difficile", 0.985f, 2, 1.4f)];
     static readonly string[] AiNames = ["Marco", "Yuki", "Sofia", "Kofi", "Lena"];
     static readonly string[] QualityNames = ["Basse", "Moyenne", "Haute"];
+    static readonly string[] ViewDistances = ["Courte", "Moyenne", "Longue"];
+    static readonly string[] SettingsPages = ["Graphismes", "Audio", "Conduite et manette", "Touches du clavier", "Profil"];
     static readonly Color Money = Rgba(1f, 0.85f, 0.3f, 1f);
 
     enum Screen { Main, Solo, Garage, Settings, Multi, Lobby, Race, Results }
@@ -69,6 +73,12 @@ public sealed class App : IDisposable
     public bool Quit;
     /// <summary>message the player must acknowledge (a broken save found at start-up)</summary>
     string? alert;
+    /// <summary>settings: 0 = list of pages, then one page per entry of SettingsPages</summary>
+    int settingsPage;
+    /// <summary>keys page: (action, slot) waiting for a key press</summary>
+    (int action, int slot)? binding;
+    /// <summary>keys page: slot under the cursor (0..MaxKeys)</summary>
+    int bindSlot;
 
     static RaceSetup DemoSetup(int map, int quality)
     {
@@ -91,6 +101,7 @@ public sealed class App : IDisposable
         garageCar = profile.Car;
         garageCursor = (int[])profile.Garage[garageCar].Equipped.Clone();
         lanIp = Net.LanIp();
+        controls.SetBindings(profile.Settings.Keys);
     }
 
     public void Dispose()
@@ -134,19 +145,20 @@ public sealed class App : IDisposable
     public void Frame()
     {
         float dt = MathF.Min(GetFrameTime(), 0.1f);
-        controls.Poll(profile.Settings.Deadzone);
+        controls.Poll(profile.Settings.Deadzone, profile.Settings.PadSensitivity);
         audio.Pump();
         message.age += dt;
         turn += dt * 0.35f;
         if (IsKeyPressed(KeyboardKey.F11))
         {
             profile.Settings.Fullscreen = !profile.Settings.Fullscreen;
-            ToggleFullscreen();
+            ApplyWindow();
             Save();
         }
         PollNet(dt);
 
-        var nav = editing is null && alert is null ? controls.Nav() : default;
+        // a key being bound is not a menu move
+        var nav = editing is null && alert is null && binding is null ? controls.Nav() : default;
         if (editing is not null) EditText();
         if (nav.Up || nav.Down || nav.Left || nav.Right || nav.Ok) audio.Play(new Sfx.Click());
 
@@ -239,7 +251,7 @@ public sealed class App : IDisposable
                 case 0: Go(Screen.Solo); break;
                 case 1: Go(Screen.Multi); break;
                 case 2: OpenGarage(); break;
-                case 3: Go(Screen.Settings); break;
+                case 3: settingsPage = 0; Go(Screen.Settings); break;
                 case 4: Quit = true; break;
             }
         }
@@ -257,19 +269,20 @@ public sealed class App : IDisposable
     void SoloMenu(Nav nav)
     {
         float s = Ui.Scale();
-        Ui.Title("Solo", "Course contre l'IA ou contre-la-montre");
+        Ui.Title("Solo", "Course contre l'IA, contre-la-montre ou entraînement libre");
         MoneyCorner();
-        bool tt = solo.Mode == Mode.TimeTrial;
+        var mode = solo.Mode;
+        bool tt = mode == Mode.TimeTrial, training = mode == Mode.Training;
         int car = profile.Car;
         Row[] rows =
         [
-            Row.Val("Mode", tt ? "Contre-la-montre" : "Course contre l'IA"),
+            Row.Val("Mode", SoloModes.First(m => m.mode == mode).name),
             Row.Val("Circuit", Maps.All[solo.Map].Name),
             Row.Val("Voiture", Cars.Specs[car].Name),
-            Row.Val("Adversaires", solo.Opponents.ToString()).Disabled(tt),
-            Row.Val("Difficulté", Difficulties[solo.Difficulty].name).Disabled(tt),
-            Row.Val("Tours", solo.Laps.ToString()),
-            Row.Button("Lancer la course"),
+            Row.Val("Adversaires", solo.Opponents.ToString()).Disabled(mode != Mode.Race),
+            Row.Val("Difficulté", Difficulties[solo.Difficulty].name).Disabled(mode != Mode.Race),
+            Row.Val("Tours", solo.Laps.ToString()).Disabled(training),
+            Row.Button(training ? "Lancer l'entraînement" : "Lancer la course"),
             Row.Button("Retour"),
         ];
         var action = menu.Run(rows, 60f * s, 180f * s, 520f * s, nav);
@@ -280,7 +293,8 @@ public sealed class App : IDisposable
         Panel(w - pw - 40f * s, 590f * s, pw, 240f * s, 0.7f);
         Text($"{Cars.Specs[car].Name} · {Cars.Specs[car].Class}", w - pw - 20f * s, 624f * s, 20f * s, Color.White);
         Ui.DrawStats(st, null, w - pw - 20f * s, 636f * s, pw - 40f * s);
-        if (!tt)
+        if (training) Text("Conduite libre : ni chrono, ni adversaires, ni gain.", 60f * s, 580f * s, 20f * s, Ui.Dim);
+        else if (!tt)
         {
             int prize = Race.Prize(1, Difficulties[solo.Difficulty].prize, solo.Laps);
             Text($"Victoire : {FmtMoney(prize)}", 60f * s, 580f * s, 20f * s, Money);
@@ -292,7 +306,12 @@ public sealed class App : IDisposable
         if (a.Kind == ActionKind.Back || (i == 7 && Activated(a))) { Go(Screen.Main); return; }
         switch (i)
         {
-            case 0: solo.Mode = tt ? Mode.Race : Mode.TimeTrial; break;
+            case 0:
+            {
+                int k = Array.FindIndex(SoloModes, m => m.mode == mode);
+                solo.Mode = SoloModes[Wrap(k + d, SoloModes.Length)].mode;
+                break;
+            }
             case 1: solo.Map = Wrap(solo.Map + d, 3); break;
             case 2: profile.Car = Wrap(car + d, 3); Save(); break;
             case 3: solo.Opponents = Math.Clamp(solo.Opponents + d, 1, 5); break;
@@ -448,65 +467,211 @@ public sealed class App : IDisposable
     void SettingsMenu(Nav nav)
     {
         float s = Ui.Scale();
-        Ui.Title("Paramètres", "Son, graphismes et commandes");
+        int page = settingsPage;
+        Ui.Title("Paramètres", page == 0 ? "Graphismes, son, conduite et touches" : SettingsPages[page - 1]);
         var st = profile.Settings;
-        string name = editing == Field.Name ? $"{profile.Name}_" : profile.Name;
-        string steer = (int)AiDriver.RoundAway(st.SteerSensitivity * 4f) switch { 0 => "Très douce", 1 => "Douce", 2 => "Normale", 3 => "Vive", _ => "Très vive" };
-        Row[] rows =
-        [
-            Row.Val("Volume général", Pct(st.MasterVolume)),
-            Row.Val("Volume moteur", Pct(st.EngineVolume)),
-            Row.Val("Volume effets", Pct(st.EffectsVolume)),
-            Row.Val("Qualité graphique", QualityNames[st.Quality]),
-            Row.Val("Plein écran", st.Fullscreen ? "Oui" : "Non"),
-            Row.Val("Afficher les i/s", st.ShowFps ? "Oui" : "Non"),
-            Row.Val("Direction à haute vitesse", steer),
-            Row.Val("Aide au contre-braquage", Pct(st.Assist)),
-            Row.Val("Zone morte manette", Pct(st.Deadzone)),
-            Row.Button($"Nom du pilote : {name}"),
-            Row.Button("Retour"),
-        ];
-        var action = menu.Run(rows, 60f * s, 180f * s, 620f * s, nav);
-        string[] help =
-        [
-            "Direction : à quel point elle reste vive à haute vitesse (progressive).",
-            "Aide : contre-braque un peu pour vous quand l'arrière glisse.",
-            "Commandes : Z/W/↑ accélérer, S/↓ freiner et reculer, Q/A/D/←/→ tourner,",
-            "Espace frein à main, C caméra, R replacer la voiture, Échap pause.",
-            "Manette : gâchettes RT/LT, stick gauche, A frein à main, Y caméra.",
-        ];
+        static string Yes(bool b) => b ? "Oui" : "Non";
+        List<Row> rows;
+        switch (page)
+        {
+            case 0:
+                rows = [.. SettingsPages.Select(Row.Button), Row.Button("Retour")];
+                break;
+            case 1:
+            {
+                var (rw, rh) = Settings.Resolutions[st.Resolution];
+                rows =
+                [
+                    Row.Val("Qualité graphique", QualityNames[st.Quality]),
+                    Row.Val("Résolution (fenêtre)", $"{rw} × {rh}"),
+                    Row.Val("Plein écran", Yes(st.Fullscreen)),
+                    Row.Val("Champ de vision", $"{AiDriver.RoundAway(st.Fov).ToString(CultureInfo.InvariantCulture)}°"),
+                    Row.Val("Distance d'affichage", ViewDistances[st.ViewDistance]),
+                    Row.Val("Afficher les i/s", Yes(st.ShowFps)),
+                    Row.Button("Retour"),
+                ];
+                break;
+            }
+            case 2:
+                rows = [Row.Val("Volume général", Pct(st.MasterVolume)), Row.Val("Volume moteur", Pct(st.EngineVolume)), Row.Val("Volume effets", Pct(st.EffectsVolume)), Row.Button("Retour")];
+                break;
+            case 3:
+            {
+                string steer = (int)AiDriver.RoundAway(st.SteerSensitivity * 4f) switch { 0 => "Très douce", 1 => "Douce", 2 => "Normale", 3 => "Vive", _ => "Très vive" };
+                rows =
+                [
+                    Row.Val("Direction à haute vitesse", steer),
+                    Row.Val("Aide au contre-braquage", Pct(st.Assist)),
+                    Row.Val("Sensibilité du stick", Pct(st.PadSensitivity)),
+                    Row.Val("Zone morte manette", Pct(st.Deadzone)),
+                    Row.Button("Retour"),
+                ];
+                break;
+            }
+            case 4:
+                rows = [];
+                for (int a = 0; a < Controls.Actions.Length; a++)
+                {
+                    var (id, label) = Controls.Actions[a];
+                    var keys = st.Keys.TryGetValue(id, out var l) ? l : [];
+                    string value = binding?.action == a
+                        ? "Appuyez sur une touche..."
+                        : string.Join("  ", Enumerable.Range(0, Controls.MaxKeys).Select(k =>
+                        {
+                            string name = k < keys.Count ? Controls.KeyLabel(keys[k]) : "—";
+                            return menu.Sel == a && k == bindSlot ? $"[{name}]" : name;
+                        }));
+                    rows.Add(Row.Val(label, value));
+                }
+                rows.Add(Row.Button("Touches par défaut"));
+                rows.Add(Row.Button("Retour"));
+                break;
+            default:
+            {
+                string name = editing == Field.Name ? $"{profile.Name}_" : profile.Name;
+                rows = [Row.Button($"Nom du pilote : {name}"), Row.Button("Retour")];
+                break;
+            }
+        }
+        int last = rows.Count - 1;
+
+        // keys page: Entrée waits for a key, Suppr clears the slot, ←/→ pick the slot
+        if (page == 4)
+        {
+            if (binding is var (ba, bs))
+            {
+                if (IsKeyPressed(KeyboardKey.Escape)) binding = null;
+                else if (Controls.PressedKeyName() is { } name)
+                {
+                    BindKey(ba, bs, name);
+                    binding = null;
+                }
+                nav = default;
+            }
+            else if (menu.Sel < Controls.Actions.Length)
+            {
+                if (nav.Ok)
+                {
+                    binding = (menu.Sel, bindSlot);
+                    nav.Ok = false;
+                }
+                if (IsKeyPressed(KeyboardKey.Delete))
+                {
+                    if (st.Keys.TryGetValue(Controls.Actions[menu.Sel].id, out var list) && bindSlot < list.Count) list.RemoveAt(bindSlot);
+                    controls.SetBindings(st.Keys);
+                    Save();
+                }
+            }
+        }
+
+        var action = menu.Run(rows, 60f * s, 180f * s, 720f * s, nav);
+        string[] help = page switch
+        {
+            1 => ["Qualité : densité du décor et lissage (la qualité de l'antialiasing s'applique au prochain lancement).", "Distance d'affichage : brouillard et décor lointain ; plus courte, plus fluide."],
+            3 => ["Direction : à quel point elle reste vive à haute vitesse (progressive).", "Aide : contre-braque un peu pour vous quand l'arrière glisse.", "Stick : 50 % = linéaire ; moins = plus doux au centre ; plus = plus vif."],
+            4 => ["Entrée : changer la touche choisie   ·   ← → : choisir l'emplacement   ·   Suppr : effacer", "Échap met toujours en pause. Une touche déjà utilisée est retirée de l'autre action.", "Manette : gâchettes RT/LT, stick gauche, A frein à main, Y caméra, Select replacer."],
+            _ => [],
+        };
         for (int k = 0; k < help.Length; k++) Text(help[k], 60f * s, 720f * s + k * 24f * s, 17f * s, Ui.Dim);
 
-        if (action is not var (i, a)) return;
-        float d = AdjustDir(a);
-        if (a.Kind == ActionKind.Back || (i == 10 && Activated(a)))
+        if (action is not var (i, act)) return;
+        bool back = act.Kind == ActionKind.Back || (i == last && Activated(act));
+        if (page == 0)
         {
-            Save();
-            Go(Screen.Main);
+            if (back)
+            {
+                Save();
+                Go(Screen.Main);
+            }
+            else if (Activated(act))
+            {
+                settingsPage = i + 1;
+                menu = new Menu();
+            }
             return;
         }
-        switch (i)
+        if (back)
         {
-            case 0: st.MasterVolume = Math.Clamp(st.MasterVolume + d * 0.1f, 0f, 1f); break;
-            case 1: st.EngineVolume = Math.Clamp(st.EngineVolume + d * 0.1f, 0f, 1f); break;
-            case 2: st.EffectsVolume = Math.Clamp(st.EffectsVolume + d * 0.1f, 0f, 1f); break;
-            case 3:
-                st.Quality = Math.Clamp(st.Quality + (int)d, 0, 2);
+            Save();
+            binding = null;
+            settingsPage = 0;
+            menu = new Menu { Sel = page - 1 };
+            return;
+        }
+        int d = AdjustDir(act);
+        switch (page, i)
+        {
+            case (1, 0):
+                st.Quality = Math.Clamp(st.Quality + d, 0, 2);
                 demo.Dispose();
                 demo = new Race(DemoSetup(demoMap, st.Quality)) { Clock = 0f };
                 break;
-            case 4:
-                st.Fullscreen = !st.Fullscreen;
-                ToggleFullscreen();
+            case (1, 1):
+                st.Resolution = Math.Clamp(st.Resolution + d, 0, Settings.Resolutions.Length - 1);
+                ApplyWindow();
                 break;
-            case 5: st.ShowFps = !st.ShowFps; break;
-            case 6: st.SteerSensitivity = Math.Clamp(st.SteerSensitivity + d * 0.25f, 0f, 1f); break;
-            case 7: st.Assist = Math.Clamp(st.Assist + d * 0.25f, 0f, 1f); break;
-            case 8: st.Deadzone = Math.Clamp(st.Deadzone + d * 0.02f, 0f, 0.4f); break;
-            case 9 when Activated(a): editing = Field.Name; break;
+            case (1, 2):
+                st.Fullscreen = !st.Fullscreen;
+                ApplyWindow();
+                break;
+            case (1, 3): st.Fov = Math.Clamp(st.Fov + d * 5f, 45f, 90f); break;
+            case (1, 4): st.ViewDistance = Math.Clamp(st.ViewDistance + d, 0, 2); break;
+            case (1, 5): st.ShowFps = !st.ShowFps; break;
+            case (2, 0): st.MasterVolume = Math.Clamp(st.MasterVolume + d * 0.1f, 0f, 1f); break;
+            case (2, 1): st.EngineVolume = Math.Clamp(st.EngineVolume + d * 0.1f, 0f, 1f); break;
+            case (2, 2): st.EffectsVolume = Math.Clamp(st.EffectsVolume + d * 0.1f, 0f, 1f); break;
+            case (3, 0): st.SteerSensitivity = Math.Clamp(st.SteerSensitivity + d * 0.25f, 0f, 1f); break;
+            case (3, 1): st.Assist = Math.Clamp(st.Assist + d * 0.25f, 0f, 1f); break;
+            case (3, 2): st.PadSensitivity = Math.Clamp(st.PadSensitivity + d * 0.1f, 0f, 1f); break;
+            case (3, 3): st.Deadzone = Math.Clamp(st.Deadzone + d * 0.02f, 0f, 0.4f); break;
+            case (4, var k) when k < Controls.Actions.Length:
+                // ←/→ (or a click on either side) moves between the key slots
+                bindSlot = Math.Clamp(bindSlot + d, 0, Controls.MaxKeys - 1);
+                return;
+            case (4, var k) when k == Controls.Actions.Length:
+                st.Keys = Controls.DefaultKeys();
+                controls.SetBindings(st.Keys);
+                Say("Touches par défaut rétablies");
+                break;
+            case (5, 0) when Activated(act): editing = Field.Name; break;
         }
         audio.SetVolumes(st.MasterVolume, st.EngineVolume, st.EffectsVolume);
         Save();
+    }
+
+    /// <summary>Puts key name in slot of action; it leaves any other action that had it.</summary>
+    void BindKey(int action, int slot, string name)
+    {
+        var keys = profile.Settings.Keys;
+        string? takenFrom = null;
+        for (int k = 0; k < Controls.Actions.Length; k++)
+        {
+            var (id, label) = Controls.Actions[k];
+            if (keys.TryGetValue(id, out var list) && list.IndexOf(name) is var pos and >= 0)
+            {
+                list.RemoveAt(pos);
+                if (k != action) takenFrom = label;
+            }
+        }
+        string aid = Controls.Actions[action].id;
+        if (!keys.TryGetValue(aid, out var mine)) keys[aid] = mine = [];
+        if (slot < mine.Count) mine[slot] = name;
+        else mine.Add(name);
+        controls.SetBindings(keys);
+        Save();
+        if (takenFrom is not null) Say($"{Controls.KeyLabel(name)} retirée de « {takenFrom} »");
+    }
+
+    /// <summary>Window size and fullscreen from the settings.</summary>
+    void ApplyWindow()
+    {
+        var st = profile.Settings;
+        if (st.Fullscreen != IsWindowFullscreen()) ToggleFullscreen();
+        if (!st.Fullscreen)
+        {
+            var (w, h) = Settings.Resolutions[st.Resolution];
+            SetWindowSize(w, h);
+        }
     }
 
     void EditText()
@@ -588,18 +753,20 @@ public sealed class App : IDisposable
                 catch (InvalidOperationException e) { Say($"Impossible d'héberger : {e.Message}"); }
                 break;
             case 3:
-                try
-                {
-                    int car = profile.Car;
-                    net = Client.Connect(profile.LastHost, profile.Name, car, profile.Garage[car].Color);
-                    Save();
-                    lobbyPlayers = [];
-                    Go(Screen.Lobby);
-                }
-                catch (InvalidOperationException e) { Say(e.Message); }
+            {
+                // the connection comes up in the background: the lobby shows "Connexion..."
+                int car = profile.Car;
+                net = Client.Connect(profile.LastHost, profile.Name, car, profile.Garage[car].Color);
+                Save();
+                lobbyPlayers = [];
+                Go(Screen.Lobby);
                 break;
+            }
         }
     }
+
+    /// <summary>Green, yellow or red for a round trip in seconds.</summary>
+    static Color PingColor(float rtt) => rtt < 0.08f ? new Color(120, 220, 120, 255) : rtt < 0.16f ? new Color(240, 200, 80, 255) : new Color(240, 90, 80, 255);
 
     void LeaveOnline(string? why)
     {
@@ -639,8 +806,13 @@ public sealed class App : IDisposable
             bool mine = net?.MyId == p.Id;
             Text($"{p.Name}{(p.Id == 0 ? "  (hôte)" : "")}", 100f * s, y, 19f * s, mine ? Color.White : Ui.Dim);
             TextRight(Cars.Specs[Math.Clamp(p.Car, 0, 2)].Name, 560f * s, y, 17f * s, Ui.Dim);
+            // the host sees each player's round trip
+            if (net is Host hp && hp.PeerRtt(p.Id) is float rtt)
+                TextRight($"{rtt * 1000f:0} ms", 440f * s, y, 17f * s, PingColor(rtt));
         }
-        if (lobbyPlayers.Count == 0) Text("Connexion...", 80f * s, top + 64f * s, 19f * s, Ui.Dim);
+        if (lobbyPlayers.Count == 0) Text($"Connexion à {profile.LastHost}...", 80f * s, top + 64f * s, 19f * s, Ui.Dim);
+        if (net is Client { Rtt: float myRtt })
+            Text($"Ping vers l'hôte : {myRtt * 1000f:0} ms", 60f * s, 370f * s, 19f * s, PingColor(myRtt));
         float w = GetScreenWidth();
         float pw = Math.Clamp(w - 700f * s, 300f * s, 620f * s);
         Ui.DrawMapPreview(lobbyMap, w - pw - 40f * s, 110f * s, pw, 460f * s, profile.Record(lobbyMap, profile.Car));
@@ -693,24 +865,36 @@ public sealed class App : IDisposable
                     {
                         lobbyMap = Wrap(l.Map, 3);
                         lobbyLaps = Math.Clamp(l.Laps, 1, 10);
+                        // the host is back in the lobby: its race is over, this one too
+                        if (screen == Screen.Race && race is { Mode: Mode.Online })
+                        {
+                            FinishRace();
+                            Say("L'hôte a clos la course");
+                            return;
+                        }
                     }
                     break;
                 case NetEvent.Joined j:
                     if (j.Id == myId && net is not Host) Say("Connecté au salon");
                     break;
                 case NetEvent.Start st:
-                    if (screen == Screen.Lobby || screen == Screen.Results)
+                    // also from the race screen: a player still on the track (or waiting
+                    // for the others) must not miss the next race
+                    if (screen is Screen.Lobby or Screen.Results or Screen.Race)
                     {
                         lobbyMap = Wrap(st.Map, 3);
                         lobbyLaps = Math.Clamp(st.Laps, 1, 10);
                         StartOnline(st.Players, lobbyMap, lobbyLaps);
+                        // the start left the host half a round trip ago: same lights as the host
+                        if (net is Client c && race is not null) race.Clock += c.OneWay;
+                        return;
                     }
                     break;
                 case NetEvent.State { Msg: var m }:
                     race?.ApplyRemote(m.Id, new NetState
                     {
                         Pos = new Vector2(m.X, m.Z), Vel = new Vector2(m.Vx, m.Vz), Heading = m.H, YawRate = m.Yaw,
-                        Steer = m.Steer, Braking = m.Brake, Slide = m.Slide, Progress = m.Cp,
+                        Steer = m.Steer, Braking = m.Brake, Slide = m.Slide, Progress = m.Cp, Ts = m.Ts,
                     });
                     break;
                 case NetEvent.Finish f:
@@ -724,7 +908,7 @@ public sealed class App : IDisposable
                     LeaveOnline($"Refusé par l'hôte : {r.Reason}");
                     return;
                 case NetEvent.Disconnected r:
-                    LeaveOnline($"Déconnecté : {r.Reason}");
+                    LeaveOnline(r.Reason);
                     return;
             }
         }
@@ -732,11 +916,12 @@ public sealed class App : IDisposable
         if (net is not null && race is not null)
         {
             sendTimer += dt;
-            if (sendTimer >= 0.05f)
+            if (sendTimer >= Net.SendEvery)
             {
-                sendTimer = 0f;
+                // keep the pace whatever the frame rate, without bursts after a slow frame
+                sendTimer = MathF.Min(sendTimer - Net.SendEvery, Net.SendEvery);
                 if (net.MyId is byte id && race.LocalState() is { } st)
-                    net.Send(new Msg.State(id, st.Pos.X, st.Pos.Y, st.Heading, st.Vel.X, st.Vel.Y, st.YawRate, st.Steer, st.Progress, st.Braking, st.Slide));
+                    net.Send(new Msg.State(id, st.Pos.X, st.Pos.Y, st.Heading, st.Vel.X, st.Vel.Y, st.YawRate, st.Steer, st.Progress, st.Braking, st.Slide, st.Ts));
             }
         }
     }
@@ -753,7 +938,7 @@ public sealed class App : IDisposable
     {
         var setup = new RaceSetup { Map = solo.Map, Laps = solo.Laps, Mode = solo.Mode, Handling = profile.Settings.Handling(), Quality = profile.Settings.Quality };
         var me = Me(Driver.Player);
-        if (solo.Mode != Mode.TimeTrial)
+        if (solo.Mode == Mode.Race)
         {
             var (_, skill, level, _) = Difficulties[solo.Difficulty];
             var paints = Enumerable.Range(0, Cars.Paints.Length).Where(p => p != me.Paint).ToList();
@@ -783,6 +968,10 @@ public sealed class App : IDisposable
     void Begin(Race r)
     {
         race?.Dispose();
+        r.Fov = profile.Settings.Fov;
+        r.World.View = World.ViewDistances[Math.Clamp(profile.Settings.ViewDistance, 0, 2)];
+        string First(string id) => profile.Settings.Keys.TryGetValue(id, out var l) && l.Count > 0 ? Controls.KeyLabel(l[0]) : "—";
+        r.KeyHints = (First("camera"), First("respawn"));
         race = r;
         hud = new Hud();
         paused = false;
@@ -885,7 +1074,9 @@ public sealed class App : IDisposable
         Rect(0f, 0f, sw, GetScreenHeight(), Rgba(0f, 0f, 0f, 0.55f));
         TextCenter("PAUSE", sw * 0.5f, 230f * s, 64f * s, Color.White);
         if (online) TextCenter("En ligne, la course continue pendant la pause", sw * 0.5f, 268f * s, 18f * s, Ui.Dim);
-        Row[] rows = [Row.Button("Reprendre"), Row.Button("Recommencer").Disabled(online), Row.Button(online ? "Quitter la partie" : "Abandonner")];
+        bool training = race is { Mode: Mode.Training };
+        string quit = online ? "Quitter la partie" : training ? "Quitter l'entraînement" : "Abandonner";
+        Row[] rows = [Row.Button("Reprendre"), Row.Button("Recommencer").Disabled(online), Row.Button(quit)];
         var nav = controls.Nav();
         // Échap is read by RaceKeys to close the pause, not as "back" here
         nav.Back = false;
@@ -896,7 +1087,7 @@ public sealed class App : IDisposable
             case 0: paused = false; break;
             case 1:
                 paused = false;
-                if (race is { Mode: Mode.TimeTrial or Mode.Race }) StartSolo();
+                if (race is { Mode: not Mode.Online }) StartSolo();
                 break;
             case 2:
                 if (online) LeaveOnline(null);
@@ -940,6 +1131,10 @@ public sealed class App : IDisposable
                 lines.Add($"{Hud.Ordinal(position)} place ({diff.name}) : {FmtMoney(prize)}");
                 break;
             }
+            // training never ends by itself; nothing to pay
+            case Mode.Training:
+                prize = 0;
+                break;
             default:
                 if (r.Entrants.Count >= 2)
                 {
@@ -1057,7 +1252,25 @@ public sealed class App : IDisposable
                 FinishRace();
                 return null;
             case 1960: return "results";
-            case 1970: return "end";
+            case 1970:
+                Go(Screen.Settings);
+                settingsPage = 4;
+                menu.Sel = 2;
+                bindSlot = 1;
+                return null;
+            case 2000: return "settings-keys";
+            case 2010:
+                Go(Screen.Settings);
+                settingsPage = 1;
+                return null;
+            case 2040: return "settings-graphics";
+            case 2050:
+                solo.Mode = Mode.Training;
+                solo.Map = 1;
+                StartSolo();
+                return null;
+            case 2400: return "training";
+            case 2410: return "end";
             default: return null;
         }
     }

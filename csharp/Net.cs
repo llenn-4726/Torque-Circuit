@@ -11,9 +11,14 @@
 //   reject  {reason}                           host -> client
 //   lobby   {players: [{id,name,car,color}], map, laps}
 //   start   {players, map, laps}               host -> all
-//   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide}
+//   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
 //   finish  {id, time}                         host -> all (official; ignored from clients)
 //   bye     {id}
+//   ping    {ms}  /  pong {ms}                 both ways, once a second
+//
+// "ts" is the sender's race clock: the receiver plays remote cars a little
+// in the past, between two known states (see Race.cs, SampleRemote). The
+// pings measure the round trip and notice a peer that went silent.
 
 using System.Collections.Concurrent;
 using System.Net;
@@ -36,9 +41,11 @@ public abstract record Msg
     public sealed record Reject(string Reason) : Msg;
     public sealed record Lobby(List<PlayerInfo> Players, int Map, int Laps) : Msg;
     public sealed record Start(List<PlayerInfo> Players, int Map, int Laps) : Msg;
-    public sealed record State(byte Id, float X, float Z, float H, float Vx, float Vz, float Yaw, float Steer, float Cp, bool Brake, float Slide) : Msg;
+    public sealed record State(byte Id, float X, float Z, float H, float Vx, float Vz, float Yaw, float Steer, float Cp, bool Brake, float Slide, float Ts) : Msg;
     public sealed record Finish(byte Id, float Time) : Msg;
     public sealed record Bye(byte Id) : Msg;
+    public sealed record Ping(ulong Ms) : Msg;
+    public sealed record Pong(ulong Ms) : Msg;
 
     /// <summary>Same key order as serde: "t" first, then the fields as declared.</summary>
     public string Encode()
@@ -60,10 +67,12 @@ public abstract record Msg
                 case State m:
                     w.WriteString("t", "state"); w.WriteNumber("id", m.Id);
                     F(w, "x", m.X); F(w, "z", m.Z); F(w, "h", m.H); F(w, "vx", m.Vx); F(w, "vz", m.Vz);
-                    F(w, "yaw", m.Yaw); F(w, "steer", m.Steer); F(w, "cp", m.Cp); w.WriteBoolean("brake", m.Brake); F(w, "slide", m.Slide);
+                    F(w, "yaw", m.Yaw); F(w, "steer", m.Steer); F(w, "cp", m.Cp); w.WriteBoolean("brake", m.Brake); F(w, "slide", m.Slide); F(w, "ts", m.Ts);
                     break;
                 case Finish m: w.WriteString("t", "finish"); w.WriteNumber("id", m.Id); F(w, "time", m.Time); break;
                 case Bye m: w.WriteString("t", "bye"); w.WriteNumber("id", m.Id); break;
+                case Ping m: w.WriteString("t", "ping"); w.WriteNumber("ms", m.Ms); break;
+                case Pong m: w.WriteString("t", "pong"); w.WriteNumber("ms", m.Ms); break;
             }
             w.WriteEndObject();
         }
@@ -105,9 +114,13 @@ public abstract record Msg
                 "reject" => new Reject(Str("reason")),
                 "lobby" => new Lobby(Pl(), Int("map"), Int("laps")),
                 "start" => new Start(Pl(), Int("map"), Int("laps")),
-                "state" => new State(Id(), Fl("x"), Fl("z"), Fl("h"), Fl("vx"), Fl("vz"), Fl("yaw"), Fl("steer"), Fl("cp"), o.GetProperty("brake").GetBoolean(), Fl("slide")),
+                "state" => new State(Id(), Fl("x"), Fl("z"), Fl("h"), Fl("vx"), Fl("vz"), Fl("yaw"), Fl("steer"), Fl("cp"), o.GetProperty("brake").GetBoolean(), Fl("slide"),
+                    // "ts" may be missing, like serde's default
+                    o.TryGetProperty("ts", out var ts) ? ts.GetSingle() : 0f),
                 "finish" => new Finish(Id(), Fl("time")),
                 "bye" => new Bye(Id()),
+                "ping" => new Ping(o.GetProperty("ms").GetUInt64()),
+                "pong" => new Pong(o.GetProperty("ms").GetUInt64()),
                 _ => null,
             };
         }
@@ -128,20 +141,58 @@ public abstract record NetEvent
     public sealed record Finish(byte Id, float Time) : NetEvent;
     public sealed record Left(byte Id) : NetEvent;
     public sealed record Rejected(string Reason) : NetEvent;
+    /// <summary>The whole sentence to show.</summary>
     public sealed record Disconnected(string Reason) : NetEvent;
 }
 
 /// <summary>One WebSocket: a send loop fed by Send, a read loop filling Inbox. Null in Inbox = closed.</summary>
 sealed class Pipe
 {
-    readonly WebSocket ws;
+    WebSocket? ws;
     readonly Channel<string> outbox = Channel.CreateUnbounded<string>();
     public readonly ConcurrentQueue<Msg?> Inbox = new();
+    /// <summary>the socket is up (a client's comes up in the background)</summary>
+    public volatile bool Open;
+    /// <summary>why the socket never came up</summary>
+    public volatile string? Failure;
+    volatile bool closeAsked;
     int closed;
+    readonly TaskCompletionSource readDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Pipe(WebSocket ws)
     {
-        this.ws = ws;
+        Start(ws);
+    }
+
+    /// <summary>Opens the socket off the game thread; what is sent meanwhile waits in the outbox.</summary>
+    public Pipe(Func<Task<WebSocket>> open)
+    {
+        _ = Task.Run(async () =>
+        {
+            WebSocket w;
+            try { w = await open(); }
+            catch (Exception e)
+            {
+                Failure = e.Message;
+                MarkClosed();
+                return;
+            }
+            if (closeAsked)
+            {
+                // left before the socket came up
+                w.Abort();
+                w.Dispose();
+                MarkClosed();
+                return;
+            }
+            Start(w);
+        });
+    }
+
+    void Start(WebSocket w)
+    {
+        ws = w;
+        Open = true;
         _ = Task.Run(SendLoop);
         _ = Task.Run(ReadLoop);
     }
@@ -149,7 +200,11 @@ sealed class Pipe
     public void Send(string text) => outbox.Writer.TryWrite(text);
 
     /// <summary>Sends what is queued, then closes the socket.</summary>
-    public void Close() => outbox.Writer.TryComplete();
+    public void Close()
+    {
+        closeAsked = true;
+        outbox.Writer.TryComplete();
+    }
 
     void MarkClosed()
     {
@@ -158,27 +213,31 @@ sealed class Pipe
 
     async Task SendLoop()
     {
+        var w = ws!;
         try
         {
             await foreach (var text in outbox.Reader.ReadAllAsync())
-                await ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, CancellationToken.None);
+                await w.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, CancellationToken.None);
             using var cts = new CancellationTokenSource(500);
-            await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, cts.Token);
+            await w.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, cts.Token);
+            // a moment for the other side's close, so no unread byte turns into a reset
+            await Task.WhenAny(readDone.Task, Task.Delay(500));
         }
         catch (Exception) { }
         MarkClosed();
-        ws.Abort();
+        w.Abort();
     }
 
     async Task ReadLoop()
     {
+        var w = ws!;
         var buf = new byte[16 * 1024];
         var acc = new MemoryStream();
         try
         {
-            while (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseSent)
+            while (w.State == WebSocketState.Open || w.State == WebSocketState.CloseSent)
             {
-                var r = await ws.ReceiveAsync(buf, CancellationToken.None);
+                var r = await w.ReceiveAsync(buf, CancellationToken.None);
                 if (r.MessageType == WebSocketMessageType.Close) break;
                 acc.Write(buf, 0, r.Count);
                 if (!r.EndOfMessage) continue;
@@ -188,6 +247,7 @@ sealed class Pipe
             }
         }
         catch (Exception) { }
+        readDone.TrySetResult();
         MarkClosed();
         outbox.Writer.TryComplete();
     }
@@ -196,9 +256,32 @@ sealed class Pipe
 public abstract class Net
 {
     public const int Port = 47820;
-    /// <summary>2: the host referees positions and finish times.</summary>
-    public const uint Version = 2;
+    /// <summary>2: the host referees positions and finish times.
+    /// 3: pings, timeouts, and the sender's clock in each state.</summary>
+    public const uint Version = 3;
     public const int MaxPlayers = 6;
+    /// <summary>Seconds between two pings, each way.</summary>
+    public const float PingEvery = 1f;
+    /// <summary>Seconds of silence after which the other side counts as gone.</summary>
+    public const float Timeout = 6f;
+    /// <summary>Seconds a new connection has to say hello.</summary>
+    public const float HelloTimeout = 5f;
+    /// <summary>Seconds between two states of the local car (20 a second).</summary>
+    public const float SendEvery = 0.05f;
+    /// <summary>The one-way delay taken into account is at most this (seconds).</summary>
+    public const float MaxOneWay = 0.25f;
+
+    /// <summary>Milliseconds on a clock, for pings.</summary>
+    protected static ulong Ms(System.Diagnostics.Stopwatch clock) => (ulong)clock.ElapsedMilliseconds;
+
+    /// <summary>Round trip in seconds from an echoed ping, folded into the running estimate.</summary>
+    protected static float? FoldRtt(float? rtt, System.Diagnostics.Stopwatch clock, ulong ms)
+    {
+        ulong now = Ms(clock);
+        float sample = (now > ms ? now - ms : 0) / 1000f;
+        if (sample > Timeout) return rtt;
+        return rtt is float r ? r + (sample - r) * 0.25f : sample;
+    }
 
     public abstract byte? MyId { get; }
     public abstract List<NetEvent> Poll();
@@ -222,11 +305,17 @@ public abstract class Net
 
 public sealed class Host : Net
 {
-    sealed class Peer(Pipe pipe)
+    sealed class Peer(Pipe pipe, float now)
     {
         public readonly Pipe Pipe = pipe;
         public PlayerInfo? Info;
         public bool Alive = true;
+        public readonly float Joined = now;
+        public float Heard = now, Pinged = now;
+        public float? Rtt;
+
+        /// <summary>Half the round trip: how late this peer's messages arrive.</summary>
+        public float OneWay => MathF.Min((Rtt ?? 0f) * 0.5f, MaxOneWay);
     }
 
     public PlayerInfo Me;
@@ -238,6 +327,7 @@ public sealed class Host : Net
     public bool Racing;
     Referee? referee;
     readonly System.Diagnostics.Stopwatch raceStart = new();
+    readonly System.Diagnostics.Stopwatch epoch = System.Diagnostics.Stopwatch.StartNew();
 
     /// <summary>Listens on all interfaces; throws a message when the port is taken.</summary>
     public Host(PlayerInfo me, int map, int laps, int port)
@@ -321,6 +411,9 @@ public sealed class Host : Net
         return list;
     }
 
+    /// <summary>Round trip to a player (seconds), once known.</summary>
+    public float? PeerRtt(byte id) => peers.Find(p => p.Alive && p.Info?.Id == id)?.Rtt;
+
     void Broadcast(Msg m, byte? except)
     {
         string text = m.Encode();
@@ -347,25 +440,41 @@ public sealed class Host : Net
         SendLobby();
     }
 
+    /// <summary>A peer is gone: everybody hears about it. True when it was a player.</summary>
+    bool DropPeer(Peer peer, List<NetEvent> events)
+    {
+        if (!peer.Alive) return false;
+        peer.Alive = false;
+        peer.Pipe.Close();
+        if (peer.Info is not { } gone) return false;
+        Broadcast(new Msg.Bye(gone.Id), null);
+        events.Add(new NetEvent.Left(gone.Id));
+        return true;
+    }
+
     public override List<NetEvent> Poll()
     {
         var events = new List<NetEvent>();
-        while (newPeers.TryDequeue(out var pipe)) peers.Add(new Peer(pipe));
+        float now = (float)epoch.Elapsed.TotalSeconds;
+        while (newPeers.TryDequeue(out var pipe)) peers.Add(new Peer(pipe, now));
         bool lobbyChanged = false;
         foreach (var peer in peers)
         {
             while (peer.Alive && peer.Pipe.Inbox.TryDequeue(out var msg))
             {
+                if (msg is null)
+                {
+                    lobbyChanged |= DropPeer(peer, events);
+                    break;
+                }
+                peer.Heard = now;
                 switch (msg)
                 {
-                    case null:
-                        peer.Alive = false;
-                        if (peer.Info is { } gone)
-                        {
-                            Broadcast(new Msg.Bye(gone.Id), null);
-                            events.Add(new NetEvent.Left(gone.Id));
-                            lobbyChanged = true;
-                        }
+                    case Msg.Ping ping:
+                        peer.Pipe.Send(new Msg.Pong(ping.Ms).Encode());
+                        break;
+                    case Msg.Pong pong:
+                        peer.Rtt = FoldRtt(peer.Rtt, epoch, pong.Ms);
                         break;
                     case Msg.Hello h when peer.Info is null:
                     {
@@ -385,14 +494,18 @@ public sealed class Host : Net
                         nextId = (byte)Math.Max(nextId + 1 & 0xFF, 1);
                         peer.Info = new PlayerInfo(id, Profile.CleanName(h.Name), Math.Clamp(h.Car, 0, 2), ((h.Color % Cars.Paints.Length) + Cars.Paints.Length) % Cars.Paints.Length);
                         peer.Pipe.Send(new Msg.Welcome(id).Encode());
+                        // a first ping right away: the round trip is known before the start
+                        peer.Pipe.Send(new Msg.Ping(Ms(epoch)).Encode());
+                        peer.Pinged = now;
                         events.Add(new NetEvent.Joined(id));
                         lobbyChanged = true;
                         break;
                     }
                     case Msg.State s when peer.Info is { } info:
                     {
-                        // a client may only speak for itself
-                        float clock = (float)raceStart.Elapsed.TotalSeconds - Race.Countdown;
+                        // a client may only speak for itself; the host's clock when the car
+                        // was there: its message took about half a round trip
+                        float clock = (float)raceStart.Elapsed.TotalSeconds - Race.Countdown - peer.OneWay;
                         var verdict = referee?.Observe(info.Id, new System.Numerics.Vector2(s.X, s.Z), clock) ?? new Verdict.Accept(s.Cp);
                         float progress;
                         switch (verdict)
@@ -401,11 +514,7 @@ public sealed class Host : Net
                             case Verdict.Finished f: progress = f.Progress; break;
                             case Verdict.Kick:
                                 peer.Pipe.Send(new Msg.Reject("positions incohérentes").Encode());
-                                peer.Pipe.Close();
-                                peer.Alive = false;
-                                Broadcast(new Msg.Bye(info.Id), null);
-                                events.Add(new NetEvent.Left(info.Id));
-                                lobbyChanged = true;
+                                lobbyChanged |= DropPeer(peer, events);
                                 continue;
                             default: continue;
                         }
@@ -424,6 +533,20 @@ public sealed class Host : Net
                     case Msg.Finish:
                         break;
                 }
+            }
+            if (!peer.Alive) continue;
+            if (peer.Info is null && now - peer.Joined > HelloTimeout)
+            {
+                // connected but never said who it is
+                peer.Alive = false;
+                peer.Pipe.Close();
+            }
+            else if (now - peer.Heard > Timeout)
+                lobbyChanged |= DropPeer(peer, events);
+            else if (peer.Info is not null && now - peer.Pinged >= PingEvery)
+            {
+                peer.Pipe.Send(new Msg.Ping(Ms(epoch)).Encode());
+                peer.Pinged = now;
             }
         }
         peers.RemoveAll(p => !p.Alive);
@@ -446,12 +569,27 @@ public sealed class Client : Net
 {
     public byte? Id;
     readonly Pipe pipe;
-    bool closed;
+    bool closed, open;
+    readonly System.Diagnostics.Stopwatch epoch = System.Diagnostics.Stopwatch.StartNew();
+    float heard, pinged;
+    /// <summary>round trip to the host (seconds), once a pong came back</summary>
+    public float? Rtt;
 
     Client(Pipe pipe) => this.pipe = pipe;
 
-    /// <summary>Connects to addr ("192.168.1.20" or "host:port") and says hello; throws a message on failure.</summary>
+    /// <summary>Starts joining addr ("192.168.1.20" or "host:port") without waiting:
+    /// Poll reports Joined, or Disconnected with the reason.</summary>
     public static Client Connect(string addr, string name, int car, int color)
+    {
+        addr = addr.Trim();
+        var c = new Client(new Pipe(() => OpenSocket(addr)));
+        // queued now, sent as soon as the socket is up
+        c.pipe.Send(new Msg.Hello(name, car, color, Version).Encode());
+        return c;
+    }
+
+    /// <summary>Resolves, connects and shakes hands: the slow part of joining, run off the game thread.</summary>
+    static async Task<WebSocket> OpenSocket(string addr)
     {
         string withPort = addr.Contains(':') ? addr : $"{addr}:{Port}";
         if (!Uri.TryCreate($"ws://{withPort}/", UriKind.Absolute, out var uri))
@@ -460,35 +598,48 @@ public sealed class Client : Net
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            ws.ConnectAsync(uri, cts.Token).GetAwaiter().GetResult();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await ws.ConnectAsync(uri, cts.Token);
         }
         catch (Exception e)
         {
             ws.Dispose();
-            throw new InvalidOperationException($"connexion impossible : {e.Message}");
+            throw new InvalidOperationException(e is OperationCanceledException ? "pas de réponse" : e.InnerException?.Message ?? e.Message);
         }
-        var c = new Client(new Pipe(ws));
-        c.pipe.Send(new Msg.Hello(name, car, color, Version).Encode());
-        return c;
+        return ws;
     }
+
+    /// <summary>Half the round trip to the host (seconds): how late the host's messages arrive.</summary>
+    public float OneWay => MathF.Min((Rtt ?? 0f) * 0.5f, MaxOneWay);
 
     public override byte? MyId => Id;
 
     public override List<NetEvent> Poll()
     {
         var events = new List<NetEvent>();
+        if (closed) return events;
+        float now = (float)epoch.Elapsed.TotalSeconds;
+        if (!open && pipe.Open)
+        {
+            open = true;
+            heard = now;
+            // a first ping right away
+            pipe.Send(new Msg.Ping(Ms(epoch)).Encode());
+            pinged = now;
+        }
         while (pipe.Inbox.TryDequeue(out var msg))
         {
+            if (msg is null)
+            {
+                closed = true;
+                events.Add(new NetEvent.Disconnected(pipe.Failure is { } why ? $"Connexion impossible : {why}" : "Déconnecté : l'hôte a fermé la partie"));
+                return events;
+            }
+            heard = now;
             switch (msg)
             {
-                case null:
-                    if (!closed)
-                    {
-                        closed = true;
-                        events.Add(new NetEvent.Disconnected("l'hôte a fermé la partie"));
-                    }
-                    return events;
+                case Msg.Ping p: pipe.Send(new Msg.Pong(p.Ms).Encode()); break;
+                case Msg.Pong p: Rtt = FoldRtt(Rtt, epoch, p.Ms); break;
                 case Msg.Welcome w:
                     Id = w.Id;
                     events.Add(new NetEvent.Joined(w.Id));
@@ -496,12 +647,25 @@ public sealed class Client : Net
                 case Msg.Reject r:
                     closed = true;
                     events.Add(new NetEvent.Rejected(r.Reason));
-                    break;
+                    return events;
                 case Msg.Lobby l: events.Add(new NetEvent.Lobby(l.Players, l.Map, l.Laps)); break;
                 case Msg.Start s: events.Add(new NetEvent.Start(s.Players, s.Map, s.Laps)); break;
                 case Msg.State s: events.Add(new NetEvent.State(s)); break;
                 case Msg.Finish f: events.Add(new NetEvent.Finish(f.Id, f.Time)); break;
                 case Msg.Bye b: events.Add(new NetEvent.Left(b.Id)); break;
+            }
+        }
+        if (open)
+        {
+            if (now - heard > Timeout)
+            {
+                closed = true;
+                events.Add(new NetEvent.Disconnected($"Déconnecté : plus de nouvelles de l'hôte depuis {Timeout:0} s"));
+            }
+            else if (now - pinged >= PingEvery)
+            {
+                pipe.Send(new Msg.Ping(Ms(epoch)).Encode());
+                pinged = now;
             }
         }
         return events;

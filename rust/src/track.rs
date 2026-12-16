@@ -134,6 +134,34 @@ impl Track {
         let n = self.len();
         self.dir[(i + n - 1) % n].perp_dot(self.dir[(i + 1) % n])
     }
+
+    /// The turn averaged over `2 * half + 1` segments around i: how much of a corner i is in.
+    pub fn bend_at(&self, i: usize, half: usize) -> f32 {
+        let n = self.len();
+        (0..=2 * half).map(|k| self.turn_at((i + n + k - half) % n)).sum::<f32>() / (2 * half + 1) as f32
+    }
+
+    /// The corners: (apex index, turn there), where the bend goes past `threshold`.
+    pub fn corners(&self, threshold: f32) -> Vec<(usize, f32)> {
+        let n = self.len();
+        let bend: Vec<f32> = (0..n).map(|i| self.bend_at(i, 3)).collect();
+        // start on a straight so that no corner is cut in two
+        let start = (0..n).find(|&i| bend[i].abs() <= threshold).unwrap_or(0);
+        let mut out = Vec::new();
+        let mut best: Option<(usize, f32)> = None;
+        for k in 0..n {
+            let i = (start + k) % n;
+            if bend[i].abs() > threshold {
+                if best.is_none_or(|(_, b)| bend[i].abs() > b.abs()) {
+                    best = Some((i, bend[i]));
+                }
+            } else if let Some(b) = best.take() {
+                out.push(b);
+            }
+        }
+        out.extend(best);
+        out
+    }
 }
 
 /// Tiny deterministic RNG so that both ports place scenery the same way.
@@ -166,6 +194,29 @@ pub enum PropKind {
     Peak,
     Mesa,
     Grandstand,
+    /// a tower of the city skyline (scale: height / 40 m)
+    Building,
+    /// a stack of old tyres on the outside of a corner
+    TyreStack,
+    /// an advertising board facing the track
+    Billboard,
+    /// a braking marker before a corner (scale: 3, 2 or 1 bars for 150, 100, 50 m)
+    BrakeBoard,
+    /// a wooden fence along the road (scale: its length)
+    Fence,
+    Bush,
+    Chalet,
+    Dune,
+    /// a telegraph pole; the wires run `scale` metres along `yaw` to the next one
+    Pole,
+    WaterTower,
+}
+
+impl PropKind {
+    /// Big pieces of the horizon: drawn at any distance.
+    pub fn far(self) -> bool {
+        matches!(self, PropKind::Peak | PropKind::Mesa | PropKind::Building | PropKind::Dune)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -272,6 +323,8 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
         }
     }
 
+    decor(map, track, density, &mut props);
+
     // cones on the inside of the tight corners
     if !map.barriers {
         let mut i = 0;
@@ -288,6 +341,150 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
     }
     props
 }
+
+/// The extra scenery of each map, with its own random numbers (so the older
+/// props keep their places): skyline, tyre stacks, boards, fences, bushes,
+/// chalets, dunes, telegraph poles.
+fn decor(map: &MapSpec, track: &Track, density: f32, props: &mut Vec<Prop>) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut rng = Rng(0xDEC0_2026);
+    let n = track.len();
+    let seg = track.length / n as f32;
+    let half = track.width * 0.5;
+    let count = |c: usize| (c as f32 * density) as usize;
+    let prop = |kind: PropKind, pos: Vec2, scale: f32, yaw: f32, tint: f32, radius: f32| Prop { kind, pos, scale, yaw, tint, radius };
+    // a point beside the road: d metres past the edge, on the outside of a turn (or the given side)
+    let beside = |i: usize, left: bool, d: f32| if left { track.left_edge(i, d) } else { track.right_edge(i, d) };
+    let corners = track.corners(0.08);
+    // braking markers before the sharpest corners, on the outside
+    let markers = |props: &mut Vec<Prop>, gap: f32| {
+        for &(apex, turn) in corners.iter().filter(|c| c.1.abs() > 0.1) {
+            for (bars, d) in [(3.0, 150.0), (2.0, 100.0), (1.0, 50.0)] {
+                let i = (apex + n - ((d / seg).round() as usize) % n) % n;
+                // turn < 0 bends toward the left edge: the outside is on the right
+                let pos = beside(i, turn > 0.0, gap);
+                props.push(prop(PropKind::BrakeBoard, pos, bars, track.heading_at(i), 1.0, 0.0));
+            }
+        }
+    };
+    match map.scenery {
+        Scenery::NightCity => {
+            // skyline around the circuit
+            let towers = 46;
+            for k in 0..towers {
+                let a = k as f32 / towers as f32 * TAU + rng.range(-0.06, 0.06);
+                let r = rng.range(340.0, 620.0);
+                let pos = vec2(a.cos() * r * 1.3, a.sin() * r);
+                let scale = rng.range(0.6, 3.0);
+                let yaw = rng.range(0.0, FRAC_PI_2);
+                let tint = rng.range(0.8, 1.2);
+                if track.min_center_distance(pos) > 90.0 {
+                    props.push(prop(PropKind::Building, pos, scale, yaw, tint, 0.0));
+                }
+            }
+            // tyre stacks on the outside of the corners
+            for &(apex, turn) in &corners {
+                for di in [-5i32, 0, 5] {
+                    let i = (apex as i32 + di).rem_euclid(n as i32) as usize;
+                    props.push(prop(PropKind::TyreStack, beside(i, turn > 0.0, 7.0), 1.0, rng.range(0.0, TAU), rng.range(0.85, 1.15), 0.9));
+                }
+            }
+            // advertising boards along the straights
+            let mut side = true;
+            let mut i = 10;
+            let step = (30.0 / density.max(0.3)) as usize;
+            while i < n {
+                if track.bend_at(i, 3).abs() < 0.04 {
+                    let yaw = track.heading_at(i) + if side { -FRAC_PI_2 } else { FRAC_PI_2 };
+                    props.push(prop(PropKind::Billboard, beside(i, side, 12.0), 1.0, yaw, rng.range(0.0, 1.0), 0.0));
+                    side = !side;
+                }
+                i += step;
+            }
+            markers(props, 4.0);
+        }
+        Scenery::Mountain => {
+            // bushes near the road
+            for _ in 0..count(170) {
+                let i = (rng.next() * n as f32) as usize % n;
+                let left = rng.next() < 0.5;
+                let pos = beside(i, left, rng.range(5.0, 45.0));
+                if track.min_center_distance(pos) > half + 4.0 {
+                    props.push(prop(PropKind::Bush, pos, rng.range(0.7, 1.4), rng.range(0.0, TAU), rng.range(0.85, 1.15), 0.0));
+                }
+            }
+            // wooden fences beside the gentle parts
+            let mut i = 0;
+            while i < n {
+                if track.bend_at(i, 3).abs() < 0.045 {
+                    let j = (i + 3) % n;
+                    for left in [true, false] {
+                        let (a, b) = (beside(i, left, 8.0), beside(j, left, 8.0));
+                        let d = b - a;
+                        if track.min_center_distance(a) > half + 6.0 {
+                            props.push(prop(PropKind::Fence, a, d.length(), d.x.atan2(d.y), 1.0, 0.0));
+                        }
+                    }
+                }
+                i += 4;
+            }
+            // chalets on the slopes
+            for _ in 0..7 {
+                let i = (rng.next() * n as f32) as usize % n;
+                let pos = beside(i, rng.next() < 0.5, rng.range(45.0, 95.0));
+                if track.min_center_distance(pos) > half + 35.0 {
+                    props.push(prop(PropKind::Chalet, pos, rng.range(0.9, 1.2), rng.range(0.0, TAU), rng.range(0.9, 1.1), 0.0));
+                }
+            }
+            markers(props, RAIL_BEHIND);
+        }
+        Scenery::Desert => {
+            // dunes in the distance
+            for _ in 0..26 {
+                let a = rng.range(0.0, TAU);
+                let r = rng.range(260.0, 620.0);
+                let pos = vec2(a.cos() * r * 1.3, a.sin() * r);
+                if track.min_center_distance(pos) > 120.0 {
+                    props.push(prop(PropKind::Dune, pos, rng.range(0.7, 1.6), rng.range(0.0, PI), rng.range(0.9, 1.1), 0.0));
+                }
+            }
+            // a telegraph line beside the road
+            let mut poles: Vec<Vec2> = Vec::new();
+            let mut i = 0;
+            while i < n {
+                let p = track.right_edge(i, 16.0);
+                if track.min_center_distance(p) > half + 12.0 {
+                    poles.push(p);
+                } else {
+                    poles.push(vec2(f32::NAN, f32::NAN));
+                }
+                i += 10;
+            }
+            for k in 0..poles.len() {
+                let (p, q) = (poles[k], poles[(k + 1) % poles.len()]);
+                if p.x.is_nan() {
+                    continue;
+                }
+                let d = q - p;
+                let (span, yaw) = if q.x.is_nan() || d.length() > 70.0 { (0.0, 0.0) } else { (d.length(), d.x.atan2(d.y)) };
+                props.push(prop(PropKind::Pole, p, span, yaw, rng.range(0.9, 1.1), 0.25));
+            }
+            // dry bushes
+            for _ in 0..count(140) {
+                let i = (rng.next() * n as f32) as usize % n;
+                let pos = beside(i, rng.next() < 0.5, rng.range(6.0, 70.0));
+                if track.min_center_distance(pos) > half + 5.0 {
+                    props.push(prop(PropKind::Bush, pos, rng.range(0.5, 1.0), rng.range(0.0, TAU), rng.range(0.85, 1.15), 0.0));
+                }
+            }
+            // a water tower near the start
+            props.push(prop(PropKind::WaterTower, track.right_edge(24, 34.0), 1.0, track.heading_at(24), 1.0, 0.0));
+        }
+    }
+}
+
+/// Braking markers on the mountain road stand behind the guard rails.
+const RAIL_BEHIND: f32 = 2.5;
 
 #[cfg(test)]
 mod tests {

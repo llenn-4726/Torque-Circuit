@@ -9,12 +9,13 @@ mod tests {
     use crate::app::DIFFICULTIES;
     use crate::cars::{build_params, measure, specs, Handling, MAX_LEVEL, PAINTS, PART_COUNT, PART_PRICES};
     use crate::maps::maps;
-    use crate::net::{MAX_PLAYERS, PORT, VERSION};
+    use crate::net::{HELLO_TIMEOUT, MAX_ONE_WAY, MAX_PLAYERS, PING_EVERY, PORT, SEND_EVERY, TIMEOUT, VERSION};
     use crate::physics::{CarParams, Surface};
-    use crate::profile::START_MONEY;
-    use crate::race::{race_prize, COUNTDOWN, PHYSICS_DT, PRIZES};
+    use crate::input::{default_keys, ACTIONS, KEYS, MAX_KEYS};
+    use crate::profile::{Settings, RESOLUTIONS, START_MONEY};
+    use crate::race::{race_prize, sample_remote, tests::circle_snaps, COUNTDOWN, INTERP_DELAY, MAX_EXTRAPOLATION, PHYSICS_DT, PRIZES};
     use crate::referee::{GRID_SLACK, MAX_STRIKES, SLACK, SPEED_MARGIN};
-    use crate::track::{Track, CHECKPOINTS, SEGMENTS};
+    use crate::track::{generate_props, Track, CHECKPOINTS, SEGMENTS};
     use crate::world::{grid_slot, RAIL_GAP};
 
     fn f(v: f32) -> String {
@@ -47,6 +48,29 @@ mod tests {
             format!("ai brake_plan={} corner_margin={} loose_doubt={}", f(BRAKE_PLAN), f(CORNER_MARGIN), f(LOOSE_DOUBT)),
             format!("referee speed_margin={} slack={} grid_slack={} max_strikes={MAX_STRIKES}", f(SPEED_MARGIN), f(SLACK), f(GRID_SLACK)),
         ];
+        out.push(format!(
+            "net ping_every={} timeout={} hello_timeout={} send_every={} max_one_way={} interp_delay={} max_extrapolation={}",
+            f(PING_EVERY), f(TIMEOUT), f(HELLO_TIMEOUT), f(SEND_EVERY), f(MAX_ONE_WAY), f(INTERP_DELAY), f(MAX_EXTRAPOLATION)
+        ));
+        let snaps = circle_snaps();
+        for t in [-0.1f32, 0.0125, 0.1, 0.2375, 0.449, 0.6, 1.0] {
+            let (p, h) = sample_remote(&snaps, t);
+            out.push(format!("interp t={t} at {:.3} {:.3} heading={:.3}", p.x, p.y, h));
+        }
+        let mut jumpy = snaps.clone();
+        jumpy[5].pos.x += 200.0;
+        let (p, h) = sample_remote(&jumpy, 0.23);
+        out.push(format!("interp jump at {:.3} {:.3} heading={:.3}", p.x, p.y, h));
+        let st = Settings::default();
+        out.push(format!(
+            "settings quality={} resolution={} fov={} view_distance={} pad_sensitivity={} deadzone={} steer={} assist={}",
+            st.quality, st.resolution, f(st.fov), st.view_distance, f(st.pad_sensitivity), f(st.deadzone), f(st.steer_sensitivity), f(st.assist)
+        ));
+        out.push(format!("resolutions {}", RESOLUTIONS.map(|(w, h)| format!("{w}x{h}")).join(" ")));
+        for (id, label) in ACTIONS {
+            out.push(format!("action {id} {label} keys={}", default_keys()[id].join(",")));
+        }
+        out.push(format!("keys max={MAX_KEYS} {}", KEYS.iter().map(|k| format!("{}={}", k.0, k.1)).collect::<Vec<_>>().join(" ")));
         for (name, skill, level, factor) in DIFFICULTIES {
             out.push(format!("difficulty {name} skill={} level={level} prize={}", f(skill), f(factor)));
             for laps in [1, 3, 5, 10] {
@@ -91,6 +115,18 @@ mod tests {
                 let (idx, lane) = grid_slot(&track, slot);
                 let p = track.lateral(idx, lane);
                 out.push(format!("grid {mi} slot {slot} index={idx} at {:.2} {:.2}", p.x, p.y));
+            }
+            // scenery: the same props in both ports (positions to the metre: the poles differ by an ulp)
+            for density in [0.45f32, 1.0] {
+                let props = generate_props(m, &track, density);
+                let mut kinds = [0usize; 32];
+                let mut sum = 0i64;
+                for p in &props {
+                    kinds[p.kind as usize] += 1;
+                    sum += p.pos.x.round() as i64 + 3 * p.pos.y.round() as i64;
+                }
+                let used: Vec<String> = kinds.iter().enumerate().filter(|(_, n)| **n > 0).map(|(k, n)| format!("{k}:{n}")).collect();
+                out.push(format!("props {mi} density={} count={} kinds {} sum={sum}", f(density), props.len(), used.join(" ")));
             }
         }
         out

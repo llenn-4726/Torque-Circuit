@@ -29,6 +29,8 @@ public static class SelfTest
             ("cars_are_distinct_and_upgrades_help", CarsDistinct),
             ("ai_laps_every_map_with_every_car", AiLaps),
             ("six_ai_cars_finish_a_race_on_every_map", SixCars),
+            ("training_has_no_clock_and_never_ends", Training),
+            ("key_bindings_are_repaired", KeyBindings),
             ("each_car_has_a_home_and_upgrades_pay", Balance),
             ("profile_round_trips_and_repairs", ProfileRoundTrip),
             ("broken_profile_is_kept_and_backup_restored", BrokenProfile),
@@ -37,6 +39,8 @@ public static class SelfTest
             ("synth_is_bounded_and_reacts", Synth),
             ("messages_use_the_shared_json_shape", JsonShape),
             ("host_and_clients_talk_over_loopback", Loopback),
+            ("failed_join_is_reported", FailedJoin),
+            ("remote_cars_follow_their_curve", RemoteCurve),
         };
         foreach (var (name, run) in tests)
         {
@@ -208,6 +212,7 @@ public static class SelfTest
     // ---------------------------------------------------------------- parity
 
     // through double: a float format keeps only 7 digits, Rust prints the exact value
+    static string P3(float v) => ((double)v).ToString("0.000", CultureInfo.InvariantCulture);
     static string P4(float v) => ((double)v).ToString("0.0000", CultureInfo.InvariantCulture);
     static string P2(float v) => ((double)v).ToString("0.00", CultureInfo.InvariantCulture);
 
@@ -233,6 +238,23 @@ public static class SelfTest
             $"ai brake_plan={P4(AiDriver.BrakePlan)} corner_margin={P4(AiDriver.CornerMargin)} loose_doubt={P4(AiDriver.LooseDoubt)}",
             $"referee speed_margin={P4(Referee.SpeedMargin)} slack={P4(Referee.Slack)} grid_slack={P4(Referee.GridSlack)} max_strikes={Referee.MaxStrikes}",
         };
+        o.Add($"net ping_every={P4(Net.PingEvery)} timeout={P4(Net.Timeout)} hello_timeout={P4(Net.HelloTimeout)} send_every={P4(Net.SendEvery)} max_one_way={P4(Net.MaxOneWay)} interp_delay={P4(Race.InterpDelay)} max_extrapolation={P4(Race.MaxExtrapolation)}");
+        var snaps = CircleSnaps();
+        foreach (float t in new[] { -0.1f, 0.0125f, 0.1f, 0.2375f, 0.449f, 0.6f, 1f })
+        {
+            var (p, h) = Race.SampleRemote(snaps, t);
+            o.Add($"interp t={t.ToString(CultureInfo.InvariantCulture)} at {P3(p.X)} {P3(p.Y)} heading={P3(h)}");
+        }
+        var jumpy = new List<NetState>(snaps);
+        jumpy[5] = jumpy[5] with { Pos = jumpy[5].Pos + new Vector2(200f, 0f) };
+        var (jp, jh) = Race.SampleRemote(jumpy, 0.23f);
+        o.Add($"interp jump at {P3(jp.X)} {P3(jp.Y)} heading={P3(jh)}");
+        var defSet = new Settings();
+        o.Add($"settings quality={defSet.Quality} resolution={defSet.Resolution} fov={P4(defSet.Fov)} view_distance={defSet.ViewDistance} pad_sensitivity={P4(defSet.PadSensitivity)} deadzone={P4(defSet.Deadzone)} steer={P4(defSet.SteerSensitivity)} assist={P4(defSet.Assist)}");
+        o.Add($"resolutions {string.Join(" ", Settings.Resolutions.Select(r => $"{r.w}x{r.h}"))}");
+        var defaults = Controls.DefaultKeys();
+        foreach (var (id, label) in Controls.Actions) o.Add($"action {id} {label} keys={string.Join(",", defaults[id])}");
+        o.Add($"keys max={Controls.MaxKeys} {string.Join(" ", Controls.Keys.Select(k => $"{k.name}={k.label}"))}");
         int[] lapCounts = [1, 3, 5, 10];
         foreach (var (name, skill, level, factor) in App.Difficulties)
         {
@@ -277,6 +299,20 @@ public static class SelfTest
                 var p = track.Lateral(idx, lane);
                 o.Add($"grid {mi} slot {slot} index={idx} at {P2(p.X)} {P2(p.Y)}");
             }
+            // scenery: the same props in both ports (positions to the metre: the poles differ by an ulp)
+            foreach (float density in new[] { 0.45f, 1f })
+            {
+                var props = Scenery3.Generate(m, track, density);
+                var kinds = new int[32];
+                long sum = 0;
+                foreach (var p in props)
+                {
+                    kinds[(int)p.Kind]++;
+                    sum += (long)MathF.Round(p.Pos.X, MidpointRounding.AwayFromZero) + 3 * (long)MathF.Round(p.Pos.Y, MidpointRounding.AwayFromZero);
+                }
+                string used = string.Join(" ", kinds.Select((n, k) => (n, k)).Where(x => x.n > 0).Select(x => $"{x.k}:{x.n}"));
+                o.Add($"props {mi} density={P4(density)} count={props.Count} kinds {used} sum={sum}");
+            }
         }
         foreach (var l in o) Console.WriteLine($"PARITY {l}");
         // AI lap times: compared with a tolerance by parity.sh (float maths differ by an ulp)
@@ -289,6 +325,47 @@ public static class SelfTest
                     Console.WriteLine($"PARITYLAP map {mi} car {ci} {label} {P2(LapWith(mi, ci, skill, 0f, Levels(level)).time)}");
             }
         return 0;
+    }
+
+    /// <summary>Training: no countdown, no laps, no finish, but "R" still knows the last checkpoint.</summary>
+    static void KeyBindings()
+    {
+        var keys = Controls.DefaultKeys();
+        Check(keys["throttle"].SequenceEqual(["Z", "W", "Up"]), "default throttle keys");
+        // unknown names, duplicates, too many keys, a missing action, an unknown action
+        keys["brake"] = ["Nope", "Z", "B", "N", "M", "K"];
+        keys.Remove("pause");
+        keys["fly"] = ["F"];
+        keys = Controls.SanitizeKeys(keys);
+        Check(keys["brake"].SequenceEqual(["B", "N", "M"]), "Z belongs to throttle already");
+        Check(keys["pause"].SequenceEqual(["P"]), "missing action gets its defaults");
+        Check(!keys.ContainsKey("fly"), "unknown action dropped");
+        Check(keys.Count == Controls.Actions.Length, "one entry per action");
+        Check(Controls.KeyLabel("Space") == "Espace", "key label");
+        // stick response: linear at 0.5, softer below, sharper above, ends fixed
+        Check(MathF.Abs(Controls.StickCurve(0.5f, 0.5f) - 0.5f) < 1e-6f, "linear at 0.5");
+        Check(Controls.StickCurve(0.5f, 0f) < 0.3f && Controls.StickCurve(0.5f, 1f) > 0.7f, "soft and sharp");
+        Check(MathF.Abs(Controls.StickCurve(-1f, 0f) + 1f) < 1e-6f, "ends fixed");
+    }
+
+    static void Training()
+    {
+        var setup = new RaceSetup { Map = 0, Laps = 3, Mode = Mode.Training, Quality = 0 };
+        setup.Entrants.Add(new EntrantSetup("Essai", 0, 0, new int[Cars.PartCount], Driver.Ai, 0.95f, 0));
+        using var race = new Race(setup, gpu: false);
+        Check(race.Started, "training starts at once");
+        int events = 0;
+        var checkpoints = new HashSet<int>();
+        for (int k = 0; k < 150 * 60; k++)
+        {
+            race.Update(1f / 60f, new Input());
+            events += race.Events.Count(e => e is RaceEvent.Lap or RaceEvent.Finish or RaceEvent.Light or RaceEvent.Go);
+            checkpoints.Add(race.Entrants[0].LastCpIndex);
+        }
+        Console.WriteLine($"  training: {checkpoints.Count} checkpoints seen, clock {F(race.Clock)} s");
+        Check(events == 0, "no lap, finish or countdown event");
+        Check(race.Entrants[0].FinishTime is null && race.Entrants[0].LapsDone == 0, "never finishes");
+        Check(checkpoints.Count >= Track.Checkpoints, "every checkpoint passed");
     }
 
     static void SixCars()
@@ -486,10 +563,14 @@ public static class SelfTest
 
     static void JsonShape()
     {
-        var m = new Msg.State(2, 1.5f, -3f, 0.5f, 0f, 10f, 0.1f, -0.2f, 1.25f, true, 0f);
+        var m = new Msg.State(2, 1.5f, -3f, 0.5f, 0f, 10f, 0.1f, -0.2f, 1.25f, true, 0f, 0f);
         string text = m.Encode();
         Console.WriteLine($"  {text}");
         Check(text.StartsWith("""{"t":"state","id":2,"x":1.5""", StringComparison.Ordinal), "state starts like serde's");
+        Check(text.EndsWith(""","slide":0,"ts":0}""", StringComparison.Ordinal), "ts last");
+        // "ts" may be missing: it reads as 0
+        Check(Msg.Decode("""{"t":"state","id":2,"x":1.5,"z":-3,"h":0.5,"vx":0,"vz":10,"yaw":0.1,"steer":-0.2,"cp":1.25,"brake":true,"slide":0}""") == m, "state without ts");
+        Check(new Msg.Ping(1234).Encode() == """{"t":"ping","ms":1234}""", "ping");
         Check(Msg.Decode("""{"name":"Ana","t":"hello","car":1,"color":4,"version":1}""") == new Msg.Hello("Ana", 1, 4, 1), "hello with \"t\" not first");
         // what serde writes for floats ("-3.0", "1e-5") reads back
         Check(Msg.Decode("""{"t":"state","id":1,"x":-3.0,"z":1e-5,"h":0.0,"vx":0.0,"vz":0.0,"yaw":0.0,"steer":0.0,"cp":-0.5,"brake":false,"slide":0.0}""") is Msg.State { X: -3f, Cp: -0.5f }, "serde floats");
@@ -531,8 +612,8 @@ public static class SelfTest
             // a state far from Bob's grid box is dropped; one on it goes through the
             // host to Alice, with Bob's id forced and the host's own progress
             var grid = GridSpot(1, 2);
-            b.Send(new Msg.State(9, grid.X + 300f, grid.Y, 0f, 0f, 0f, 0f, 0f, 2.9f, false, 0f));
-            b.Send(new Msg.State(9, grid.X, grid.Y, 0f, 0f, 0f, 0f, 0f, 2.9f, false, 0f));
+            b.Send(new Msg.State(9, grid.X + 300f, grid.Y, 0f, 0f, 0f, 0f, 0f, 2.9f, false, 0f, 0f));
+            b.Send(new Msg.State(9, grid.X, grid.Y, 0f, 0f, 0f, 0f, 0f, 2.9f, false, 0f, 0f));
             // a client cannot announce its own finish
             b.Send(new Msg.Finish(2, 1f));
             var got = new List<Msg.State>();
@@ -559,9 +640,76 @@ public static class SelfTest
             // Bob leaves: Alice hears about it
             b.Close();
             Check(WaitFor(host, a, e => e is NetEvent.Left { Id: 2 }) is not null, "Alice hears that Bob left");
+
+            // pings went both ways: each side knows the round trip
+            var pw = Stopwatch.StartNew();
+            while (pw.ElapsedMilliseconds < 1500)
+            {
+                host.Poll();
+                a.Poll();
+                Thread.Sleep(5);
+            }
+            Check(a.Rtt is >= 0f and < 0.2f, $"client round trip {a.Rtt}");
+            Check(host.PeerRtt(1) is < 0.2f, "host round trip");
             a.Close();
         }
         finally { host.Close(); }
+        // closing the host frees the port at once
+        Thread.Sleep(100);
+        var again = new Host(new PlayerInfo(0, "Hôte", 0, 0), 1, 3, port);
+        again.Close();
+        Console.WriteLine("  ok   port free again");
+    }
+
+    static void FailedJoin()
+    {
+        var sw = Stopwatch.StartNew();
+        var c = Client.Connect("127.0.0.1:1", "Ana", 0, 0);
+        Check(sw.ElapsedMilliseconds < 100, "connect does not block");
+        string? why = null;
+        while (why is null && sw.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            why = c.Poll().OfType<NetEvent.Disconnected>().FirstOrDefault()?.Reason;
+            Thread.Sleep(10);
+        }
+        Console.WriteLine($"  {why}");
+        Check(why?.StartsWith("Connexion impossible", StringComparison.Ordinal) == true, "failure reported");
+    }
+
+    /// <summary>A car on a circle (radius 50 m, 25 m/s), as its states would arrive.</summary>
+    internal static List<NetState> CircleSnaps()
+    {
+        const float r = 50f, v = 25f;
+        var list = new List<NetState>();
+        for (int k = 0; k < 10; k++)
+        {
+            float ts = k * 0.05f;
+            float a = v / r * ts;
+            list.Add(new NetState { Pos = new Vector2(r * MathF.Cos(a), r * MathF.Sin(a)), Vel = new Vector2(-MathF.Sin(a), MathF.Cos(a)) * v, Heading = a, YawRate = v / r, Ts = ts });
+        }
+        return list;
+    }
+
+    static void RemoteCurve()
+    {
+        var snaps = CircleSnaps();
+        // between two states the car stays on the circle (a straight lerp would cut 4 cm inside)
+        float worst = 0f;
+        for (int k = 0; k < 90; k++)
+        {
+            var (p, _) = Race.SampleRemote(snaps, k * 0.005f);
+            worst = MathF.Max(worst, MathF.Abs(p.Length() - 50f));
+        }
+        Console.WriteLine($"  largest gap to the circle: {F(worst, "0.0000")} m");
+        Check(worst < 0.005f, "on the curve");
+        // after the last state: a straight line, MaxExtrapolation at most
+        var last = snaps[^1];
+        var (q, _) = Race.SampleRemote(snaps, last.Ts + 2f);
+        Check((q - (last.Pos + last.Vel * Race.MaxExtrapolation)).Length() < 1e-4f, "extrapolation capped");
+        // a jump (back on the road) is not smoothed into a slide
+        var jumpy = new List<NetState>(snaps);
+        jumpy[5] = jumpy[5] with { Pos = jumpy[5].Pos + new Vector2(200f, 0f) };
+        Check(Race.SampleRemote(jumpy, 0.23f).pos == jumpy[4].Pos, "jump held");
     }
 }
 
@@ -601,7 +749,7 @@ public static class NetProbe
                     case NetEvent.Finish: gotFinish = true; break;
                 }
             }
-            if (started) host.Send(new Msg.State(0, 1.5f, -2f, 0.25f, 3f, 4f, 0f, 0f, 0.5f, false, 0f));
+            if (started) host.Send(new Msg.State(0, 1.5f, -2f, 0.25f, 3f, 4f, 0f, 0f, 0.5f, false, 0f, 0f));
             Thread.Sleep(50);
         }
         // the client's fake finish would arrive with its states: wait for it a moment
@@ -636,7 +784,7 @@ public static class NetProbe
                 byte id = net.MyId ?? 0;
                 // slot 1 of map 2: where the host expects this car before the start
                 var grid = SelfTest.GridSpot(2, 1);
-                net.Send(new Msg.State(id, grid.X, grid.Y, 0f, 0f, 0f, 0f, 0f, 0.25f, true, 0f));
+                net.Send(new Msg.State(id, grid.X, grid.Y, 0f, 0f, 0f, 0f, 0f, 0.25f, true, 0f, 0f));
                 net.Send(new Msg.Finish(id, 12.5f));
             }
             Thread.Sleep(50);

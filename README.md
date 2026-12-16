@@ -42,17 +42,30 @@ cd rust && cargo run --release
 ### What is in the game
 
 - **Main menu** over a live demo race (it changes circuit every 80 s).
-- **Solo**: race against 1–5 AI drivers or time trial, 1–10 laps. *Normal* AI is about as fast as a good player
+- **Solo**: race against 1–5 AI drivers, time trial, or **training** (alone, no clock, no laps: drive as long as you
+  like, `R` puts the car back on the road, `Esc` leaves), 1–10 laps. *Normal* AI is about as fast as a good player
   in a stock car; *Difficile* drives level 2 parts, so it takes upgrades to beat it.
 - **Multiplayer**: one player hosts, the others join with the host's IP (up to 6 players, TCP port 47820).
 - **Garage**: 3 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions), 10 paints. Bought levels can be fitted or removed at any time; the stat bars show the change before you buy.
-- **Settings**: volumes, graphics quality, fullscreen, fps counter, steering at speed, counter-steer assist, gamepad dead zone, driver name.
+- **Settings**, in five pages:
+  - *Graphismes*: quality (scenery density, particles), resolution (1280×720 to 3840×2160), fullscreen, field of view,
+    view distance (fog), fps counter;
+  - *Audio*: master, engine and effects volumes;
+  - *Conduite et manette*: steering at speed, counter-steer assist, gamepad dead zone and sensitivity;
+  - *Touches du clavier*: every action can be rebound (up to 3 keys each; `Suppr` clears, a key already used
+    elsewhere moves), and *Touches par défaut* restores them;
+  - *Profil*: driver name.
 
 | Car | Class | Top speed | 0–100 km/h | 100–0 km/h | Grip |
 |---|---|---|---|---|---|
 | Lynx S | light sports car | 206.1 km/h | 5.15 s | 42.1 m | 1.15 g |
 | Bison V8 | muscle car | 243.3 km/h | 4.92 s | 45.2 m | 1.11 g |
 | Ridge 4x4 | off-road, 4WD | 200.6 km/h | 5.45 s | 52.7 m | 0.99 g |
+
+The models follow the proportions of real vehicle classes (no real make is copied): a low two-seat coupé, a long
+front-engined muscle car, a tall SUV on big tyres. Each body is lofted through cross-sections (wheelbase, overhangs,
+ground clearance, tumblehome of the cabin), with smooth shading along the car, wheel arches, spoked rims and brake
+callipers, headlights and tail lights, grille, mirrors, door seams, a spoiler or roof rails and a spare wheel.
 
 Each car has a circuit where it is the fastest: the Bison (with the Lynx) at night, the Lynx in the mountains,
 the Ridge on the dirt. All parts at level 3 add about 17 % top speed, 1 s off the 0–100 and 20 % grip, and save
@@ -78,6 +91,12 @@ the Ridge on the dirt. All parts at level 3 add about 17 % top speed, 1 s off th
 | Col des Aiguilles | narrow mountain road between guard rails | 1.15 km |
 | Canyon Rouge | wide dirt track in the desert (the 4x4 is at home here) | 1.5 km |
 
+Scenery: lit city skyline, billboards, tyre stacks and brake boards on the circuit; fences, chalets, bushes and a
+telegraph line in the mountains; dunes, a water tower and dry bushes in the canyon. Ground and road are shaded by
+noise (grass patches, rubbered racing line, dusty edges, repair patches), kerbs only in the corners, ambient light
+from sky and ground, and distance fog in the horizon colour. Scenery is baked into 150 m cells; cells beyond the
+view distance are not drawn.
+
 ### Money
 
 You start with 1 500 $.
@@ -102,13 +121,14 @@ You start with 1 500 $.
 | Menus | arrows, `Enter`, `Esc`, mouse | D-pad / stick, A, B |
 | Fullscreen | `F11` | |
 
-QWERTY (WASD) and AZERTY (ZQSD) both work.
+QWERTY (WASD) and AZERTY (ZQSD) both work by default; every keyboard action can be rebound in *Paramètres → Touches
+du clavier*.
 
 ## Save file
 
 `$XDG_DATA_HOME/torque-circuit/profile.json` (default `~/.local/share/torque-circuit/profile.json`),
 `%APPDATA%\torque-circuit\profile.json` on Windows. JSON with snake_case keys: money, garage (levels bought, levels fitted, paint per car),
-settings, lap records per `"map-car"`, last host address. Values out of range are repaired on load.
+settings (with the key bindings), lap records per `"map-car"`, last host address. Values out of range are repaired on load.
 
 A save is never lost in silence:
 
@@ -124,11 +144,11 @@ A save is never lost in silence:
 | Module (Rust / C#) | Role |
 |---|---|
 | `physics.rs` / `Physics.cs` | two-axle car model at 240 Hz: Pacejka tyre curve, weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres |
-| `cars.rs` / `Cars.cs` | the 3 cars (physics, box models), upgrade effects and prices, paints, stats measured by a virtual test drive |
+| `cars.rs` / `Cars.cs` | the 3 cars (physics, lofted body models), upgrade effects and prices, paints, stats measured by a virtual test drive |
 | `maps.rs` / `Maps.cs`, `track.rs` / `Track.cs` | the 3 circuits (polar curves), surfaces, lighting, scenery placed by a seeded RNG (same in both ports) |
 | `ai.rs` / `Ai.cs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking |
 | `race.rs` / `Race.cs` | grid, countdown, laps and checkpoints, standings, collisions (cars, rails, scenery), smoke, dust, skid marks, cameras, remote cars |
-| `world.rs` / `World.cs`, `gfx.rs` / `Gfx.cs` | 3D: static scenery baked into meshes, sky dome, car models, flat lighting, billboards, text |
+| `world.rs` / `World.cs`, `gfx.rs` / `Gfx.cs` | 3D: scenery baked into meshes by cell, sky dome, car models, flat lighting with sky/ground ambient, distance fog shader, billboards, text |
 | `hud.rs` / `Hud.cs`, `ui.rs` / `Ui.cs`, `app.rs` / `App.cs` | race HUD (position, times, standings, minimap, speedometer), menu widgets, screens |
 | `audio.rs` / `Audio.cs` | procedural sound (engine harmonics, tyre screech, beeps, hits): the same synth in both ports |
 | `net.rs` / `Net.cs`, `referee.rs` / `Referee.cs` | online play and the host's checks, see below |
@@ -136,9 +156,19 @@ A save is never lost in silence:
 
 ### Online protocol
 
-WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 2. The host is player 0 and relays the
+WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 3. The host is player 0 and relays the
 messages; it overwrites the sender id, so a client can only speak for itself. Each computer simulates its own car and
-sends its state 20 times a second; the others extrapolate it from position, velocity and yaw rate.
+sends its state 20 times a second.
+
+- **Remote cars** are played 100 ms in the past, on a Hermite curve between the two states around that time (`ts`
+  is the sender's race clock; the receiver estimates each sender's clock offset). Past the last state, a car is
+  extrapolated for 0.3 s at most, then held. A jump (`R`) is not smoothed.
+- **Pings** go both ways once a second. The lobby shows each player's ping. A peer silent for 6 s is dropped; a
+  `hello` must arrive within 5 s.
+- **Start.** The client's race clock is advanced by half the ping, so the countdown ends at the same moment
+  everywhere. The host's referee uses arrival time minus the same delay.
+- **Connecting** does not freeze the game: the join runs in the background, and a failure or a lost host is shown
+  with its reason.
 
 The host is also the **referee** (`referee.rs` / `Referee.cs`). It does not trust the clients' positions or times:
 
@@ -156,9 +186,10 @@ hello   {name, car, color, version}       client -> host
 welcome {id} / reject {reason}            host -> client
 lobby   {players: [{id,name,car,color}], map, laps}
 start   {players, map, laps}              host -> all
-state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide}
+state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
 finish  {id, time}                        host -> all (official time)
 bye     {id}
+ping    {ms} / pong {ms}                  both ways, once a second
 ```
 
 ## Tests

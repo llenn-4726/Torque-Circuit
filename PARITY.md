@@ -14,10 +14,10 @@ Each Rust module has a C# twin, named in its header comment:
 |---|---|---|
 | `physics.rs` | `Physics.cs` | car model, every constant, the order of the maths |
 | `cars.rs` | `Cars.cs` | car tables, upgrade factors, part prices, paints |
-| `maps.rs`, `track.rs` | `Maps.cs`, `Track.cs` | shapes, widths, surfaces, checkpoints |
+| `maps.rs`, `track.rs` | `Maps.cs`, `Track.cs` | shapes, widths, surfaces, checkpoints, scenery placement (same Rng calls in the same order) |
 | `ai.rs` | `Ai.cs` | AI constants and driving logic |
 | `race.rs` | `Race.cs` | countdown, lap counting, prizes (`race_prize` / `Race.Prize`) |
-| `world.rs` | `World.cs` | grid slots, rail gap |
+| `world.rs` | `World.cs` | grid slots, rail gap, look of the scenery (compare screenshots) |
 | `referee.rs` | `Referee.cs` | host checks: speed margin, slack, strikes, checkpoints |
 | `net.rs` | `Net.cs` | message shapes, `VERSION`, port, player limit |
 | `profile.rs` | `Profile.cs` | JSON keys (snake_case), defaults, repair, backup |
@@ -49,6 +49,9 @@ Each Rust module has a C# twin, named in its header comment:
 - **Float maths.** The two math libraries differ by about one ulp, so AI
   lap times drift by a few hundredths of a second. `parity.sh` allows
   0.3 s.
+- **Scenery positions.** Telegraph poles are placed through float
+  maths that differ by an ulp, so the `props` lines sum positions
+  rounded to the metre.
 - **Number formatting.** C# formats floats through `double` in the parity
   report, because a `float` custom format keeps only 7 digits.
 - **Prize rounding.** Rust's `round()` rounds halves away from zero; C#

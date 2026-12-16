@@ -10,9 +10,25 @@ using static Raylib_cs.Raylib;
 
 namespace TorqueCircuit;
 
-/// <summary>Flat lighting: one directional "sun" (or moon) plus ambient light.</summary>
+/// <summary>Flat lighting: one directional "sun" (or moon) plus an ambient light
+/// that comes from the sky above and from the ground below (hemisphere).</summary>
 public readonly record struct Light(float Ambient, float Sun, Vector3 Dir, Vector3 Color)
 {
+    /// <summary>ambient tint of faces looking up, and of faces looking down</summary>
+    public Vector3 SkyTint { get; init; } = Vector3.One;
+    public Vector3 GroundTint { get; init; } = Vector3.One;
+
+    /// <summary>A colour's hue at full strength, a third of the way from white.</summary>
+    static Vector3 Tint(Rgb c)
+    {
+        var v = new Vector3(c.R, c.G, c.B);
+        v /= MathF.Max(MathF.Max(MathF.Max(v.X, v.Y), v.Z), 1f);
+        return Vector3.One + (v - Vector3.One) * 0.35f;
+    }
+
+    /// <summary>Ambient light tinted by the sky above and the ground below.</summary>
+    public Light Hemisphere(Rgb sky, Rgb ground) => this with { SkyTint = Tint(sky), GroundTint = Tint(ground) * 0.85f };
+
     public static Light FromMap(Lighting l) =>
         new(l.Ambient, l.Sun, Vector3.Normalize(new Vector3(l.SunDir[0], l.SunDir[1], l.SunDir[2])), new Vector3(l.SunColor[0], l.SunColor[1], l.SunColor[2]));
 
@@ -22,13 +38,17 @@ public readonly record struct Light(float Ambient, float Sun, Vector3 Dir, Vecto
     public Color Shade(Color c, Vector3 n)
     {
         float d = Sun * MathF.Max(Vector3.Dot(n, Dir), 0f);
+        var amb = (GroundTint + (SkyTint - GroundTint) * (n.Y * 0.5f + 0.5f)) * Ambient;
         return new Color(
-            (byte)MathF.Min(c.R * (Ambient + d * Color.X), 255f),
-            (byte)MathF.Min(c.G * (Ambient + d * Color.Y), 255f),
-            (byte)MathF.Min(c.B * (Ambient + d * Color.Z), 255f),
+            (byte)MathF.Min(c.R * (amb.X + d * Color.X), 255f),
+            (byte)MathF.Min(c.G * (amb.Y + d * Color.Y), 255f),
+            (byte)MathF.Min(c.B * (amb.Z + d * Color.Z), 255f),
             c.A);
     }
 }
+
+/// <summary>Distance fog: from Start to End metres, up to Max (far mountains stay as hazy outlines).</summary>
+public readonly record struct Fog(Color Color, float Start, float End, float Max);
 
 public static class Gfx
 {
@@ -94,6 +114,14 @@ public static class Gfx
         if (capV is null) Rlgl.CheckRenderBatchLimit(6);
         Emit(a, col); Emit(b, col); Emit(c, col);
         Emit(a, col); Emit(c, col); Emit(d, col);
+    }
+
+    /// <summary>Quad with one colour per corner (smooth shading).</summary>
+    public static void QuadColors(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color ca, Color cb, Color cc, Color cd)
+    {
+        if (capV is null) Rlgl.CheckRenderBatchLimit(6);
+        Emit(a, ca); Emit(b, cb); Emit(c, cc);
+        Emit(a, ca); Emit(c, cc); Emit(d, cd);
     }
 
     /// <summary>Quad lit by its own normal (pointing up for ground pieces).</summary>
@@ -207,7 +235,80 @@ public static class Gfx
     public static void DrawMeshes(List<Mesh> meshes)
     {
         material ??= LoadMaterialDefault();
-        foreach (var m in meshes) DrawMesh(m, material.Value, Matrix4x4.Identity);
+        var mat = fogging && fogMaterial is { } fm ? fm : material.Value;
+        foreach (var m in meshes) DrawMesh(m, mat, Matrix4x4.Identity);
+    }
+
+    // ------------------------------------------------------------ fog
+
+    const string FogVertex = """
+        #version 330
+        in vec3 vertexPosition;
+        in vec2 vertexTexCoord;
+        in vec4 vertexColor;
+        uniform mat4 mvp;
+        uniform vec3 fogCam;
+        out vec2 fragTexCoord;
+        out vec4 fragColor;
+        out float dist;
+        void main() {
+            fragTexCoord = vertexTexCoord;
+            fragColor = vertexColor;
+            // world-space vertices: the meshes and the batch are not transformed
+            dist = length(vertexPosition - fogCam);
+            gl_Position = mvp * vec4(vertexPosition, 1.0);
+        }
+        """;
+
+    const string FogFragment = """
+        #version 330
+        in vec2 fragTexCoord;
+        in vec4 fragColor;
+        in float dist;
+        uniform sampler2D texture0;
+        uniform vec4 colDiffuse;
+        uniform vec4 fogColor;
+        uniform vec3 fogRange;
+        out vec4 finalColor;
+        void main() {
+            vec4 c = texture(texture0, fragTexCoord) * colDiffuse * fragColor;
+            float f = clamp((dist - fogRange.x) / max(fogRange.y - fogRange.x, 1.0), 0.0, 1.0) * fogRange.z;
+            finalColor = vec4(mix(c.rgb, fogColor.rgb, f), c.a);
+        }
+        """;
+
+    static Shader? fogShader;
+    static Material? fogMaterial;
+    static bool fogging;
+
+    /// <summary>Draws what follows with distance fog (until FogOff): the world fades into
+    /// the horizon colour from start to end metres, up to max.</summary>
+    public static void FogOn(Fog fog, Vector3 cam)
+    {
+        if (fogShader is null)
+        {
+            var sh = LoadShaderFromMemory(FogVertex, FogFragment);
+            fogShader = sh;
+            var m = LoadMaterialDefault();
+            m.Shader = sh;
+            fogMaterial = m;
+        }
+        var shader = fogShader.Value;
+        if (shader.Id == 0) return;
+        SetShaderValue(shader, GetShaderLocation(shader, "fogCam"), cam, ShaderUniformDataType.Vec3);
+        SetShaderValue(shader, GetShaderLocation(shader, "fogColor"), new Vector4(fog.Color.R / 255f, fog.Color.G / 255f, fog.Color.B / 255f, 1f), ShaderUniformDataType.Vec4);
+        SetShaderValue(shader, GetShaderLocation(shader, "fogRange"), new Vector3(fog.Start, fog.End, fog.Max), ShaderUniformDataType.Vec3);
+        Rlgl.DrawRenderBatchActive();
+        BeginShaderMode(shader);
+        fogging = true;
+    }
+
+    public static void FogOff()
+    {
+        if (!fogging) return;
+        Rlgl.DrawRenderBatchActive();
+        EndShaderMode();
+        fogging = false;
     }
 
     public static void UnloadMeshes(List<Mesh> meshes)
