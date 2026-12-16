@@ -58,11 +58,13 @@ public static class Cars
     /// <summary>Price of levels 1, 2 and 3 of each part.</summary>
     public static readonly int[][] PartPrices =
     [
-        [600, 1400, 3000],
+        // priced by what level 3 saves per lap (balance report in SelfTest.cs):
+        // tyres about 2.4 s, suspension 0.9 s, engine 0.6 s, turbo 0.4 s, brakes 0.3 s
         [500, 1200, 2600],
         [400, 1000, 2200],
-        [300, 800, 1800],
-        [350, 900, 2000],
+        [700, 1600, 3400],
+        [300, 700, 1600],
+        [500, 1200, 2600],
     ];
 
     /// <summary>Body colours offered in the garage (RGB).</summary>
@@ -146,8 +148,8 @@ public static class Cars
             Base = new CarParams
             {
                 Mass = 1080f, Inertia = 1500f, CgFront = 1.22f, CgRear = 1.28f, CgHeight = 0.40f,
-                MuFront = 1.10f, MuRear = 1.20f, Power = 135_000f, MaxDrive = 8_000f, ReverseDrive = 3_500f,
-                BrakeForce = 11_500f, BrakeFront = 0.70f, TransferGrip = 0.5f, Drag = 0.44f, Rolling = 13f,
+                MuFront = 1.10f, MuRear = 1.20f, Power = 126_000f, MaxDrive = 8_000f, ReverseDrive = 3_500f,
+                BrakeForce = 10_400f, BrakeFront = 0.70f, TransferGrip = 0.5f, Drag = 0.44f, Rolling = 13f,
                 DriveFront = 0f, MaxSteer = 0.58f, SteerFalloff = 0.014f, SteerRate = 3.8f, MaxLock = 0.85f,
                 CounterSteerAssist = 0.75f, Offroad = 0f,
             },
@@ -159,8 +161,8 @@ public static class Cars
             Description = "Un V8 énorme : il pousse fort en ligne droite et l'arrière décroche vite.",
             Base = new CarParams
             {
-                Mass = 1520f, Inertia = 2500f, CgFront = 1.30f, CgRear = 1.40f, CgHeight = 0.50f,
-                MuFront = 1.02f, MuRear = 1.08f, Power = 225_000f, MaxDrive = 10_500f, ReverseDrive = 4_000f,
+                Mass = 1450f, Inertia = 2400f, CgFront = 1.30f, CgRear = 1.40f, CgHeight = 0.50f,
+                MuFront = 1.09f, MuRear = 1.14f, Power = 225_000f, MaxDrive = 10_500f, ReverseDrive = 4_000f,
                 BrakeForce = 12_500f, BrakeFront = 0.70f, TransferGrip = 0.5f, Drag = 0.50f, Rolling = 15f,
                 DriveFront = 0f, MaxSteer = 0.55f, SteerFalloff = 0.016f, SteerRate = 3.2f, MaxLock = 0.85f,
                 CounterSteerAssist = 0.75f, Offroad = 0.1f,
@@ -189,10 +191,10 @@ public static class Cars
         var p = spec.Base.Clone();
         float L(int i) => levels[i];
         // engine: top speed
-        p.Power *= 1f + 0.09f * L(0);
+        p.Power *= 1f + 0.12f * L(0);
         // turbo / transmission: acceleration (low-speed pull and mid-range power)
-        p.MaxDrive *= 1f + 0.10f * L(1);
-        p.Power *= 1f + 0.03f * L(1);
+        p.MaxDrive *= 1f + 0.12f * L(1);
+        p.Power *= 1f + 0.04f * L(1);
         // tyres: grip
         p.MuFront *= 1f + 0.05f * L(2);
         p.MuRear *= 1f + 0.05f * L(2);

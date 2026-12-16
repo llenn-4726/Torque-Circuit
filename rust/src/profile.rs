@@ -5,7 +5,7 @@
 use crate::cars::{Handling, Levels, PART_COUNT};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const START_MONEY: u32 = 1500;
 
@@ -79,6 +79,9 @@ pub struct Profile {
     pub records: BTreeMap<String, f32>,
     /// last address typed to join an online game
     pub last_host: String,
+    /// set when the file on disk could not be read: saving would destroy it
+    #[serde(skip)]
+    pub no_save: bool,
 }
 
 impl Default for Profile {
@@ -92,6 +95,7 @@ impl Default for Profile {
             settings: Settings::default(),
             records: BTreeMap::new(),
             last_host: "127.0.0.1".into(),
+            no_save: false,
         }
     }
 }
@@ -108,8 +112,8 @@ impl Profile {
         }
     }
 
-    /// Loads the save, or a fresh profile when there is none (or it is broken).
-    pub fn load() -> Profile {
+    /// Reads the save without repairing or moving anything (window settings at start-up).
+    pub fn peek() -> Profile {
         let mut p: Profile = Profile::path()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -118,18 +122,86 @@ impl Profile {
         p
     }
 
-    pub fn save(&self) {
-        let Some(path) = Profile::path() else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    /// Loads the save. A broken file is never dropped in silence: it is kept
+    /// next to the save, the backup is restored if there is one, and the
+    /// returned message tells the player what happened.
+    pub fn load() -> (Profile, Option<String>) {
+        match Profile::path() {
+            Some(path) => Profile::load_from(&path),
+            None => (Profile::default(), None),
         }
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            // write then rename, so a crash never leaves half a file
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(tmp, path);
+    }
+
+    pub fn load_from(path: &Path) -> (Profile, Option<String>) {
+        let backup = backup_path(path);
+        let (mut p, warning) = match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<Profile>(&text) {
+                Ok(p) => (p, None),
+                Err(_) => {
+                    // keep the broken file for the player, then try the backup
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    // never over an older broken file
+                    let mut kept = path.with_extension(format!("json.corrupt-{stamp}"));
+                    let mut k = 1;
+                    while kept.exists() {
+                        kept = path.with_extension(format!("json.corrupt-{stamp}-{k}"));
+                        k += 1;
+                    }
+                    if std::fs::rename(path, &kept).is_err() {
+                        let mut p = Profile::default();
+                        p.no_save = true;
+                        p.sanitize();
+                        return (p, Some(format!("Profil endommagé et impossible à mettre de côté ({}). La partie ne sera pas enregistrée.", path.display())));
+                    }
+                    let shown = kept.display();
+                    match read_profile(&backup) {
+                        Some(b) => (b, Some(format!("Profil endommagé : la sauvegarde précédente a été restaurée. Le fichier endommagé est gardé ici : {shown}"))),
+                        None => (Profile::default(), Some(format!("Profil illisible et aucune sauvegarde valide : un nouveau profil a été créé. L'ancien fichier est gardé ici : {shown}"))),
+                    }
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match read_profile(&backup) {
+                Some(b) => (b, Some("Profil introuvable : la sauvegarde précédente a été restaurée.".to_string())),
+                None => (Profile::default(), None),
+            },
+            Err(e) => {
+                // the file is there but cannot be read: never write over it
+                let mut p = Profile::default();
+                p.no_save = true;
+                p.sanitize();
+                return (p, Some(format!("Impossible de lire le profil ({e}). La partie ne sera pas enregistrée.")));
             }
+        };
+        p.sanitize();
+        if warning.is_some() {
+            let _ = p.save_to(path);
         }
+        (p, warning)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        match Profile::path() {
+            Some(path) => self.save_to(&path),
+            None => Err("aucun dossier de données".into()),
+        }
+    }
+
+    /// Writes the save; the previous version becomes the backup (`profile.json.bak`).
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        if self.no_save {
+            return Err("le profil n'a pas pu être lu au démarrage".into());
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if path.exists() {
+            std::fs::copy(path, backup_path(path)).map_err(|e| format!("sauvegarde de secours : {e}"))?;
+        }
+        // write then rename, so a crash never leaves half a file
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
     /// Repairs values a hand-edited or older file may get wrong.
@@ -172,6 +244,14 @@ impl Profile {
     }
 }
 
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("json.bak")
+}
+
+fn read_profile(path: &Path) -> Option<Profile> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
 /// Player names: printable, at most 16 characters, never empty.
 pub fn clean_name(name: &str) -> String {
     let s: String = name.chars().filter(|c| !c.is_control()).take(16).collect();
@@ -204,5 +284,38 @@ mod tests {
         assert_eq!(odd.garage[0].equipped, [3, 0, 0, 0, 0]);
         assert_eq!(odd.name, "Pilote");
         assert_eq!(odd.settings.quality, 2);
+    }
+
+    /// A broken save is kept aside, the backup comes back, and the player is told.
+    #[test]
+    fn broken_profile_is_kept_and_backup_restored() {
+        let dir = std::env::temp_dir().join(format!("torque-profile-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("profile.json");
+        let mut p = Profile::default();
+        p.money = 1111;
+        p.save_to(&path).unwrap();
+        p.money = 2222;
+        p.save_to(&path).unwrap(); // the 1111 version becomes the backup
+        std::fs::write(&path, "{ not json").unwrap();
+        let (back, warning) = Profile::load_from(&path);
+        assert_eq!(back.money, 1111);
+        assert!(warning.unwrap().contains("restaurée"));
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("corrupt")).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "{ not json");
+        // the restored profile is on disk again, and loads without a warning
+        let (again, warning) = Profile::load_from(&path);
+        assert_eq!((again.money, warning), (1111, None));
+        // no backup either: a fresh profile, still with a warning
+        std::fs::write(&path, "42").unwrap();
+        std::fs::write(dir.join("profile.json.bak"), "nope").unwrap();
+        let (fresh, warning) = Profile::load_from(&path);
+        assert_eq!(fresh.money, START_MONEY);
+        assert!(warning.unwrap().contains("nouveau profil"));
+        // both broken files are still there
+        let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("corrupt")).count();
+        assert_eq!(kept, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

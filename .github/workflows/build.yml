@@ -1,0 +1,110 @@
+# Builds and tests both ports on Linux and Windows, checks that they still
+# share their rules (parity.sh), and packages ready-to-play builds.
+# A tag such as v1.2.0 also publishes them as a GitHub release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  linux:
+    name: Linux (tests, parity, package)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries (audio, gamepads, X11, OpenGL)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxi-dev libgl1-mesa-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Both test suites, rules report, cross-port network probes
+        run: ./parity.sh
+      - name: Package
+        run: |
+          out=TorqueCircuit-linux-x64
+          mkdir -p "$out"
+          cp rust/target/release/torque-circuit "$out/torque-circuit-rust"
+          dotnet publish csharp -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+          cp publish/torque-circuit "$out/torque-circuit-csharp"
+          cp README.md PARITY.md "$out/"
+          tar czf "$out.tar.gz" "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TorqueCircuit-linux-x64
+          path: TorqueCircuit-linux-x64.tar.gz
+
+  windows:
+    name: Windows (tests, package)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Rust tests
+        working-directory: rust
+        run: cargo test --release
+      - name: Rust build
+        working-directory: rust
+        run: cargo build --release
+      - name: C# self-test
+        working-directory: csharp
+        run: dotnet run -c Release -- --selftest
+      - name: C# build (one .exe, no .NET install needed)
+        run: dotnet publish csharp -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+      - name: Self-test of the packaged .exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath publish/torque-circuit.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = 'TorqueCircuit-windows-x64'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item rust/target/release/torque-circuit.exe "$out/TorqueCircuit-Rust.exe"
+          Copy-Item publish/torque-circuit.exe "$out/TorqueCircuit-CSharp.exe"
+          Copy-Item windows/autoriser-pare-feu.bat, README.md, PARITY.md $out
+          Compress-Archive -Path $out -DestinationPath "$out.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TorqueCircuit-windows-x64
+          path: TorqueCircuit-windows-x64.zip
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            TorqueCircuit-windows-x64.zip
+            TorqueCircuit-linux-x64.tar.gz
+          generate_release_notes: true

@@ -75,37 +75,134 @@ public sealed class Profile
         return string.IsNullOrEmpty(dir) ? null : System.IO.Path.Combine(dir, "torque-circuit", "profile.json");
     }
 
-    /// <summary>Loads the save, or a fresh profile when there is none (or it is broken).</summary>
-    public static Profile Load()
+    /// <summary>Set when the save could not be read: never write over it then.</summary>
+    [JsonIgnore] public bool NoSave { get; set; }
+
+    /// <summary>Reads the save without repairing or moving anything (window settings at start-up).</summary>
+    public static Profile Peek()
     {
-        Profile p;
+        Profile? p = null;
         try
         {
             string? path = Path();
-            p = path is not null && File.Exists(path) ? FromJson(File.ReadAllText(path)) ?? new Profile() : new Profile();
+            if (path is not null && File.Exists(path)) p = FromJson(File.ReadAllText(path));
         }
-        catch (Exception) { p = new Profile(); }
+        catch (Exception) { }
+        p ??= new Profile();
         p.Sanitize();
         return p;
+    }
+
+    /// <summary>Loads the save. A broken file is never dropped in silence: it is kept
+    /// next to the save, the backup is restored if there is one, and the
+    /// returned message tells the player what happened.</summary>
+    public static (Profile profile, string? warning) Load()
+    {
+        string? path = Path();
+        if (path is null)
+        {
+            var p = new Profile();
+            p.Sanitize();
+            return (p, null);
+        }
+        return LoadFrom(path);
+    }
+
+    public static (Profile profile, string? warning) LoadFrom(string path)
+    {
+        string backup = BackupPath(path);
+        Profile p;
+        string? warning = null;
+        string? text = null;
+        try { text = File.ReadAllText(path); }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception e)
+        {
+            // the file is there but cannot be read: never write over it
+            return (Unsaved(), $"Impossible de lire le profil ({e.Message}). La partie ne sera pas enregistrée.");
+        }
+        if (text is null)
+        {
+            var b = ReadProfile(backup);
+            if (b is not null) warning = "Profil introuvable : la sauvegarde précédente a été restaurée.";
+            p = b ?? new Profile();
+        }
+        else if (TryParse(text) is { } ok) p = ok;
+        else
+        {
+            // keep the broken file for the player, then try the backup
+            // never over an older broken file
+            long stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string kept = $"{path}.corrupt-{stamp}";
+            for (int k = 1; File.Exists(kept); k++) kept = $"{path}.corrupt-{stamp}-{k}";
+            try { File.Move(path, kept); }
+            catch (Exception)
+            {
+                return (Unsaved(), $"Profil endommagé et impossible à mettre de côté ({path}). La partie ne sera pas enregistrée.");
+            }
+            var b = ReadProfile(backup);
+            warning = b is not null
+                ? $"Profil endommagé : la sauvegarde précédente a été restaurée. Le fichier endommagé est gardé ici : {kept}"
+                : $"Profil illisible et aucune sauvegarde valide : un nouveau profil a été créé. L'ancien fichier est gardé ici : {kept}";
+            p = b ?? new Profile();
+        }
+        p.Sanitize();
+        if (warning is not null) p.SaveTo(path);
+        return (p, warning);
+    }
+
+    static Profile Unsaved()
+    {
+        var p = new Profile { NoSave = true };
+        p.Sanitize();
+        return p;
+    }
+
+    static string BackupPath(string path) => System.IO.Path.ChangeExtension(path, ".json.bak");
+
+    static Profile? TryParse(string text)
+    {
+        try { return FromJson(text); }
+        catch (JsonException) { return null; }
+    }
+
+    static Profile? ReadProfile(string path)
+    {
+        try { return TryParse(File.ReadAllText(path)); }
+        catch (Exception) { return null; }
     }
 
     public static Profile? FromJson(string text) => JsonSerializer.Deserialize<Profile>(text, Json);
     public string ToJson() => JsonSerializer.Serialize(this, Json);
 
-    public void Save()
+    /// <summary>Writes the save; null when done, else why it failed.</summary>
+    public string? Save()
     {
         string? path = Path();
-        if (path is null) return;
+        return path is null ? "aucun dossier de données" : SaveTo(path);
+    }
+
+    /// <summary>Writes the save; the previous version becomes the backup (`profile.json.bak`).</summary>
+    public string? SaveTo(string path)
+    {
+        if (NoSave) return "le profil n'a pas pu être lu au démarrage";
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+            string text = ToJson();
+            if (File.Exists(path))
+            {
+                try { File.Copy(path, BackupPath(path), true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"sauvegarde de secours : {e.Message}"; }
+            }
             // write then rename, so a crash never leaves half a file
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, ToJson());
+            string tmp = System.IO.Path.ChangeExtension(path, ".json.tmp");
+            File.WriteAllText(tmp, text);
             File.Move(tmp, path, true);
+            return null;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return e.Message; }
     }
 
     /// <summary>Repairs values a hand-edited or older file may get wrong.</summary>

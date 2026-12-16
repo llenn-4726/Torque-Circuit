@@ -20,6 +20,13 @@ pub const CAMERA_NAMES: [&str; 3] = ["Poursuite", "Poursuite loin", "Capot"];
 /// Prize money by finishing position (race against the AI or online).
 pub const PRIZES: [u32; 6] = [1200, 800, 500, 300, 200, 100];
 
+/// Prize for finishing at `position` (1 = winner): `PRIZES` times the
+/// difficulty factor (1 online) times laps / 3, rounded to 10.
+pub fn race_prize(position: usize, factor: f32, laps: usize) -> u32 {
+    let base = PRIZES[(position.max(1) - 1).min(PRIZES.len() - 1)] as f32;
+    (base * (factor * laps as f32 / 3.0) / 10.0).round() as u32 * 10
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
     TimeTrial,
@@ -674,13 +681,14 @@ impl Race {
         }
     }
 
-    pub fn remote_finished(&mut self, net_id: u8, time: f32) {
-        if let Some(e) = self.entrants.iter_mut().find(|e| e.setup.net_id == net_id && e.setup.driver == Driver::Remote) {
-            if e.finish_time.is_none() {
-                e.finish_time = Some(time);
-                if let Some(net) = &mut e.net {
-                    net.progress = self.laps as f32 + 0.01;
-                }
+    /// The host's official finish time for a player, this computer's player included:
+    /// it replaces the time measured here.
+    pub fn confirm_finish(&mut self, net_id: u8, time: f32) {
+        let online = |e: &&mut Entrant| e.setup.net_id == net_id && matches!(e.setup.driver, Driver::Remote | Driver::Player);
+        if let Some(e) = self.entrants.iter_mut().find(online) {
+            e.finish_time = Some(time);
+            if let Some(net) = &mut e.net {
+                net.progress = self.laps as f32 + 0.01;
             }
         }
     }

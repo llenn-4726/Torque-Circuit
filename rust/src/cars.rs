@@ -16,11 +16,13 @@ pub const PART_EFFECTS: [&str; PART_COUNT] = [
 ];
 /// Price of levels 1, 2 and 3 of each part.
 pub const PART_PRICES: [[u32; MAX_LEVEL]; PART_COUNT] = [
-    [600, 1400, 3000],
+    // priced by what level 3 saves per lap (balance_report in ai.rs):
+    // tyres about 2.4 s, suspension 0.9 s, engine 0.6 s, turbo 0.4 s, brakes 0.3 s
     [500, 1200, 2600],
     [400, 1000, 2200],
-    [300, 800, 1800],
-    [350, 900, 2000],
+    [700, 1600, 3400],
+    [300, 700, 1600],
+    [500, 1200, 2600],
 ];
 
 /// Body colours offered in the garage (RGB).
@@ -147,10 +149,10 @@ pub fn specs() -> [CarSpec; 3] {
                 cg_height: 0.40,
                 mu_front: 1.10,
                 mu_rear: 1.20,
-                power: 135_000.0,
+                power: 126_000.0,
                 max_drive: 8_000.0,
                 reverse_drive: 3_500.0,
-                brake_force: 11_500.0,
+                brake_force: 10_400.0,
                 brake_front: 0.70,
                 transfer_grip: 0.5,
                 drag: 0.44,
@@ -175,13 +177,13 @@ pub fn specs() -> [CarSpec; 3] {
             class: "Muscle car",
             description: "Un V8 énorme : il pousse fort en ligne droite et l'arrière décroche vite.",
             base: CarParams {
-                mass: 1520.0,
-                inertia: 2500.0,
+                mass: 1450.0,
+                inertia: 2400.0,
                 cg_front: 1.30,
                 cg_rear: 1.40,
                 cg_height: 0.50,
-                mu_front: 1.02,
-                mu_rear: 1.08,
+                mu_front: 1.09,
+                mu_rear: 1.14,
                 power: 225_000.0,
                 max_drive: 10_500.0,
                 reverse_drive: 4_000.0,
@@ -272,10 +274,10 @@ pub fn build_params(spec: &CarSpec, levels: &Levels, handling: Handling) -> CarP
     let mut p = spec.base.clone();
     let l = |i: usize| levels[i] as f32;
     // engine: top speed
-    p.power *= 1.0 + 0.09 * l(0);
+    p.power *= 1.0 + 0.12 * l(0);
     // turbo / transmission: acceleration (low-speed pull and mid-range power)
-    p.max_drive *= 1.0 + 0.10 * l(1);
-    p.power *= 1.0 + 0.03 * l(1);
+    p.max_drive *= 1.0 + 0.12 * l(1);
+    p.power *= 1.0 + 0.04 * l(1);
     // tyres: grip
     p.mu_front *= 1.0 + 0.05 * l(2);
     p.mu_rear *= 1.0 + 0.05 * l(2);

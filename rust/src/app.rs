@@ -13,12 +13,16 @@ use crate::maps::all_maps;
 use crate::net::{lan_ip, Client, Host, Msg, Net, NetEvent, PlayerInfo, PORT};
 use crate::physics::Input;
 use crate::profile::{clean_name, Profile};
-use crate::race::{gear_and_rpm, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceSetup, PRIZES};
-use crate::ui::{draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, title, toast, Action, Menu, Row, ACCENT, DIM};
+use crate::race::{gear_and_rpm, race_prize, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceSetup};
+use crate::ui::{wrap, draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, title, toast, Action, Menu, Row, ACCENT, DIM};
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
-const DIFFICULTIES: [(&str, f32, usize, f32); 3] = [("Facile", 0.86, 0, 0.7), ("Normal", 0.93, 1, 1.0), ("Difficile", 0.985, 2, 1.4)];
+/// (name, AI skill, AI parts level, prize factor). Normal is about as fast as a
+/// good player in a stock car; Difficile needs upgrades (see balance_report in ai.rs).
+pub const DIFFICULTIES: [(&str, f32, usize, f32); 3] = [("Facile", 0.86, 0, 0.7), ("Normal", 0.93, 0, 1.0), ("Difficile", 0.985, 2, 1.4)];
+/// Windows asks before letting other computers reach a game that hosts.
+const WINDOWS_FIREWALL: &str = "Windows : autorisez le jeu dans le pare-feu, ou lancez autoriser-pare-feu.bat";
 const AI_NAMES: [&str; 5] = ["Marco", "Yuki", "Sofia", "Kofi", "Lena"];
 const QUALITY: [&str; 3] = ["Basse", "Moyenne", "Haute"];
 
@@ -100,6 +104,8 @@ pub struct App {
     /// screenshot / demo mode: the AI drives the player's car
     pub autopilot: Option<AiDriver>,
     pub quit: bool,
+    /// message the player must acknowledge (a broken save found at start-up)
+    alert: Option<String>,
 }
 
 fn demo_setup(map: usize, quality: usize) -> RaceSetup {
@@ -116,7 +122,7 @@ fn demo_setup(map: usize, quality: usize) -> RaceSetup {
 }
 
 impl App {
-    pub fn new(profile: Profile) -> App {
+    pub fn new(profile: Profile, alert: Option<String>) -> App {
         let audio = Audio::new();
         let s = &profile.settings;
         audio.set_volumes(s.master_volume, s.engine_volume, s.effects_volume);
@@ -154,7 +160,15 @@ impl App {
             lan_ip: lan_ip(),
             autopilot: None,
             quit: false,
+            alert,
             profile,
+        }
+    }
+
+    /// Saves the profile; a failure is shown instead of being lost.
+    fn save(&mut self) {
+        if let Err(e) = self.profile.save() {
+            self.say(format!("Sauvegarde impossible : {e}"));
         }
     }
 
@@ -182,11 +196,11 @@ impl App {
         if is_key_pressed(KeyCode::F11) {
             self.profile.settings.fullscreen = !self.profile.settings.fullscreen;
             set_fullscreen(self.profile.settings.fullscreen);
-            self.profile.save();
+            self.save();
         }
         self.poll_net(dt);
 
-        let nav = if self.editing.is_some() { Nav::default() } else { self.controls.nav() };
+        let nav = if self.editing.is_some() || self.alert.is_some() { Nav::default() } else { self.controls.nav() };
         if self.editing.is_some() {
             self.edit_text();
         }
@@ -219,6 +233,30 @@ impl App {
             self.audio.set_car(false, 0.0, 0.0, 0.0);
         }
         toast(&self.message.0, self.message.1);
+        self.alert_box();
+    }
+
+    /// The alert on top of everything; Entrée, Échap or a click closes it.
+    fn alert_box(&mut self) {
+        let Some(msg) = &self.alert else { return };
+        let s = scale();
+        let (w, h) = (screen_width(), screen_height());
+        draw_rectangle(0.0, 0.0, w, h, Color::new(0.0, 0.0, 0.0, 0.6));
+        let bw = (760.0 * s).min(w - 40.0);
+        let lines = wrap(msg, 20.0 * s, bw - 60.0 * s);
+        let bh = 150.0 * s + lines.len() as f32 * 28.0 * s;
+        let (x, y) = ((w - bw) * 0.5, (h - bh) * 0.5);
+        panel(x, y, bw, bh, 0.95);
+        draw_rectangle(x, y, bw, 4.0 * s, ACCENT);
+        text("Attention", x + 30.0 * s, y + 52.0 * s, 30.0 * s, WHITE);
+        for (k, l) in lines.iter().enumerate() {
+            text(l, x + 30.0 * s, y + 96.0 * s + k as f32 * 28.0 * s, 20.0 * s, DIM);
+        }
+        text_center("OK  (Entrée)", w * 0.5, y + bh - 26.0 * s, 20.0 * s, ACCENT);
+        let n = self.controls.nav();
+        if n.ok || n.back || is_mouse_button_pressed(MouseButton::Left) {
+            self.alert = None;
+        }
     }
 
     fn update_demo(&mut self, dt: f32) {
@@ -291,7 +329,7 @@ impl App {
         text(&format!("{} · {}", all_specs()[car].name, all_specs()[car].class), w - pw - 20.0 * s, 624.0 * s, 20.0 * s, WHITE);
         draw_stats(&st, None, w - pw - 20.0 * s, 636.0 * s, pw - 40.0 * s);
         if !tt {
-            let prize = (PRIZES[0] as f32 * DIFFICULTIES[self.solo.difficulty].3 * self.solo.laps as f32 / 3.0 / 10.0).round() as u32 * 10;
+            let prize = race_prize(1, DIFFICULTIES[self.solo.difficulty].3, self.solo.laps);
             text(&format!("Victoire : {}", fmt_money(prize)), 60.0 * s, 580.0 * s, 20.0 * s, Color::new(1.0, 0.85, 0.3, 1.0));
         } else {
             text(&format!("Récompense : {} + 500 $ si record", fmt_money(300 + 50 * self.solo.laps as u32)), 60.0 * s, 580.0 * s, 20.0 * s, Color::new(1.0, 0.85, 0.3, 1.0));
@@ -307,7 +345,7 @@ impl App {
             (1, _) => self.solo.map = (self.solo.map as i32 + d).rem_euclid(3) as usize,
             (2, _) => {
                 self.profile.car = (car as i32 + d).rem_euclid(3) as usize;
-                self.profile.save();
+                self.save();
             }
             (3, _) => self.solo.opponents = (self.solo.opponents as i32 + d).clamp(1, 5) as usize,
             (4, _) => self.solo.difficulty = (self.solo.difficulty as i32 + d).clamp(0, 2) as usize,
@@ -406,7 +444,7 @@ impl App {
         let d = if let Action::Adjust(d) = a { d } else { 0 };
         match (i, a) {
             (_, Action::Back) => {
-                self.profile.save();
+                self.save();
                 self.go(Screen::Main);
             }
             (0, _) => {
@@ -424,20 +462,20 @@ impl App {
             (6, _) => {
                 let g = &mut self.profile.garage[car];
                 g.color = (g.color as i32 + d).rem_euclid(PAINTS.len() as i32) as usize;
-                self.profile.save();
+                self.save();
             }
             (7, Action::Activate) => {
                 if self.profile.car == car {
-                    self.profile.save();
+                    self.save();
                     self.go(Screen::Main);
                 } else {
                     self.profile.car = car;
-                    self.profile.save();
+                    self.save();
                     self.say(format!("{} sera votre voiture de course", spec.name));
                 }
             }
             (8, Action::Activate) => {
-                self.profile.save();
+                self.save();
                 self.go(Screen::Main);
             }
             _ => {}
@@ -451,7 +489,7 @@ impl App {
         let g = &mut self.profile.garage[car];
         if c <= g.levels[p] {
             g.equipped[p] = c;
-            self.profile.save();
+            self.save();
             self.say(if c == 0 { format!("{} : pièce d'origine remontée", PART_NAMES[p]) } else { format!("{} niv. {c} monté", PART_NAMES[p]) });
         } else if c == g.levels[p] + 1 {
             let price = PART_PRICES[p][c - 1];
@@ -460,7 +498,7 @@ impl App {
                 let g = &mut self.profile.garage[car];
                 g.levels[p] = c;
                 g.equipped[p] = c;
-                self.profile.save();
+                self.save();
                 self.audio.play(Sfx::Cash);
                 self.say(format!("{} niv. {c} acheté : -{}", PART_NAMES[p], fmt_money(price)));
             } else {
@@ -507,7 +545,7 @@ impl App {
         let st = &mut self.profile.settings;
         match (i, a) {
             (_, Action::Back) | (10, Action::Activate) => {
-                self.profile.save();
+                self.save();
                 self.go(Screen::Main);
                 return;
             }
@@ -532,7 +570,7 @@ impl App {
         }
         let st = &self.profile.settings;
         self.audio.set_volumes(st.master_volume, st.engine_volume, st.effects_volume);
-        self.profile.save();
+        self.save();
     }
 
     fn edit_text(&mut self) {
@@ -555,7 +593,7 @@ impl App {
             } else {
                 self.profile.last_host = self.profile.last_host.trim().to_string();
             }
-            self.profile.save();
+            self.save();
             self.editing = None;
         }
     }
@@ -576,12 +614,15 @@ impl App {
         ];
         let action = self.menu.run(&rows, 60.0 * s, 180.0 * s, 620.0 * s, nav);
         let ip = self.lan_ip.clone().unwrap_or_else(|| "inconnue".into());
-        let lines = [
+        let mut lines = vec![
             format!("Votre adresse sur le réseau local : {ip}   (port {PORT})"),
             "Pour jouer par Internet, l'hôte doit ouvrir ce port (TCP) sur sa box.".to_string(),
             format!("Voiture : {} (changez-la au garage)", all_specs()[self.profile.car].name),
             "Jusqu'à 6 joueurs ; les versions Rust et C# du jeu peuvent jouer ensemble.".to_string(),
         ];
+        if cfg!(windows) {
+            lines.push(WINDOWS_FIREWALL.to_string());
+        }
         for (k, l) in lines.iter().enumerate() {
             text(l, 60.0 * s, 460.0 * s + k as f32 * 28.0 * s, 19.0 * s, if k == 0 { WHITE } else { DIM });
         }
@@ -605,7 +646,7 @@ impl App {
                 let car = self.profile.car;
                 match Client::connect(&self.profile.last_host, &self.profile.name, car, self.profile.garage[car].color) {
                     Ok(c) => {
-                        self.profile.save();
+                        self.save();
                         self.lobby_players.clear();
                         self.net = Some(Net::Client(c));
                         self.go(Screen::Lobby);
@@ -663,6 +704,9 @@ impl App {
         if is_host {
             let ip = self.lan_ip.clone().unwrap_or_else(|| "?".into());
             text(&format!("Les autres joueurs rejoignent avec l'adresse : {ip}"), 60.0 * s, 370.0 * s, 19.0 * s, WHITE);
+            if cfg!(windows) {
+                text(WINDOWS_FIREWALL, 60.0 * s, 398.0 * s, 17.0 * s, DIM);
+            }
         }
         let Some((i, a)) = action else { return };
         let d = if let Action::Adjust(d) = a { d } else { 0 };
@@ -739,7 +783,7 @@ impl App {
                 NetEvent::State(_) => {}
                 NetEvent::Finish { id, time } => {
                     if let Some(r) = self.race.as_mut() {
-                        r.remote_finished(id, time);
+                        r.confirm_finish(id, time);
                     }
                 }
                 NetEvent::Left(id) => {
@@ -885,7 +929,9 @@ impl App {
                     if self.profile.offer_record(map_index, car, time) {
                         record = true;
                         self.lap_record = true;
-                        self.profile.save();
+                        if let Err(e) = self.profile.save() {
+                            self.message = (format!("Sauvegarde impossible : {e}"), 0.0);
+                        }
                     }
                 }
                 RaceEvent::Finish { entrant, time } if Some(entrant) == me => {
@@ -972,7 +1018,6 @@ impl App {
         let order = race.standings();
         let me = race.player.unwrap_or(0);
         let position = order.iter().position(|&i| i == me).unwrap_or(0) + 1;
-        let laps = race.laps as f32;
         let mut lines = Vec::new();
         let prize = match race.mode {
             Mode::TimeTrial => {
@@ -985,14 +1030,13 @@ impl App {
                 p
             }
             Mode::Race => {
-                let k = DIFFICULTIES[self.solo.difficulty].3 * laps / 3.0;
-                let p = (PRIZES[position - 1] as f32 * k / 10.0).round() as u32 * 10;
+                let p = race_prize(position, DIFFICULTIES[self.solo.difficulty].3, race.laps);
                 lines.push(format!("{} place ({}) : {}", ordinal(position), DIFFICULTIES[self.solo.difficulty].0, fmt_money(p)));
                 p
             }
             Mode::Online => {
                 if race.entrants.len() >= 2 {
-                    let p = (PRIZES[position - 1] as f32 * laps / 3.0 / 10.0).round() as u32 * 10;
+                    let p = race_prize(position, 1.0, race.laps);
                     lines.push(format!("{} place en ligne : {}", ordinal(position), fmt_money(p)));
                     p
                 } else {
@@ -1006,7 +1050,7 @@ impl App {
         if self.lap_record && race.mode != Mode::TimeTrial {
             lines.push("Nouveau record du tour !".into());
         }
-        self.profile.save();
+        self.save();
         let rows = order
             .iter()
             .map(|&i| {

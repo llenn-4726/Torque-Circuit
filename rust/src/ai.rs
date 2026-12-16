@@ -15,9 +15,9 @@ pub fn wrap_angle(a: f32) -> f32 {
 }
 
 /// Share of the grip used to plan braking for the next corner.
-const BRAKE_PLAN: f32 = 0.45;
+pub(crate) const BRAKE_PLAN: f32 = 0.45;
 /// Share of the grip used in the corner itself.
-const CORNER_MARGIN: f32 = 0.85;
+pub(crate) const CORNER_MARGIN: f32 = 0.85;
 
 /// Grip the AI plans with on this road surface (same blend as the physics),
 /// trusting loose surfaces a little less: the rear slides out there under power.
@@ -26,7 +26,7 @@ pub fn road_grip(params: &CarParams, road: Surface) -> f32 {
     mu * (road.grip + (1.0 - road.grip) * road.loose * params.offroad) * (1.0 - LOOSE_DOUBT * road.loose)
 }
 
-const LOOSE_DOUBT: f32 = 0.10;
+pub(crate) const LOOSE_DOUBT: f32 = 0.10;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AiDriver {
@@ -44,12 +44,13 @@ impl AiDriver {
     }
 
     /// Highest speed allowed now, given the corners within 90 segments ahead.
-    fn safe_speed(track: &Track, from: usize, grip: f32, skill: f32) -> f32 {
+    /// `brake_g`: what the brakes alone can do (g), so better brakes let the driver brake later.
+    fn safe_speed(track: &Track, from: usize, grip: f32, brake_g: f32, skill: f32) -> f32 {
         let n = track.len();
         let seg = track.length / n as f32;
         let mut best = 80.0f32;
         // planned braking stays well below the grip: the brake law lags a little
-        let decel = BRAKE_PLAN * grip * 9.81 * skill;
+        let decel = BRAKE_PLAN * grip.min(brake_g) * 9.81 * skill;
         for k in 1..90 {
             let i = (from + k) % n;
             // radius from the change of direction over 2 segments: short
@@ -111,7 +112,8 @@ impl AiDriver {
         let to = target - car.pos;
         // > 0 when the target is on the car's left
         let err = wrap_angle(to.x.atan2(to.y) - car.heading);
-        let target_speed = Self::safe_speed(track, tp.index, grip, self.skill);
+        let brake_g = car.params.brake_force / (car.params.mass * 9.81);
+        let target_speed = Self::safe_speed(track, tp.index, grip, brake_g, self.skill);
         let slip = car.slip_angle().abs();
         // traction control: cut the power as soon as the car starts to slide
         let traction = ((0.18 - slip) / 0.14).clamp(0.0, 1.0);
@@ -131,7 +133,7 @@ impl AiDriver {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cars::{build_params, specs, Handling, PART_COUNT};
     use crate::maps::maps;
@@ -139,11 +141,15 @@ mod tests {
 
     /// One lap from the grid; returns (lap time, time off the road, lap done).
     fn lap(map: usize, car_index: usize, skill: f32, lane: f32) -> (f32, f32, bool) {
+        lap_with(map, car_index, skill, lane, [0; PART_COUNT])
+    }
+
+    pub(crate) fn lap_with(map: usize, car_index: usize, skill: f32, lane: f32, levels: [usize; PART_COUNT]) -> (f32, f32, bool) {
         let m = &maps()[map];
         let spec = &specs()[car_index];
         let track = Track::new(&m.shape, m.width);
         let n = track.len();
-        let params = build_params(spec, &[0; PART_COUNT], Handling::default());
+        let params = build_params(spec, &levels, Handling::default());
         let grip = road_grip(&params, m.road);
         let mut car = Car::new(track.lateral(n - 6, lane), track.heading_at(n - 6), params);
         let mut ai = AiDriver::new(skill, lane);
@@ -189,5 +195,47 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "AI leaves the road too often: {failures:#?}");
+    }
+
+    /// Balance that the tables must keep: every car has a circuit, and upgrades pay off.
+    #[test]
+    fn each_car_has_a_home_and_upgrades_pay() {
+        let stock: Vec<Vec<f32>> = (0..3).map(|mi| (0..3).map(|ci| lap_with(mi, ci, 0.95, 0.0, [0; PART_COUNT]).0).collect()).collect();
+        let maxed: Vec<Vec<f32>> = (0..3).map(|mi| (0..3).map(|ci| lap_with(mi, ci, 0.95, 0.0, [3; PART_COUNT]).0).collect()).collect();
+        println!("stock laps {stock:.1?}, maxed {maxed:.1?}");
+        let best = |mi: usize| stock[mi].iter().cloned().fold(f32::MAX, f32::min);
+        // Bison: the fast night circuit; Lynx: the narrow mountain road; Ridge: the dirt
+        assert!(stock[0][1] <= best(0) + 0.15, "Bison should be (about) fastest at night");
+        assert!(stock[1][0] <= best(1), "Lynx should be fastest in the mountains");
+        assert!(stock[2][2] <= best(2), "Ridge should be fastest on the dirt");
+        for mi in 0..3 {
+            for ci in 0..3 {
+                assert!(maxed[mi][ci] < stock[mi][ci] * 0.92, "map {mi} car {ci}: level 3 should save over 8 %");
+            }
+        }
+    }
+
+    /// Balance numbers (not a check): lap times by car, map, upgrades and AI level.
+    /// `cargo test --release balance_report -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn balance_report() {
+        let levels = |l: usize| [l; PART_COUNT];
+        for (mi, m) in maps().iter().enumerate() {
+            println!("{}", m.name);
+            for ci in 0..3 {
+                let stock = lap_with(mi, ci, 0.95, 0.0, levels(0)).0;
+                let parts: Vec<String> = (0..PART_COUNT)
+                    .map(|p| {
+                        let mut l = levels(0);
+                        l[p] = 3;
+                        format!("{:+.1}", lap_with(mi, ci, 0.95, 0.0, l).0 - stock)
+                    })
+                    .collect();
+                let maxed = lap_with(mi, ci, 0.95, 0.0, levels(3)).0;
+                let ai: Vec<String> = [(0.86, 0), (0.93, 1), (0.985, 2)].iter().map(|&(s, l)| format!("{:.1}", lap_with(mi, ci, s, 0.0, levels(l)).0)).collect();
+                println!("  {:10} stock {stock:.1}  parts L3 {}  all L3 {maxed:.1}  AI F/N/D {}", specs()[ci].name, parts.join(" "), ai.join(" / "));
+            }
+        }
     }
 }

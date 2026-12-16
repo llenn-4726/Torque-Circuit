@@ -192,21 +192,49 @@ pub fn draw_map_preview(map_index: usize, x: f32, y: f32, w: f32, h: f32, record
     let st = pt(track.center[0]);
     draw_circle(st.x, st.y, 6.0 * s, WHITE);
     // description, wrapped
-    let mut line = String::new();
     let mut ly = y + h - 96.0 * s;
-    for word in map.description.split(' ') {
+    for line in wrap(map.description, 17.0 * s, w - 40.0 * s) {
+        text(&line, x + 20.0 * s, ly, 17.0 * s, DIM);
+        ly += 22.0 * s;
+    }
+    let rec = record.map_or("aucun".to_string(), fmt_time);
+    text(&format!("Longueur {:.2} km   ·   Record : {rec}", track.length / 1000.0), x + 20.0 * s, y + h - 22.0 * s, 17.0 * s, WHITE);
+}
+
+/// A word wider than `width` (a file path) is cut anywhere.
+fn split_long(word: &str, size: f32, width: f32) -> Vec<String> {
+    if text_width(word, size) <= width {
+        return vec![word.to_string()];
+    }
+    let mut pieces = Vec::new();
+    let mut piece = String::new();
+    for c in word.chars() {
+        piece.push(c);
+        if piece.chars().count() > 1 && text_width(&piece, size) > width {
+            piece.pop();
+            pieces.push(std::mem::replace(&mut piece, c.to_string()));
+        }
+    }
+    pieces.push(piece);
+    pieces
+}
+
+/// Splits a text into lines no wider than `width`.
+pub fn wrap(t: &str, size: f32, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let words = t.split(' ').flat_map(|w| split_long(w, size, width));
+    for word in words {
+        let word = word.as_str();
         let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if text_width(&candidate, 17.0 * s) > w - 40.0 * s {
-            text(&line, x + 20.0 * s, ly, 17.0 * s, DIM);
-            ly += 22.0 * s;
-            line = word.to_string();
+        if !line.is_empty() && text_width(&candidate, size) > width {
+            lines.push(std::mem::replace(&mut line, word.to_string()));
         } else {
             line = candidate;
         }
     }
-    text(&line, x + 20.0 * s, ly, 17.0 * s, DIM);
-    let rec = record.map_or("aucun".to_string(), fmt_time);
-    text(&format!("Longueur {:.2} km   ·   Record : {rec}", track.length / 1000.0), x + 20.0 * s, y + h - 22.0 * s, 17.0 * s, WHITE);
+    lines.push(line);
+    lines
 }
 
 /// The four stat bars; `preview` shows what an upgrade would change.

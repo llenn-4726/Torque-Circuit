@@ -9,10 +9,10 @@ namespace TorqueCircuit;
 public sealed class AiDriver(float skill, float lane)
 {
     /// <summary>Share of the grip used to plan braking for the next corner.</summary>
-    const float BrakePlan = 0.45f;
+    internal const float BrakePlan = 0.45f;
     /// <summary>Share of the grip used in the corner itself.</summary>
-    const float CornerMargin = 0.85f;
-    const float LooseDoubt = 0.10f;
+    internal const float CornerMargin = 0.85f;
+    internal const float LooseDoubt = 0.10f;
 
     /// <summary>0..1, share of the grip the driver dares to use</summary>
     public float Skill = skill;
@@ -37,14 +37,15 @@ public sealed class AiDriver(float skill, float lane)
         return mu * (road.Grip + (1f - road.Grip) * road.Loose * p.Offroad) * (1f - LooseDoubt * road.Loose);
     }
 
-    /// <summary>Highest speed allowed now, given the corners within 90 segments ahead.</summary>
-    static float SafeSpeed(Track track, int from, float grip, float skill)
+    /// <summary>Highest speed allowed now, given the corners within 90 segments ahead.
+    /// `brakeG`: what the brakes alone can do (g), so better brakes let the driver brake later.</summary>
+    static float SafeSpeed(Track track, int from, float grip, float brakeG, float skill)
     {
         int n = track.Len;
         float seg = track.Length / n;
         float best = 80f;
         // planned braking stays well below the grip: the brake law lags a little
-        float decel = BrakePlan * grip * 9.81f * skill;
+        float decel = BrakePlan * MathF.Min(grip, brakeG) * 9.81f * skill;
         for (int k = 1; k < 90; k++)
         {
             int i = (from + k) % n;
@@ -109,7 +110,8 @@ public sealed class AiDriver(float skill, float lane)
         Vector2 to = target - car.Pos;
         // > 0 when the target is on the car's left
         float err = WrapAngle(MathF.Atan2(to.X, to.Y) - car.Heading);
-        float targetSpeed = SafeSpeed(track, tp.Index, grip, Skill);
+        float brakeG = car.P.BrakeForce / (car.P.Mass * 9.81f);
+        float targetSpeed = SafeSpeed(track, tp.Index, grip, brakeG, Skill);
         float slip = MathF.Abs(car.SlipAngle());
         // traction control: cut the power as soon as the car starts to slide
         float traction = Math.Clamp((0.18f - slip) / 0.14f, 0f, 1f);

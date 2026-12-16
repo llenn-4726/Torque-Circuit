@@ -1,6 +1,8 @@
-// Online play over WebSockets. One player hosts (player 0) and relays every
-// message; the others join with the host's address. Each computer simulates
-// its own car and sends its state 20 times a second.
+// Online play over WebSockets. One player hosts (player 0); the others join
+// with the host's address. Each computer simulates its own car and sends its
+// state 20 times a second. The host is the referee (see Referee.cs): it
+// drops impossible states, rewrites the race progress with its own count,
+// and is the only one to announce finish times.
 //
 // Messages are JSON text frames tagged by "t", the same in the Rust port
 // (../rust/src/net.rs), so Rust and C# players can race together:
@@ -10,7 +12,7 @@
 //   lobby   {players: [{id,name,car,color}], map, laps}
 //   start   {players, map, laps}               host -> all
 //   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide}
-//   finish  {id, time}
+//   finish  {id, time}                         host -> all (official; ignored from clients)
 //   bye     {id}
 
 using System.Collections.Concurrent;
@@ -194,7 +196,8 @@ sealed class Pipe
 public abstract class Net
 {
     public const int Port = 47820;
-    public const uint Version = 1;
+    /// <summary>2: the host referees positions and finish times.</summary>
+    public const uint Version = 2;
     public const int MaxPlayers = 6;
 
     public abstract byte? MyId { get; }
@@ -233,6 +236,8 @@ public sealed class Host : Net
     byte nextId = 1;
     public int Map, Laps;
     public bool Racing;
+    Referee? referee;
+    readonly System.Diagnostics.Stopwatch raceStart = new();
 
     /// <summary>Listens on all interfaces; throws a message when the port is taken.</summary>
     public Host(PlayerInfo me, int map, int laps, int port)
@@ -328,13 +333,17 @@ public sealed class Host : Net
     public void StartRace()
     {
         Racing = true;
-        Broadcast(new Msg.Start(Players(), Map, Laps), null);
+        var players = Players();
+        referee = new Referee(Map, Laps, players);
+        raceStart.Restart();
+        Broadcast(new Msg.Start(players, Map, Laps), null);
     }
 
     /// <summary>Back to the lobby after a race: new players may join again.</summary>
     public void EndRace()
     {
         Racing = false;
+        referee = null;
         SendLobby();
     }
 
@@ -383,14 +392,36 @@ public sealed class Host : Net
                     case Msg.State s when peer.Info is { } info:
                     {
                         // a client may only speak for itself
-                        var m = s with { Id = info.Id };
+                        float clock = (float)raceStart.Elapsed.TotalSeconds - Race.Countdown;
+                        var verdict = referee?.Observe(info.Id, new System.Numerics.Vector2(s.X, s.Z), clock) ?? new Verdict.Accept(s.Cp);
+                        float progress;
+                        switch (verdict)
+                        {
+                            case Verdict.Accept a: progress = a.Progress; break;
+                            case Verdict.Finished f: progress = f.Progress; break;
+                            case Verdict.Kick:
+                                peer.Pipe.Send(new Msg.Reject("positions incohérentes").Encode());
+                                peer.Pipe.Close();
+                                peer.Alive = false;
+                                Broadcast(new Msg.Bye(info.Id), null);
+                                events.Add(new NetEvent.Left(info.Id));
+                                lobbyChanged = true;
+                                continue;
+                            default: continue;
+                        }
+                        var m = s with { Id = info.Id, Cp = progress };
                         Broadcast(m, info.Id);
                         events.Add(new NetEvent.State(m));
+                        if (verdict is Verdict.Finished done)
+                        {
+                            // the official time goes to everybody, the finisher included
+                            Broadcast(new Msg.Finish(info.Id, done.Time), null);
+                            events.Add(new NetEvent.Finish(info.Id, done.Time));
+                        }
                         break;
                     }
-                    case Msg.Finish f when peer.Info is { } info:
-                        Broadcast(new Msg.Finish(info.Id, f.Time), info.Id);
-                        events.Add(new NetEvent.Finish(info.Id, f.Time));
+                    // finish times come from the referee, never from the clients
+                    case Msg.Finish:
                         break;
                 }
             }

@@ -14,7 +14,11 @@ namespace TorqueCircuit;
 
 public sealed class App : IDisposable
 {
-    static readonly (string name, float skill, int level, float prize)[] Difficulties = [("Facile", 0.86f, 0, 0.7f), ("Normal", 0.93f, 1, 1f), ("Difficile", 0.985f, 2, 1.4f)];
+    /// <summary>(name, AI skill, AI parts level, prize factor). Normal is about as fast as a
+    /// good player in a stock car; Difficile needs upgrades (see the balance report in SelfTest.cs).</summary>
+    /// <summary>Windows asks before letting other computers reach a game that hosts.</summary>
+    const string WindowsFirewall = "Windows : autorisez le jeu dans le pare-feu, ou lancez autoriser-pare-feu.bat";
+    public static readonly (string name, float skill, int level, float prize)[] Difficulties = [("Facile", 0.86f, 0, 0.7f), ("Normal", 0.93f, 0, 1f), ("Difficile", 0.985f, 2, 1.4f)];
     static readonly string[] AiNames = ["Marco", "Yuki", "Sofia", "Kofi", "Lena"];
     static readonly string[] QualityNames = ["Basse", "Moyenne", "Haute"];
     static readonly Color Money = Rgba(1f, 0.85f, 0.3f, 1f);
@@ -63,6 +67,8 @@ public sealed class App : IDisposable
     /// <summary>screenshot / demo mode: the AI drives the player's car</summary>
     public AiDriver? Autopilot;
     public bool Quit;
+    /// <summary>message the player must acknowledge (a broken save found at start-up)</summary>
+    string? alert;
 
     static RaceSetup DemoSetup(int map, int quality)
     {
@@ -73,9 +79,10 @@ public sealed class App : IDisposable
         return setup;
     }
 
-    public App(Profile profile)
+    public App(Profile profile, string? alert)
     {
         this.profile = profile;
+        this.alert = alert;
         audio = new Audio();
         var s = profile.Settings;
         audio.SetVolumes(s.MasterVolume, s.EngineVolume, s.EffectsVolume);
@@ -97,6 +104,12 @@ public sealed class App : IDisposable
 
     void Say(string msg) => message = (msg, 0f);
 
+    /// <summary>Saves the profile; a failure is shown instead of being lost.</summary>
+    void Save()
+    {
+        if (profile.Save() is { } e) Say($"Sauvegarde impossible : {e}");
+    }
+
     void Go(Screen s)
     {
         screen = s;
@@ -115,8 +128,6 @@ public sealed class App : IDisposable
     static int Wrap(int v, int n) => ((v % n) + n) % n;
     static int PaintIndex(int c) => Wrap(c, Cars.Paints.Length);
     static Color PaintColor(int c) { var (r, g, b) = Cars.Paint(c); return new Color(r, g, b, (byte)255); }
-    /// <summary>Prize rounded to 10, like the Rust port (half away from zero).</summary>
-    static int Round10(float v) => (int)AiDriver.RoundAway(v / 10f) * 10;
 
     // ================================================================ frame
 
@@ -131,11 +142,11 @@ public sealed class App : IDisposable
         {
             profile.Settings.Fullscreen = !profile.Settings.Fullscreen;
             ToggleFullscreen();
-            profile.Save();
+            Save();
         }
         PollNet(dt);
 
-        var nav = editing is null ? controls.Nav() : default;
+        var nav = editing is null && alert is null ? controls.Nav() : default;
         if (editing is not null) EditText();
         if (nav.Up || nav.Down || nav.Left || nav.Right || nav.Ok) audio.Play(new Sfx.Click());
 
@@ -165,6 +176,28 @@ public sealed class App : IDisposable
         }
         if (screen != Screen.Race) audio.SetCar(false, 0f, 0f, 0f);
         Ui.Toast(message.text, message.age);
+        AlertBox();
+    }
+
+    /// <summary>The alert on top of everything; Entrée, Échap or a click closes it.</summary>
+    void AlertBox()
+    {
+        if (alert is null) return;
+        float s = Ui.Scale();
+        float w = GetScreenWidth(), h = GetScreenHeight();
+        Gfx.Rect(0f, 0f, w, h, Gfx.Rgba(0f, 0f, 0f, 0.6f));
+        float bw = MathF.Min(760f * s, w - 40f);
+        var lines = Ui.Wrap(alert, 20f * s, bw - 60f * s);
+        float bh = 150f * s + lines.Count * 28f * s;
+        float x = (w - bw) * 0.5f, y = (h - bh) * 0.5f;
+        Gfx.Panel(x, y, bw, bh, 0.95f);
+        Gfx.Rect(x, y, bw, 4f * s, Ui.Accent);
+        Gfx.Text("Attention", x + 30f * s, y + 52f * s, 30f * s, Color.White);
+        for (int k = 0; k < lines.Count; k++)
+            Gfx.Text(lines[k], x + 30f * s, y + 96f * s + k * 28f * s, 20f * s, Ui.Dim);
+        Gfx.TextCenter("OK  (Entrée)", w * 0.5f, y + bh - 26f * s, 20f * s, Ui.Accent);
+        var n = controls.Nav();
+        if (n.Ok || n.Back || IsMouseButtonPressed(MouseButton.Left)) alert = null;
     }
 
     void UpdateDemo(float dt)
@@ -249,7 +282,7 @@ public sealed class App : IDisposable
         Ui.DrawStats(st, null, w - pw - 20f * s, 636f * s, pw - 40f * s);
         if (!tt)
         {
-            int prize = Round10(Race.Prizes[0] * Difficulties[solo.Difficulty].prize * solo.Laps / 3f);
+            int prize = Race.Prize(1, Difficulties[solo.Difficulty].prize, solo.Laps);
             Text($"Victoire : {FmtMoney(prize)}", 60f * s, 580f * s, 20f * s, Money);
         }
         else Text($"Récompense : {FmtMoney(300 + 50 * solo.Laps)} + 500 $ si record", 60f * s, 580f * s, 20f * s, Money);
@@ -261,7 +294,7 @@ public sealed class App : IDisposable
         {
             case 0: solo.Mode = tt ? Mode.Race : Mode.TimeTrial; break;
             case 1: solo.Map = Wrap(solo.Map + d, 3); break;
-            case 2: profile.Car = Wrap(car + d, 3); profile.Save(); break;
+            case 2: profile.Car = Wrap(car + d, 3); Save(); break;
             case 3: solo.Opponents = Math.Clamp(solo.Opponents + d, 1, 5); break;
             case 4: solo.Difficulty = Math.Clamp(solo.Difficulty + d, 0, 2); break;
             case 5: solo.Laps = Math.Clamp(solo.Laps + d, 1, 10); break;
@@ -343,7 +376,7 @@ public sealed class App : IDisposable
         int d = AdjustDir(a);
         if (a.Kind == ActionKind.Back)
         {
-            profile.Save();
+            Save();
             Go(Screen.Main);
             return;
         }
@@ -360,23 +393,23 @@ public sealed class App : IDisposable
                 break;
             case 6:
                 save.Color = PaintIndex(save.Color + d);
-                profile.Save();
+                Save();
                 break;
             case 7 when Activated(a):
                 if (profile.Car == car)
                 {
-                    profile.Save();
+                    Save();
                     Go(Screen.Main);
                 }
                 else
                 {
                     profile.Car = car;
-                    profile.Save();
+                    Save();
                     Say($"{spec.Name} sera votre voiture de course");
                 }
                 break;
             case 8 when Activated(a):
-                profile.Save();
+                Save();
                 Go(Screen.Main);
                 break;
         }
@@ -390,7 +423,7 @@ public sealed class App : IDisposable
         if (c <= g.Levels[p])
         {
             g.Equipped[p] = c;
-            profile.Save();
+            Save();
             Say(c == 0 ? $"{Cars.PartNames[p]} : pièce d'origine remontée" : $"{Cars.PartNames[p]} niv. {c} monté");
         }
         else if (c == g.Levels[p] + 1)
@@ -401,7 +434,7 @@ public sealed class App : IDisposable
                 profile.Money -= price;
                 g.Levels[p] = c;
                 g.Equipped[p] = c;
-                profile.Save();
+                Save();
                 audio.Play(new Sfx.Cash());
                 Say($"{Cars.PartNames[p]} niv. {c} acheté : -{FmtMoney(price)}");
             }
@@ -448,7 +481,7 @@ public sealed class App : IDisposable
         float d = AdjustDir(a);
         if (a.Kind == ActionKind.Back || (i == 10 && Activated(a)))
         {
-            profile.Save();
+            Save();
             Go(Screen.Main);
             return;
         }
@@ -473,7 +506,7 @@ public sealed class App : IDisposable
             case 9 when Activated(a): editing = Field.Name; break;
         }
         audio.SetVolumes(st.MasterVolume, st.EngineVolume, st.EffectsVolume);
-        profile.Save();
+        Save();
     }
 
     void EditText()
@@ -503,7 +536,7 @@ public sealed class App : IDisposable
         {
             if (field == Field.Name) profile.Name = Profile.CleanName(profile.Name);
             else profile.LastHost = profile.LastHost.Trim();
-            profile.Save();
+            Save();
             editing = null;
         }
     }
@@ -526,14 +559,15 @@ public sealed class App : IDisposable
         ];
         var action = menu.Run(rows, 60f * s, 180f * s, 620f * s, nav);
         string ip = lanIp ?? "inconnue";
-        string[] lines =
+        List<string> lines =
         [
             $"Votre adresse sur le réseau local : {ip}   (port {Net.Port})",
             "Pour jouer par Internet, l'hôte doit ouvrir ce port (TCP) sur sa box.",
             $"Voiture : {Cars.Specs[profile.Car].Name} (changez-la au garage)",
             "Jusqu'à 6 joueurs ; les versions Rust et C# du jeu peuvent jouer ensemble.",
         ];
-        for (int k = 0; k < lines.Length; k++) Text(lines[k], 60f * s, 460f * s + k * 28f * s, 19f * s, k == 0 ? Color.White : Ui.Dim);
+        if (OperatingSystem.IsWindows()) lines.Add(WindowsFirewall);
+        for (int k = 0; k < lines.Count; k++) Text(lines[k], 60f * s, 460f * s + k * 28f * s, 19f * s, k == 0 ? Color.White : Ui.Dim);
 
         if (action is not var (i, a)) return;
         if (a.Kind == ActionKind.Back || (i == 4 && Activated(a))) { Go(Screen.Main); return; }
@@ -558,7 +592,7 @@ public sealed class App : IDisposable
                 {
                     int car = profile.Car;
                     net = Client.Connect(profile.LastHost, profile.Name, car, profile.Garage[car].Color);
-                    profile.Save();
+                    Save();
                     lobbyPlayers = [];
                     Go(Screen.Lobby);
                 }
@@ -610,7 +644,11 @@ public sealed class App : IDisposable
         float w = GetScreenWidth();
         float pw = Math.Clamp(w - 700f * s, 300f * s, 620f * s);
         Ui.DrawMapPreview(lobbyMap, w - pw - 40f * s, 110f * s, pw, 460f * s, profile.Record(lobbyMap, profile.Car));
-        if (isHost) Text($"Les autres joueurs rejoignent avec l'adresse : {lanIp ?? "?"}", 60f * s, 370f * s, 19f * s, Color.White);
+        if (isHost)
+        {
+            Text($"Les autres joueurs rejoignent avec l'adresse : {lanIp ?? "?"}", 60f * s, 370f * s, 19f * s, Color.White);
+            if (OperatingSystem.IsWindows()) Text(WindowsFirewall, 60f * s, 398f * s, 17f * s, Ui.Dim);
+        }
 
         if (action is not var (i, a)) return;
         int d = AdjustDir(a);
@@ -676,7 +714,7 @@ public sealed class App : IDisposable
                     });
                     break;
                 case NetEvent.Finish f:
-                    race?.RemoteFinished(f.Id, f.Time);
+                    race?.ConfirmFinish(f.Id, f.Time);
                     break;
                 case NetEvent.Left l:
                     race?.RemoteLeft(l.Id);
@@ -799,7 +837,7 @@ public sealed class App : IDisposable
                     {
                         record = true;
                         lapRecord = true;
-                        profile.Save();
+                        Save();
                     }
                     break;
                 case RaceEvent.Finish f when f.Entrant == me:
@@ -881,7 +919,7 @@ public sealed class App : IDisposable
         var order = r.Standings();
         int me = r.Player ?? 0;
         int position = Math.Max(order.IndexOf(me), 0) + 1;
-        float laps = r.Laps;
+
         var lines = new List<string>();
         int prize;
         switch (r.Mode)
@@ -898,14 +936,14 @@ public sealed class App : IDisposable
             case Mode.Race:
             {
                 var diff = Difficulties[solo.Difficulty];
-                prize = Round10(Race.Prizes[position - 1] * (diff.prize * laps / 3f));
+                prize = Race.Prize(position, diff.prize, r.Laps);
                 lines.Add($"{Hud.Ordinal(position)} place ({diff.name}) : {FmtMoney(prize)}");
                 break;
             }
             default:
                 if (r.Entrants.Count >= 2)
                 {
-                    prize = Round10(Race.Prizes[position - 1] * laps / 3f);
+                    prize = Race.Prize(position, 1f, r.Laps);
                     lines.Add($"{Hud.Ordinal(position)} place en ligne : {FmtMoney(prize)}");
                 }
                 else
@@ -918,7 +956,7 @@ public sealed class App : IDisposable
         if (Autopilot is not null) prize = 0;
         profile.Money += prize;
         if (lapRecord && r.Mode != Mode.TimeTrial) lines.Add("Nouveau record du tour !");
-        profile.Save();
+        Save();
         var rows = order.Select(i =>
         {
             var e = r.Entrants[i];

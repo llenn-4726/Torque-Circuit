@@ -4,6 +4,7 @@
 
 using System.Globalization;
 using System.Numerics;
+using System.Text;
 using Raylib_cs;
 using static Raylib_cs.Raylib;
 using static TorqueCircuit.Gfx;
@@ -155,22 +156,55 @@ public static class Ui
         for (int i = 0; i < n; i++) DrawLineEx(Pt(track.Center[i]), Pt(track.Center[(i + 1) % n]), 5f * s, accent);
         DrawCircleV(Pt(track.Center[0]), 6f * s, Color.White);
         // description, wrapped
-        string line = "";
         float ly = y + h - 96f * s;
-        foreach (var word in map.Description.Split(' '))
+        foreach (var line in Wrap(map.Description, 17f * s, w - 40f * s))
+        {
+            Text(line, x + 20f * s, ly, 17f * s, Dim);
+            ly += 22f * s;
+        }
+        string rec = record is float r ? FmtTime(r) : "aucun";
+        Text($"Longueur {(track.Length / 1000f).ToString("0.00", CultureInfo.InvariantCulture)} km   ·   Record : {rec}", x + 20f * s, y + h - 22f * s, 17f * s, Color.White);
+    }
+
+    /// <summary>A word wider than `width` (a file path) is cut anywhere.</summary>
+    static IEnumerable<string> SplitLong(string word, float size, float width)
+    {
+        if (TextWidth(word, size) <= width)
+        {
+            yield return word;
+            yield break;
+        }
+        var piece = new StringBuilder();
+        foreach (var r in word.EnumerateRunes())
+        {
+            piece.Append(r.ToString());
+            if (piece.Length > r.Utf16SequenceLength && TextWidth(piece.ToString(), size) > width)
+            {
+                piece.Length -= r.Utf16SequenceLength;
+                yield return piece.ToString();
+                piece.Clear().Append(r.ToString());
+            }
+        }
+        yield return piece.ToString();
+    }
+
+    /// <summary>Splits a text into lines no wider than `width`.</summary>
+    public static List<string> Wrap(string t, float size, float width)
+    {
+        var lines = new List<string>();
+        string line = "";
+        foreach (var word in t.Split(' ').SelectMany(w => SplitLong(w, size, width)))
         {
             string candidate = line.Length == 0 ? word : $"{line} {word}";
-            if (TextWidth(candidate, 17f * s) > w - 40f * s)
+            if (line.Length > 0 && TextWidth(candidate, size) > width)
             {
-                Text(line, x + 20f * s, ly, 17f * s, Dim);
-                ly += 22f * s;
+                lines.Add(line);
                 line = word;
             }
             else line = candidate;
         }
-        Text(line, x + 20f * s, ly, 17f * s, Dim);
-        string rec = record is float r ? FmtTime(r) : "aucun";
-        Text($"Longueur {(track.Length / 1000f).ToString("0.00", CultureInfo.InvariantCulture)} km   ·   Record : {rec}", x + 20f * s, y + h - 22f * s, 17f * s, Color.White);
+        lines.Add(line);
+        return lines;
     }
 
     static string F(float v, string fmt) => v.ToString(fmt, CultureInfo.InvariantCulture);

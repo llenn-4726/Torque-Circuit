@@ -1,6 +1,8 @@
-//! Online play over WebSockets. One player hosts (player 0) and relays every
-//! message; the others join with the host's address. Each computer simulates
-//! its own car and sends its state 20 times a second.
+//! Online play over WebSockets. One player hosts (player 0); the others join
+//! with the host's address. Each computer simulates its own car and sends its
+//! state 20 times a second. The host is the referee (see referee.rs): it
+//! drops impossible states, rewrites the race progress with its own count,
+//! and is the only one to announce finish times.
 //!
 //! Messages are JSON text frames tagged by "t", the same in the C# port
 //! (../csharp/Net.cs), so Rust and C# players can race together:
@@ -10,7 +12,7 @@
 //!   lobby   {players: [{id,name,car,color}], map, laps}
 //!   start   {players, map, laps}               host -> all
 //!   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide}
-//!   finish  {id, time}
+//!   finish  {id, time}                         host -> all (official; ignored from clients)
 //!   bye     {id}
 
 use serde::{Deserialize, Serialize};
@@ -18,11 +20,14 @@ use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use crate::race::COUNTDOWN;
+use crate::referee::{Referee, Verdict};
 use tungstenite::{Message, WebSocket};
 
 pub const PORT: u16 = 47820;
-pub const VERSION: u32 = 1;
+/// 2: the host referees positions and finish times.
+pub const VERSION: u32 = 2;
 pub const MAX_PLAYERS: usize = 6;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -127,6 +132,8 @@ pub struct Host {
     pub map: usize,
     pub laps: usize,
     pub racing: bool,
+    referee: Option<Referee>,
+    race_start: Instant,
 }
 
 pub struct Client {
@@ -161,7 +168,7 @@ impl Host {
                 });
             }
         });
-        Ok(Host { me: PlayerInfo { id: 0, ..me }, peers: Vec::new(), new_peers, next_id: 1, map, laps, racing: false })
+        Ok(Host { me: PlayerInfo { id: 0, ..me }, peers: Vec::new(), new_peers, next_id: 1, map, laps, racing: false, referee: None, race_start: Instant::now() })
     }
 
     pub fn players(&self) -> Vec<PlayerInfo> {
@@ -187,12 +194,16 @@ impl Host {
 
     pub fn start_race(&mut self) {
         self.racing = true;
-        self.broadcast(&Msg::Start { players: self.players(), map: self.map, laps: self.laps }, None);
+        let players = self.players();
+        self.referee = Some(Referee::new(self.map, self.laps, &players));
+        self.race_start = Instant::now();
+        self.broadcast(&Msg::Start { players, map: self.map, laps: self.laps }, None);
     }
 
     /// Back to the lobby after a race: new players may join again.
     pub fn end_race(&mut self) {
         self.racing = false;
+        self.referee = None;
         self.send_lobby();
     }
 
@@ -245,21 +256,37 @@ impl Host {
                         events.push(NetEvent::Joined(id));
                         lobby_changed = true;
                     }
-                    Wire::Msg(m @ Msg::State { .. }) => {
-                        let Some(id) = self.peers[k].info.as_ref().map(|i| i.id) else { continue };
+                    Wire::Msg(Msg::State { x, z, h, vx, vz, yaw, steer, cp, brake, slide, .. }) => {
                         // a client may only speak for itself
-                        let m = match m {
-                            Msg::State { x, z, h, vx, vz, yaw, steer, cp, brake, slide, .. } => Msg::State { id, x, z, h, vx, vz, yaw, steer, cp, brake, slide },
-                            other => other,
+                        let Some(id) = self.peers[k].info.as_ref().map(|i| i.id) else { continue };
+                        let clock = self.race_start.elapsed().as_secs_f32() - COUNTDOWN;
+                        let verdict = match &mut self.referee {
+                            Some(r) => r.observe(id, macroquad::math::vec2(x, z), clock),
+                            None => Verdict::Accept { progress: cp },
                         };
+                        let progress = match verdict {
+                            Verdict::Accept { progress } | Verdict::Finished { progress, .. } => progress,
+                            Verdict::Drop => continue,
+                            Verdict::Kick => {
+                                let _ = self.peers[k].tx.send(encode(&Msg::Reject { reason: "positions incohérentes".into() }));
+                                self.peers[k].alive = false;
+                                self.broadcast(&Msg::Bye { id }, None);
+                                events.push(NetEvent::Left(id));
+                                lobby_changed = true;
+                                break;
+                            }
+                        };
+                        let m = Msg::State { id, x, z, h, vx, vz, yaw, steer, cp: progress, brake, slide };
                         self.broadcast(&m, Some(id));
                         events.push(NetEvent::State(m));
+                        if let Verdict::Finished { time, .. } = verdict {
+                            // the official time goes to everybody, the finisher included
+                            self.broadcast(&Msg::Finish { id, time }, None);
+                            events.push(NetEvent::Finish { id, time });
+                        }
                     }
-                    Wire::Msg(Msg::Finish { time, .. }) => {
-                        let Some(id) = self.peers[k].info.as_ref().map(|i| i.id) else { continue };
-                        self.broadcast(&Msg::Finish { id, time }, Some(id));
-                        events.push(NetEvent::Finish { id, time });
-                    }
+                    // finish times come from the referee, never from the clients
+                    Wire::Msg(Msg::Finish { .. }) => {}
                     Wire::Msg(_) => {}
                 }
             }
@@ -367,7 +394,14 @@ pub fn lan_ip() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+
+    /// Where grid slot `slot` of map `map` is: the only place a car may be before the start.
+    pub(crate) fn grid_spot(map: usize, slot: usize) -> macroquad::math::Vec2 {
+        let m = &crate::maps::maps()[map];
+        let track = crate::track::Track::new(&m.shape, m.width);
+        let (idx, lane) = crate::world::grid_slot(&track, slot);
+        track.lateral(idx, lane)
+    }
 
     /// Polls the host and one client until the client sees an event that matches.
     fn wait_for(host: &mut Net, net: &mut Net, what: impl Fn(&NetEvent) -> bool) -> Option<NetEvent> {
@@ -414,20 +448,31 @@ mod tests {
         }
         assert!(wait_for(&mut host, &mut b, |e| matches!(e, NetEvent::Start { .. })).is_some());
 
-        // Bob's state goes through the host to Alice, with Bob's id forced
-        b.send(&Msg::State { id: 9, x: 4.0, z: 5.0, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 0.5, brake: false, slide: 0.0 });
+        // a state far from Bob's grid box is dropped; one on it goes through the
+        // host to Alice, with Bob's id forced and the host's own progress
+        let grid = grid_spot(1, 2);
+        b.send(&Msg::State { id: 9, x: grid.x + 300.0, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0 });
+        b.send(&Msg::State { id: 9, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0 });
+        // a client cannot announce its own finish
+        b.send(&Msg::Finish { id: 2, time: 1.0 });
         let t0 = Instant::now();
-        let mut got = None;
-        while got.is_none() && t0.elapsed() < Duration::from_secs(3) {
+        let mut got = Vec::new();
+        let mut finish = false;
+        while t0.elapsed() < Duration::from_millis(600) {
             let _ = host.poll();
             for e in a.poll() {
-                if let NetEvent::State(Msg::State { id, x, .. }) = e {
-                    got = Some((id, x));
+                match e {
+                    NetEvent::State(Msg::State { id, x, cp, .. }) => got.push((id, x, cp)),
+                    NetEvent::Finish { .. } => finish = true,
+                    _ => {}
                 }
             }
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(got, Some((2, 4.0)));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!((got[0].0, got[0].1), (2, grid.x));
+        assert!(got[0].2 < 0.0, "progress not rewritten: {}", got[0].2);
+        assert!(!finish);
 
         // a late player is turned away during the race
         let mut late = Net::Client(Client::connect(&addr, "Tard", 0, 0).unwrap());
@@ -471,7 +516,7 @@ mod tests {
         let mut host = Net::Host(Host::start(me, 2, 1, port).unwrap());
         let t0 = Instant::now();
         let (mut started, mut got_state, mut got_finish) = (false, false, false);
-        while t0.elapsed() < Duration::from_secs(20) && !(got_state && got_finish) {
+        while t0.elapsed() < Duration::from_secs(20) && !got_state {
             for e in host.poll() {
                 println!("host <- {e:?}");
                 match e {
@@ -481,8 +526,10 @@ mod tests {
                         }
                         started = true;
                     }
-                    NetEvent::State(Msg::State { x, .. }) if x == 7.25 => got_state = true,
-                    NetEvent::Finish { time, .. } if time == 12.5 => got_finish = true,
+                    // the client's grid box, with the host's progress (before the line: below 0)
+                    NetEvent::State(Msg::State { x, cp, .. }) if x == grid_spot(2, 1).x && cp < 0.0 => got_state = true,
+                    // the client's own finish is never accepted
+                    NetEvent::Finish { .. } => got_finish = true,
                     _ => {}
                 }
             }
@@ -491,9 +538,13 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        // let the last states reach the client before closing
-        thread::sleep(Duration::from_millis(500));
-        got_state && got_finish
+        // the client's fake finish would arrive with its states: wait for it a moment
+        let t1 = Instant::now();
+        while t1.elapsed() < Duration::from_millis(500) {
+            got_finish |= host.poll().iter().any(|e| matches!(e, NetEvent::Finish { .. }));
+            thread::sleep(Duration::from_millis(20));
+        }
+        got_state && !got_finish
     }
 
     fn probe_join(addr: &str) -> bool {
@@ -511,7 +562,9 @@ mod tests {
             }
             if racing {
                 let id = net.my_id().unwrap_or(0);
-                net.send(&Msg::State { id, x: 7.25, z: 0.0, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 0.25, brake: true, slide: 0.0 });
+                // slot 1 of map 2: where the host expects this car before the start
+                let grid = grid_spot(2, 1);
+                net.send(&Msg::State { id, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 0.25, brake: true, slide: 0.0 });
                 net.send(&Msg::Finish { id, time: 12.5 });
             }
             thread::sleep(Duration::from_millis(50));

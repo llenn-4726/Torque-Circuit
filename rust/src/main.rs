@@ -3,6 +3,9 @@
 //! WebSockets. Shares its rules, tables and network protocol with the C#
 //! port in ../csharp, so both versions play the same and can race together.
 
+// a release build on Windows opens no console window next to the game
+#![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 mod ai;
 mod app;
 mod audio;
@@ -15,6 +18,8 @@ mod net;
 mod physics;
 mod profile;
 mod race;
+mod referee;
+mod parity;
 mod track;
 mod ui;
 mod world;
@@ -22,7 +27,7 @@ mod world;
 use macroquad::prelude::*;
 
 fn window_conf() -> Conf {
-    let p = profile::Profile::load();
+    let p = profile::Profile::peek();
     Conf {
         window_title: "Torque Circuit".to_owned(),
         window_width: 1600,
@@ -38,7 +43,8 @@ fn window_conf() -> Conf {
 #[macroquad::main(window_conf)]
 async fn main() {
     gfx::load_font();
-    let mut app = app::App::new(profile::Profile::load());
+    let (profile, warning) = profile::Profile::load();
+    let mut app = app::App::new(profile, warning);
     let opaque = gfx::OpaqueAlpha::new();
     // TORQUE_SHOT=/some/prefix: scripted tour of the game, saving screenshots
     let shot = std::env::var("TORQUE_SHOT").ok();

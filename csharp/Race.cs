@@ -101,6 +101,14 @@ public sealed class Race : IDisposable
     /// <summary>Prize money by finishing position (race against the AI or online).</summary>
     public static readonly int[] Prizes = [1200, 800, 500, 300, 200, 100];
 
+    /// <summary>Prize for finishing at `position` (1 = winner): `Prizes` times the
+    /// difficulty factor (1 online) times laps / 3, rounded to 10 (half away from zero, like Rust).</summary>
+    public static int Prize(int position, float factor, int laps)
+    {
+        float b = Prizes[Math.Clamp(position, 1, Prizes.Length) - 1];
+        return (int)AiDriver.RoundAway(b * (factor * laps / 3f) / 10f) * 10;
+    }
+
     struct Particle
     {
         public Vector3 Pos, Vel;
@@ -622,9 +630,12 @@ public sealed class Race : IDisposable
         }
     }
 
-    public void RemoteFinished(byte netId, float time)
+    /// <summary>The host's official finish time for a player, this computer's player included:
+    /// it replaces the time measured here.</summary>
+    public void ConfirmFinish(byte netId, float time)
     {
-        if (RemoteById(netId) is { } e && !e.FinishTime.HasValue)
+        var e = Entrants.Find(e => e.Setup.NetId == netId && e.Setup.Driver is Driver.Remote or Driver.Player);
+        if (e is not null)
         {
             e.FinishTime = time;
             if (e.Net is { } net)
