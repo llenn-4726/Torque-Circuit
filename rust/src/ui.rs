@@ -1,0 +1,287 @@
+//! Menu widgets: a list of rows (keyboard, gamepad and mouse), the map
+//! preview, the car turntable and the stat bars.
+//! Port twin: ../csharp/Ui.cs.
+
+use crate::cars::{all_specs, Stats, STAT_NAMES};
+use crate::gfx::{fmt_time, panel, text, text_center, text_right, text_width, with_alpha, Batch, Light};
+use crate::input::Nav;
+use crate::maps::all_maps;
+use crate::track::Track;
+use crate::world::{draw_car, map_accent, CarPose};
+use macroquad::prelude::*;
+
+pub const ACCENT: Color = Color::new(1.0, 0.45, 0.12, 1.0);
+pub const DIM: Color = Color::new(0.75, 0.77, 0.82, 1.0);
+
+/// One line of a menu: a label and, for settings, a value changed with left/right.
+pub struct Row {
+    pub label: String,
+    pub value: Option<String>,
+    pub enabled: bool,
+}
+
+impl Row {
+    pub fn button(label: impl Into<String>) -> Row {
+        Row { label: label.into(), value: None, enabled: true }
+    }
+    pub fn value(label: impl Into<String>, value: impl Into<String>) -> Row {
+        Row { label: label.into(), value: Some(value.into()), enabled: true }
+    }
+    pub fn disabled(mut self, off: bool) -> Row {
+        self.enabled = !off;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    /// left (-1) or right (+1) on a value row
+    Adjust(i32),
+    Activate,
+    Back,
+}
+
+/// Selection state of a row list.
+#[derive(Default)]
+pub struct Menu {
+    pub sel: usize,
+    last_mouse: Vec2,
+}
+
+impl Menu {
+    pub fn new() -> Menu {
+        Menu { sel: 0, last_mouse: vec2(-1.0, -1.0) }
+    }
+
+    /// Draws the rows in a column and returns the action of this frame, if any.
+    pub fn run(&mut self, rows: &[Row], x: f32, y: f32, w: f32, nav: Nav) -> Option<(usize, Action)> {
+        let s = scale();
+        let row_h = 46.0 * s;
+        let count = rows.len();
+        if count == 0 {
+            return None;
+        }
+        self.sel = self.sel.min(count - 1);
+        let step = |sel: usize, d: i32| -> usize {
+            let mut k = sel as i32;
+            for _ in 0..count {
+                k = (k + d).rem_euclid(count as i32);
+                if rows[k as usize].enabled {
+                    break;
+                }
+            }
+            k as usize
+        };
+        if !rows[self.sel].enabled {
+            self.sel = step(self.sel, 1);
+        }
+        let mut action = None;
+        if nav.up {
+            self.sel = step(self.sel, -1);
+        }
+        if nav.down {
+            self.sel = step(self.sel, 1);
+        }
+        if nav.left && rows[self.sel].value.is_some() {
+            action = Some((self.sel, Action::Adjust(-1)));
+        }
+        if nav.right && rows[self.sel].value.is_some() {
+            action = Some((self.sel, Action::Adjust(1)));
+        }
+        if nav.ok {
+            action = Some((self.sel, if rows[self.sel].value.is_some() { Action::Adjust(1) } else { Action::Activate }));
+        }
+        if nav.back {
+            action = Some((self.sel, Action::Back));
+        }
+
+        // mouse: hover selects, click activates (or steps a value on its arrows)
+        let m = vec2(mouse_position().0, mouse_position().1);
+        let moved = m.distance(self.last_mouse) > 0.5;
+        self.last_mouse = m;
+        for (i, r) in rows.iter().enumerate() {
+            let ry = y + i as f32 * row_h;
+            let inside = m.x >= x && m.x <= x + w && m.y >= ry && m.y < ry + row_h - 4.0;
+            if inside && r.enabled {
+                if moved {
+                    self.sel = i;
+                }
+                if is_mouse_button_pressed(MouseButton::Left) {
+                    self.sel = i;
+                    action = Some((i, if r.value.is_some() { Action::Adjust(if m.x < x + w * 0.62 { -1 } else { 1 }) } else { Action::Activate }));
+                }
+            }
+        }
+
+        for (i, r) in rows.iter().enumerate() {
+            let ry = y + i as f32 * row_h;
+            let selected = i == self.sel;
+            if selected {
+                draw_rectangle(x, ry, w, row_h - 4.0, with_alpha(ACCENT, 0.85));
+                draw_rectangle(x, ry, 5.0 * s, row_h - 4.0, WHITE);
+            } else {
+                draw_rectangle(x, ry, w, row_h - 4.0, Color::new(0.02, 0.03, 0.06, 0.6));
+            }
+            let c = if !r.enabled { with_alpha(DIM, 0.4) } else if selected { WHITE } else { DIM };
+            text(&r.label, x + 20.0 * s, ry + row_h * 0.62, 22.0 * s, c);
+            if let Some(v) = &r.value {
+                let label = if selected { format!("‹  {v}  ›") } else { v.clone() };
+                text_right(&label, x + w - 18.0 * s, ry + row_h * 0.62, 21.0 * s, c);
+            }
+        }
+        action
+    }
+}
+
+/// UI scale for the window height (1 at 900 px).
+pub fn scale() -> f32 {
+    (screen_height() / 900.0).clamp(0.7, 1.6)
+}
+
+pub fn title(t: &str, sub: &str) {
+    let s = scale();
+    text(t, 60.0 * s, 92.0 * s, 52.0 * s, WHITE);
+    draw_rectangle(60.0 * s, 108.0 * s, text_width(t, 52.0 * s).min(500.0 * s), 4.0 * s, ACCENT);
+    text(sub, 60.0 * s, 142.0 * s, 20.0 * s, DIM);
+}
+
+/// Darkens the background so menus stay readable over the demo race.
+pub fn shade_left(width: f32) {
+    let h = screen_height();
+    let dark = Color::new(0.0, 0.0, 0.03, 0.78);
+    let clear = Color::new(0.0, 0.0, 0.03, 0.0);
+    let v = |x: f32, y: f32, c: Color| Vertex::new2(vec3(x, y, 0.0), Vec2::ZERO, c);
+    let mid = width * 0.45;
+    draw_mesh(&Mesh {
+        vertices: vec![v(0.0, 0.0, dark), v(mid, 0.0, dark), v(mid, h, dark), v(0.0, h, dark), v(width, 0.0, clear), v(width, h, clear)],
+        indices: vec![0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2],
+        texture: None,
+    });
+}
+
+/// Track outline of a map, fitted into a box.
+pub fn draw_map_preview(map_index: usize, x: f32, y: f32, w: f32, h: f32, record: Option<f32>) {
+    let s = scale();
+    let map = &all_maps()[map_index];
+    let accent = map_accent(map);
+    panel(x, y, w, h, 0.7);
+    text(map.name, x + 20.0 * s, y + 40.0 * s, 30.0 * s, WHITE);
+    text(map.subtitle, x + 20.0 * s, y + 66.0 * s, 18.0 * s, accent);
+    let track = Track::new(&map.shape, map.width);
+    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    for p in &track.center {
+        lo = lo.min(*p);
+        hi = hi.max(*p);
+    }
+    let area = (x + 20.0 * s, y + 84.0 * s, w - 40.0 * s, h - 190.0 * s);
+    let span = hi - lo;
+    let k = (area.2 / span.x).min(area.3 / span.y);
+    let off = vec2(area.0 + (area.2 - span.x * k) * 0.5, area.1 + (area.3 - span.y * k) * 0.5);
+    let pt = |p: Vec2| vec2(off.x + (hi.x - p.x) * k, off.y + (hi.y - p.y) * k);
+    let n = track.len();
+    for i in 0..n {
+        let a = pt(track.center[i]);
+        let b = pt(track.center[(i + 1) % n]);
+        draw_line(a.x, a.y, b.x, b.y, 9.0 * s, Color::new(0.0, 0.0, 0.0, 0.5));
+    }
+    for i in 0..n {
+        let a = pt(track.center[i]);
+        let b = pt(track.center[(i + 1) % n]);
+        draw_line(a.x, a.y, b.x, b.y, 5.0 * s, accent);
+    }
+    let st = pt(track.center[0]);
+    draw_circle(st.x, st.y, 6.0 * s, WHITE);
+    // description, wrapped
+    let mut line = String::new();
+    let mut ly = y + h - 96.0 * s;
+    for word in map.description.split(' ') {
+        let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if text_width(&candidate, 17.0 * s) > w - 40.0 * s {
+            text(&line, x + 20.0 * s, ly, 17.0 * s, DIM);
+            ly += 22.0 * s;
+            line = word.to_string();
+        } else {
+            line = candidate;
+        }
+    }
+    text(&line, x + 20.0 * s, ly, 17.0 * s, DIM);
+    let rec = record.map_or("aucun".to_string(), fmt_time);
+    text(&format!("Longueur {:.2} km   ·   Record : {rec}", track.length / 1000.0), x + 20.0 * s, y + h - 22.0 * s, 17.0 * s, WHITE);
+}
+
+/// The four stat bars; `preview` shows what an upgrade would change.
+pub fn draw_stats(stats: &Stats, preview: Option<&Stats>, x: f32, y: f32, w: f32) {
+    let s = scale();
+    let bars = stats.bars();
+    let values = [
+        format!("{:.0} km/h", stats.top_speed_kmh),
+        format!("0-100 en {:.2} s", stats.zero_to_100),
+        format!("{:.2} g", stats.grip_g),
+        format!("100-0 en {:.1} m", stats.braking_100_m),
+    ];
+    for k in 0..4 {
+        let ry = y + k as f32 * 52.0 * s;
+        text(STAT_NAMES[k], x, ry + 18.0 * s, 18.0 * s, WHITE);
+        text_right(&values[k], x + w, ry + 18.0 * s, 16.0 * s, DIM);
+        let by = ry + 26.0 * s;
+        draw_rectangle(x, by, w, 12.0 * s, Color::new(1.0, 1.0, 1.0, 0.12));
+        if let Some(p) = preview {
+            let pb = p.bars()[k];
+            let c = if pb >= bars[k] { Color::new(0.3, 1.0, 0.45, 0.9) } else { Color::new(1.0, 0.3, 0.25, 0.9) };
+            draw_rectangle(x, by, w * pb, 12.0 * s, c);
+        }
+        draw_rectangle(x, by, w * bars[k], 12.0 * s, ACCENT);
+        for t in 1..10 {
+            draw_rectangle(x + w * t as f32 * 0.1, by, 2.0, 12.0 * s, Color::new(0.0, 0.0, 0.0, 0.35));
+        }
+    }
+}
+
+/// A car on a turntable in the left part of the screen (garage, car choice).
+pub fn draw_turntable(b: &mut Batch, car: usize, paint: usize, angle: f32, night: bool) {
+    let spec = &all_specs()[car];
+    // background: dark studio gradient
+    clear_background(Color::new(0.09, 0.1, 0.13, 1.0));
+
+    let dist = 8.0;
+    let pos = vec3(angle.sin() * dist, 2.4, angle.cos() * dist);
+    let look = vec3(0.0, 0.7, 0.0);
+    let d = (look - pos).normalize();
+    let right = d.cross(Vec3::Y).normalize();
+    let target = look + right * 2.6;
+    set_camera(&Camera3D { position: pos, target, up: Vec3::Y, fovy: 45f32.to_radians(), z_near: 0.2, z_far: 200.0, ..Default::default() });
+    let old = b.light;
+    b.light = Light::studio();
+    // floor: concentric rings
+    for k in (0..6).rev() {
+        let r = 3.5 + k as f32 * 0.6;
+        let g = 0.22 - k as f32 * 0.025;
+        b.disc(vec3(0.0, 0.0 + k as f32 * -0.001, 0.0), r, 40, Color::new(g, g, g + 0.02, 1.0), Color::new(g, g, g + 0.02, 1.0));
+    }
+    b.disc(vec3(0.0, 0.002, 0.0), 3.4, 40, Color::new(0.3, 0.31, 0.34, 1.0), Color::new(0.25, 0.26, 0.29, 1.0));
+    let pose = CarPose { pos: Vec2::ZERO, heading: 0.0, steer: 0.25, ..Default::default() };
+    draw_car(b, None, spec, paint, &pose, night);
+    b.flush();
+    b.light = old;
+    set_default_camera();
+}
+
+/// Footer hint line.
+pub fn hint(t: &str) {
+    let s = scale();
+    text_center(t, screen_width() * 0.5, screen_height() - 20.0 * s, 16.0 * s, with_alpha(DIM, 0.8));
+}
+
+/// Short message at the top of the screen.
+pub fn toast(msg: &str, age: f32) {
+    if age > 3.0 {
+        return;
+    }
+    let s = scale();
+    let a = (3.0 - age).min(1.0);
+    let w = text_width(msg, 22.0 * s) + 50.0 * s;
+    let x = (screen_width() - w) * 0.5;
+    draw_rectangle(x, 24.0 * s, w, 48.0 * s, Color::new(0.05, 0.05, 0.08, 0.85 * a));
+    draw_rectangle(x, 24.0 * s, w, 3.0, with_alpha(ACCENT, a));
+    text_center(msg, screen_width() * 0.5, 56.0 * s, 22.0 * s, with_alpha(WHITE, a));
+}

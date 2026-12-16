@@ -1,0 +1,304 @@
+//! Procedural sound, no audio files: engine (harmonics + noise, pitch from
+//! the revs), tyre screech (band-passed noise), countdown beeps, impacts and
+//! menu clicks. The same synth runs in the C# port (../csharp/Audio.cs).
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+/// One-shot sounds.
+#[derive(Clone, Copy, Debug)]
+pub enum Sfx {
+    /// countdown light (low) or GO (high)
+    Beep { high: bool },
+    Hit(f32),
+    Click,
+    /// buying an upgrade, finishing a race
+    Cash,
+}
+
+/// f32 stored in an atomic, shared with the audio thread.
+struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    fn new(v: f32) -> Self {
+        AtomicF32(AtomicU32::new(v.to_bits()))
+    }
+    fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Ordering::Relaxed)
+    }
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
+struct Shared {
+    rpm: AtomicF32,
+    load: AtomicF32,
+    engine_on: AtomicF32,
+    skid: AtomicF32,
+    master: AtomicF32,
+    engine_vol: AtomicF32,
+    effects_vol: AtomicF32,
+}
+
+pub struct Audio {
+    shared: Arc<Shared>,
+    tx: Option<Sender<Sfx>>,
+    _stream: Option<cpal::Stream>,
+}
+
+impl Audio {
+    /// Opens the default output; without a sound card the game stays silent.
+    pub fn new() -> Audio {
+        let shared = Arc::new(Shared {
+            rpm: AtomicF32::new(0.0),
+            load: AtomicF32::new(0.0),
+            engine_on: AtomicF32::new(0.0),
+            skid: AtomicF32::new(0.0),
+            master: AtomicF32::new(0.8),
+            engine_vol: AtomicF32::new(0.7),
+            effects_vol: AtomicF32::new(0.8),
+        });
+        let (tx, rx) = channel();
+        let stream = open_stream(shared.clone(), rx);
+        Audio { shared, tx: stream.as_ref().map(|_| tx), _stream: stream }
+    }
+
+    pub fn set_volumes(&self, master: f32, engine: f32, effects: f32) {
+        self.shared.master.set(master);
+        self.shared.engine_vol.set(engine);
+        self.shared.effects_vol.set(effects);
+    }
+
+    /// Engine state of the player's car: revs 0..1, throttle 0..1, tyre slide 0..1.
+    pub fn set_car(&self, on: bool, rpm: f32, load: f32, skid: f32) {
+        self.shared.engine_on.set(if on { 1.0 } else { 0.0 });
+        self.shared.rpm.set(rpm);
+        self.shared.load.set(load);
+        self.shared.skid.set(skid);
+    }
+
+    pub fn play(&self, sfx: Sfx) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(sfx);
+        }
+    }
+}
+
+fn open_stream(shared: Arc<Shared>, rx: Receiver<Sfx>) -> Option<cpal::Stream> {
+    let host = cpal::default_host();
+    let device = host.default_output_device()?;
+    let supported = device.default_output_config().ok()?;
+    let config = supported.config();
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => build::<f32>(&device, config, shared, rx),
+        cpal::SampleFormat::I16 => build::<i16>(&device, config, shared, rx),
+        cpal::SampleFormat::U16 => build::<u16>(&device, config, shared, rx),
+        cpal::SampleFormat::I32 => build::<i32>(&device, config, shared, rx),
+        _ => None,
+    }?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: cpal::StreamConfig, shared: Arc<Shared>, rx: Receiver<Sfx>) -> Option<cpal::Stream> {
+    let channels = config.channels as usize;
+    let mut synth = Synth::new(config.sample_rate as f32);
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _| {
+                while let Ok(s) = rx.try_recv() {
+                    synth.trigger(s);
+                }
+                synth.read_params(&shared);
+                for frame in data.chunks_mut(channels) {
+                    let v = synth.sample();
+                    for out in frame.iter_mut() {
+                        *out = T::from_sample(v);
+                    }
+                }
+            },
+            |e| eprintln!("audio: {e}"),
+            None,
+        )
+        .ok()
+}
+
+/// A sound playing once.
+struct Voice {
+    kind: Sfx,
+    t: f32,
+}
+
+/// The synthesizer; it has no state outside this struct, so both ports sound the same.
+pub struct Synth {
+    rate: f32,
+    phase: f32,
+    rpm: f32,
+    load: f32,
+    on: f32,
+    skid: f32,
+    target_rpm: f32,
+    target_load: f32,
+    target_on: f32,
+    target_skid: f32,
+    master: f32,
+    engine_vol: f32,
+    effects_vol: f32,
+    noise: u32,
+    // band-pass for the screech (biquad, direct form I)
+    bp: [f32; 4],
+    bp_coef: [f32; 5],
+    low: f32,
+    voices: Vec<Voice>,
+}
+
+impl Synth {
+    pub fn new(rate: f32) -> Synth {
+        // RBJ band-pass, 1100 Hz, Q 5
+        let w0 = std::f32::consts::TAU * 1100.0 / rate;
+        let alpha = w0.sin() / (2.0 * 5.0);
+        let a0 = 1.0 + alpha;
+        let bp_coef = [alpha / a0, 0.0, -alpha / a0, -2.0 * w0.cos() / a0, (1.0 - alpha) / a0];
+        Synth {
+            rate,
+            phase: 0.0,
+            rpm: 0.0,
+            load: 0.0,
+            on: 0.0,
+            skid: 0.0,
+            target_rpm: 0.0,
+            target_load: 0.0,
+            target_on: 0.0,
+            target_skid: 0.0,
+            master: 0.8,
+            engine_vol: 0.7,
+            effects_vol: 0.8,
+            noise: 0x1234_5678,
+            bp: [0.0; 4],
+            bp_coef,
+            low: 0.0,
+            voices: Vec::new(),
+        }
+    }
+
+    fn read_params(&mut self, s: &Shared) {
+        self.target_rpm = s.rpm.get();
+        self.target_load = s.load.get();
+        self.target_on = s.engine_on.get();
+        self.target_skid = s.skid.get();
+        self.master = s.master.get();
+        self.engine_vol = s.engine_vol.get();
+        self.effects_vol = s.effects_vol.get();
+    }
+
+    #[cfg(test)]
+    pub fn set(&mut self, on: bool, rpm: f32, load: f32, skid: f32) {
+        self.target_on = if on { 1.0 } else { 0.0 };
+        self.target_rpm = rpm;
+        self.target_load = load;
+        self.target_skid = skid;
+    }
+
+    pub fn trigger(&mut self, s: Sfx) {
+        if self.voices.len() < 16 {
+            self.voices.push(Voice { kind: s, t: 0.0 });
+        }
+    }
+
+    fn white(&mut self) -> f32 {
+        // xorshift32, same sequence in both ports
+        let mut x = self.noise;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.noise = x;
+        (x >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+    }
+
+    pub fn sample(&mut self) -> f32 {
+        let dt = 1.0 / self.rate;
+        // smooth the parameters so the sound never clicks
+        let k = 1.0 - (-dt * 12.0f32).exp();
+        self.rpm += (self.target_rpm - self.rpm) * k;
+        self.load += (self.target_load - self.load) * k;
+        self.on += (self.target_on - self.on) * k * 0.5;
+        self.skid += (self.target_skid - self.skid) * k;
+
+        // engine: firing frequency follows the revs, a few harmonics, some noise
+        let f0 = 28.0 + self.rpm * 170.0;
+        self.phase = (self.phase + f0 * dt) % 1.0;
+        let p = self.phase * std::f32::consts::TAU;
+        let n = self.white();
+        let tone = p.sin() * 0.55 + (2.0 * p).sin() * 0.3 + (3.0 * p).sin() * 0.18 + (0.5 * p).sin() * 0.25;
+        let rough = n * (0.10 + 0.25 * self.load);
+        let engine = ((tone + rough) * (1.2 + self.load * 1.3)).tanh() * (0.22 + 0.2 * self.load) * self.on;
+
+        // screech: band-passed noise with a slow wobble
+        let c = self.bp_coef;
+        let x = n;
+        let y = c[0] * x + c[1] * self.bp[0] + c[2] * self.bp[1] - c[3] * self.bp[2] - c[4] * self.bp[3];
+        self.bp = [x, self.bp[0], y, self.bp[2]];
+        let screech = y * 1.6 * self.skid * (0.8 + 0.2 * (p * 0.07).sin());
+
+        // one-shots
+        let mut fx = 0.0;
+        self.low += (n - self.low) * 0.08;
+        let low = self.low;
+        for v in &mut self.voices {
+            v.t += dt;
+            let t = v.t;
+            fx += match v.kind {
+                Sfx::Beep { high } => {
+                    let f = if high { 1320.0 } else { 660.0 };
+                    let len = if high { 0.5 } else { 0.22 };
+                    let env = if t < len { (1.0 - t / len).powf(0.3) } else { 0.0 };
+                    (std::f32::consts::TAU * f * t).sin() * 0.3 * env
+                }
+                Sfx::Hit(s) => low * 3.0 * s * (-t * 14.0).exp(),
+                Sfx::Click => (std::f32::consts::TAU * 1400.0 * t).sin() * 0.18 * (-t * 90.0).exp(),
+                Sfx::Cash => {
+                    let f = if t < 0.08 { 1046.0 } else { 1568.0 };
+                    (std::f32::consts::TAU * f * t).sin() * 0.2 * (-(t % 0.08) * 20.0).exp() * if t < 0.4 { 1.0 } else { 0.0 }
+                }
+            };
+        }
+        self.voices.retain(|v| v.t < 0.6);
+
+        let mix = engine * self.engine_vol + (screech + fx) * self.effects_vol;
+        (mix * self.master).clamp(-1.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The synth makes sound when the engine runs, stays in range and goes quiet when off.
+    #[test]
+    fn synth_is_bounded_and_reacts() {
+        let mut s = Synth::new(48_000.0);
+        s.set(true, 0.8, 1.0, 0.7);
+        s.trigger(Sfx::Hit(1.0));
+        let mut peak = 0.0f32;
+        let mut energy = 0.0;
+        for _ in 0..48_000 {
+            let v = s.sample();
+            assert!(v.is_finite() && v.abs() <= 1.0);
+            peak = peak.max(v.abs());
+            energy += v * v;
+        }
+        assert!(peak > 0.1, "too quiet: {peak}");
+        s.set(false, 0.0, 0.0, 0.0);
+        for _ in 0..96_000 {
+            s.sample();
+        }
+        let quiet: f32 = (0..4800).map(|_| s.sample().abs()).fold(0.0, f32::max);
+        assert!(quiet < 0.02, "still loud when off: {quiet}");
+        println!("synth peak {peak:.2}, rms {:.3}", (energy / 48_000.0f32).sqrt());
+    }
+}

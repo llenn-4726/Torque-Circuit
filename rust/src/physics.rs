@@ -1,0 +1,342 @@
+//! Car physics: a 2D "bicycle" model with two axles, a simplified Pacejka
+//! tyre curve, weight transfer and a friction circle on each axle.
+//! Port twin: ../csharp/Physics.cs (keep both in step).
+//!
+//! Conventions:
+//! - world plane is (x, z); `pos.x` = world x, `pos.y` = world z
+//! - heading `h`: forward = (sin h, cos h)
+//! - local frame: x = forward, y = "left" = (cos h, -sin h)
+//! - positive yaw rate turns the nose toward local +y
+//! - player steer input: +1 = right on screen, which means a negative wheel angle
+
+use macroquad::math::{vec2, Vec2};
+
+const G: f32 = 9.81;
+
+/// Everything that makes one car behave differently from another.
+/// Built from a car spec plus its upgrades (see cars.rs).
+#[derive(Clone, Debug)]
+pub struct CarParams {
+    pub mass: f32,
+    pub inertia: f32,
+    /// CG -> front axle (m)
+    pub cg_front: f32,
+    /// CG -> rear axle (m)
+    pub cg_rear: f32,
+    pub cg_height: f32,
+    pub mu_front: f32,
+    pub mu_rear: f32,
+    /// W
+    pub power: f32,
+    /// N, traction limit of the engine at low speed
+    pub max_drive: f32,
+    pub reverse_drive: f32,
+    pub brake_force: f32,
+    /// share of the braking done by the front axle
+    pub brake_front: f32,
+    /// 0..1, how much the weight transfer changes the axle grip
+    /// (real tyres grip less per kilo when loaded, which softens the effect)
+    pub transfer_grip: f32,
+    pub drag: f32,
+    pub rolling: f32,
+    /// share of the drive sent to the front axle (0 = rear-wheel drive)
+    pub drive_front: f32,
+    pub max_steer: f32,
+    /// progressive steering: max angle = max_steer / (1 + speed * falloff)
+    pub steer_falloff: f32,
+    pub steer_rate: f32,
+    pub max_lock: f32,
+    /// 0..1, front wheels align with the direction of travel (helps catch slides)
+    pub counter_steer_assist: f32,
+    /// 0..1, how well the tyres cope with loose ground (dirt, sand, grass)
+    pub offroad: f32,
+}
+
+impl CarParams {
+    #[cfg(test)]
+    /// The car of Drift Yard, used by the tests to check this generalised model.
+    pub fn drift_yard() -> CarParams {
+        CarParams {
+            mass: 1250.0,
+            inertia: 1850.0,
+            cg_front: 1.25,
+            cg_rear: 1.30,
+            cg_height: 0.45,
+            mu_front: 1.08,
+            mu_rear: 0.96,
+            power: 150_000.0,
+            max_drive: 8_500.0,
+            reverse_drive: 3_500.0,
+            brake_force: 11_000.0,
+            brake_front: 0.62,
+            transfer_grip: 1.0,
+            drag: 0.5,
+            rolling: 14.0,
+            drive_front: 0.0,
+            max_steer: 0.60,
+            steer_falloff: 0.012,
+            steer_rate: 3.5,
+            max_lock: 0.85,
+            counter_steer_assist: 0.75,
+            offroad: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Input {
+    pub throttle: f32,
+    pub brake: f32,
+    /// +1 = right, -1 = left
+    pub steer: f32,
+    pub handbrake: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    pub grip: f32,
+    pub rolling: f32,
+    /// 0 = paved, 1 = loose (sand, gravel): off-road tyres lose less grip here
+    pub loose: f32,
+}
+
+impl Surface {
+    pub const ASPHALT: Surface = Surface { grip: 1.0, rolling: 1.0, loose: 0.0 };
+    pub const GRASS: Surface = Surface { grip: 0.62, rolling: 16.0, loose: 1.0 };
+}
+
+#[derive(Clone, Debug)]
+pub struct Car {
+    pub params: CarParams,
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub heading: f32,
+    pub yaw_rate: f32,
+    /// current front wheel angle (rad, + = left)
+    pub steer: f32,
+    pub throttle: f32,
+    pub brake: f32,
+    /// local accelerations (m/s²), used for weight transfer and body roll
+    pub accel_long: f32,
+    pub accel_lat: f32,
+    /// lateral sliding speed of the rear axle (m/s), drives smoke and skid marks
+    pub rear_slide: f32,
+    /// 0..1+, how much the driven wheels spin or lock
+    pub wheelspin: f32,
+    pub handbrake: bool,
+}
+
+/// Simplified Pacejka "magic formula": peaks near 10° then falls off to ~85 %.
+fn tyre_curve(slip_angle: f32) -> f32 {
+    (1.45 * (10.0 * slip_angle).atan()).sin()
+}
+
+/// Scales (a, b) so that its length does not exceed `max`.
+fn friction_circle(a: f32, b: f32, max: f32) -> (f32, f32) {
+    let len = (a * a + b * b).sqrt();
+    if len > max {
+        let k = max / len;
+        (a * k, b * k)
+    } else {
+        (a, b)
+    }
+}
+
+impl Car {
+    pub fn new(pos: Vec2, heading: f32, params: CarParams) -> Car {
+        Car {
+            params,
+            pos,
+            vel: Vec2::ZERO,
+            heading,
+            yaw_rate: 0.0,
+            steer: 0.0,
+            throttle: 0.0,
+            brake: 0.0,
+            accel_long: 0.0,
+            accel_lat: 0.0,
+            rear_slide: 0.0,
+            wheelspin: 0.0,
+            handbrake: false,
+        }
+    }
+
+    pub fn forward(&self) -> Vec2 {
+        vec2(self.heading.sin(), self.heading.cos())
+    }
+
+    pub fn left(&self) -> Vec2 {
+        vec2(self.heading.cos(), -self.heading.sin())
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.vel.length()
+    }
+
+    pub fn local_velocity(&self) -> (f32, f32) {
+        (self.vel.dot(self.forward()), self.vel.dot(self.left()))
+    }
+
+    /// Angle between where the car points and where it goes (rad, signed).
+    pub fn slip_angle(&self) -> f32 {
+        let (vx, vy) = self.local_velocity();
+        if self.speed() < 1.0 {
+            0.0
+        } else {
+            vy.atan2(vx)
+        }
+    }
+
+    pub fn step(&mut self, input: &Input, surface: Surface, dt: f32) {
+        let p = &self.params;
+        let fwd = self.forward();
+        let left = self.left();
+        let (vx, vy) = self.local_velocity();
+        let speed = self.speed();
+        let wheelbase = p.cg_front + p.cg_rear;
+
+        // off-road tyres keep part of the grip that loose ground takes away
+        let grip = surface.grip + (1.0 - surface.grip) * surface.loose * p.offroad;
+        let rolling = surface.rolling * (1.0 - 0.6 * surface.loose * p.offroad).max(0.1);
+
+        // --- inputs, smoothed so that a keyboard behaves like an analog pedal
+        let ramp = |cur: f32, target: f32, up: f32, down: f32| cur + (target - cur).clamp(-down * dt, up * dt);
+        self.throttle = ramp(self.throttle, input.throttle, 4.0, 8.0);
+        self.brake = ramp(self.brake, input.brake, 6.0, 10.0);
+        self.handbrake = input.handbrake;
+
+        // --- progressive steering with counter-steer assist (the front wheels
+        // want to align with the direction of travel, like caster does)
+        let steer_in = input.steer.clamp(-1.0, 1.0);
+        let max_steer = p.max_steer / (1.0 + speed * p.steer_falloff);
+        let mut target = -steer_in * max_steer;
+        if vx > 3.0 {
+            let front_travel = (vy + self.yaw_rate * p.cg_front).atan2(vx);
+            target += front_travel * p.counter_steer_assist * (1.0 - 0.6 * steer_in.abs());
+        }
+        let target = target.clamp(-p.max_lock, p.max_lock);
+        self.steer += (target - self.steer).clamp(-p.steer_rate * dt, p.steer_rate * dt);
+
+        // --- normal loads with longitudinal weight transfer
+        let transfer = p.cg_height / wheelbase * p.mass * self.accel_long * p.transfer_grip;
+        let min_load = p.mass * G * 0.15;
+        let load_front = (p.mass * G * p.cg_rear / wheelbase - transfer).max(min_load);
+        let load_rear = (p.mass * G * p.cg_front / wheelbase + transfer).max(min_load);
+
+        // --- drive / brake requests
+        let mut drive = 0.0;
+        let mut brake_force = 0.0;
+        if self.throttle > 0.0 {
+            drive += self.throttle * p.max_drive.min(p.power / vx.max(1.0));
+        }
+        if self.brake > 0.0 {
+            if vx > 0.5 {
+                brake_force = self.brake * p.brake_force;
+            } else {
+                drive -= self.brake * p.reverse_drive;
+            }
+        }
+        let drive_front = drive * p.drive_front;
+        let drive_rear = drive - drive_front;
+
+        // --- front axle
+        let (sin_d, cos_d) = self.steer.sin_cos();
+        let vf_y = vy + self.yaw_rate * p.cg_front;
+        let front_lon_v = cos_d * vx + sin_d * vf_y;
+        let front_lat_v = -sin_d * vx + cos_d * vf_y;
+        let alpha_front = front_lat_v.atan2(front_lon_v.abs().max(3.0));
+        let front_max = p.mu_front * grip * load_front;
+        let front_lon_req = drive_front - (front_lon_v * 2.0).tanh() * brake_force * p.brake_front;
+        let front_lat_req = -front_max * tyre_curve(alpha_front);
+        let (f_lat, f_lon) = friction_circle(front_lat_req, front_lon_req, front_max);
+
+        // --- rear axle; when the demand is too high, both components shrink
+        // together, so a spinning tyre loses side grip without losing all of it
+        let vr_y = vy - self.yaw_rate * p.cg_rear;
+        let alpha_rear = vr_y.atan2(vx.abs().max(3.0));
+        let rear_max = p.mu_rear * grip * load_rear;
+        let mut rear_lon_req = drive_rear - (vx * 2.0).tanh() * brake_force * (1.0 - p.brake_front);
+        if self.handbrake {
+            rear_lon_req -= (vx * 2.0).tanh() * rear_max * 0.65;
+        }
+        let rear_lat_req = -rear_max * tyre_curve(alpha_rear);
+        self.wheelspin = (rear_lon_req.abs() - rear_max).max(0.0) / rear_max
+            + (front_lon_req.abs() - front_max).max(0.0) / front_max
+            + if self.handbrake && speed > 2.0 { 0.6 } else { 0.0 };
+        let (r_lon, mut r_lat) = friction_circle(rear_lon_req, rear_lat_req, rear_max);
+        if self.handbrake {
+            r_lat = r_lat.clamp(-rear_max * 0.45, rear_max * 0.45);
+        }
+        self.rear_slide = vr_y.abs();
+
+        // --- sum forces in the car frame
+        let fx = cos_d * f_lon - sin_d * f_lat + r_lon;
+        let fy = sin_d * f_lon + cos_d * f_lat + r_lat;
+        let torque = p.cg_front * (sin_d * f_lon + cos_d * f_lat) - p.cg_rear * r_lat;
+
+        let resist = -self.vel * (self.vel.length() * p.drag + p.rolling * rolling);
+        let force = fwd * fx + left * fy + resist;
+
+        self.accel_long = fx / p.mass;
+        self.accel_lat = fy / p.mass;
+
+        self.vel += force / p.mass * dt;
+        self.yaw_rate += torque / p.inertia * dt;
+
+        // park the car instead of letting it creep
+        if self.throttle < 0.01 && self.brake < 0.01 && self.vel.length() < 0.3 {
+            self.vel *= 0.8;
+            self.yaw_rate *= 0.8;
+        }
+
+        self.pos += self.vel * dt;
+        self.heading += self.yaw_rate * dt;
+    }
+
+    /// World positions (x, z) of the rear wheels, for smoke and skid marks.
+    pub fn rear_wheels(&self, half_track: f32) -> [Vec2; 2] {
+        let f = self.forward();
+        let l = self.left();
+        let r = self.pos - f * self.params.cg_rear;
+        [r + l * half_track, r - l * half_track]
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub const DT: f32 = 1.0 / 240.0;
+
+    pub fn run(car: &mut Car, input: Input, seconds: f32) {
+        for _ in 0..(seconds / DT) as usize {
+            car.step(&input, Surface::ASPHALT, DT);
+            assert!(car.pos.is_finite() && car.vel.is_finite() && car.heading.is_finite());
+        }
+    }
+
+    #[test]
+    fn same_numbers_as_drift_yard() {
+        // Drift Yard printed: 92.2 km/h after 5 s, top 209.1 km/h, 24.0° after the handbrake
+        let mut car = Car::new(Vec2::ZERO, 0.0, CarParams::drift_yard());
+        let full = Input { throttle: 1.0, ..Default::default() };
+        run(&mut car, full, 5.0);
+        let v5 = car.speed() * 3.6;
+        run(&mut car, full, 40.0);
+        let top = car.speed() * 3.6;
+        let mut hb = Car::new(Vec2::ZERO, 0.0, CarParams::drift_yard());
+        hb.vel = vec2(0.0, 22.0);
+        run(&mut hb, Input { steer: 1.0, handbrake: true, ..Default::default() }, 0.6);
+        let slip = hb.slip_angle().to_degrees();
+        println!("drift yard car: {v5:.1} km/h after 5 s, top {top:.1} km/h, handbrake slip {slip:.1}°");
+        assert!((v5 - 92.2).abs() < 0.2 && (top - 209.1).abs() < 0.2 && (slip - 24.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn steering_right_turns_right_on_screen() {
+        let mut car = Car::new(Vec2::ZERO, 0.0, CarParams::drift_yard());
+        car.vel = vec2(0.0, 12.0);
+        run(&mut car, Input { throttle: 0.3, steer: 1.0, ..Default::default() }, 1.0);
+        assert!(car.yaw_rate < 0.0);
+    }
+}

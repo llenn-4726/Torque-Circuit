@@ -1,0 +1,59 @@
+// Torque Circuit (C# / Raylib port): a racing game with three cars, three
+// maps, AI opponents, a garage with upgrades, and online races over
+// WebSockets. Shares its rules, tables and network protocol with the Rust
+// port in ../rust, so both versions play the same and can race together.
+//
+//   dotnet run -c Release
+//   --selftest            the checks of `cargo test` in ../rust
+//   --net-test host PORT | join ADDR   network check against the Rust build (see README)
+//   TORQUE_SHOT=prefix    scripted tour with the AI driving, saving prefix-<label>.png
+
+using Raylib_cs;
+using TorqueCircuit;
+using static Raylib_cs.Raylib;
+
+if (args.Contains("--selftest"))
+    return SelfTest.Run();
+if (args.Length >= 3 && args[0] == "--net-test")
+    return NetProbe.Run(args[1], args[2]);
+
+var profile = Profile.Load();
+var flags = ConfigFlags.ResizableWindow | ConfigFlags.VSyncHint;
+if (profile.Settings.Quality >= 1) flags |= ConfigFlags.Msaa4xHint;
+SetConfigFlags(flags);
+SetTraceLogLevel(TraceLogLevel.Warning);
+InitWindow(1600, 900, "Torque Circuit");
+// Échap is a menu key here, not "close the window"
+SetExitKey(KeyboardKey.Null);
+if (profile.Settings.Fullscreen) ToggleFullscreen();
+Gfx.LoadUiFont();
+
+string? shot = Environment.GetEnvironmentVariable("TORQUE_SHOT");
+using (var app = new App(profile))
+{
+    if (shot is not null) app.Autopilot = new AiDriver(0.95f, 0f);
+    int frame = 0;
+    while (!WindowShouldClose())
+    {
+        BeginDrawing();
+        app.Frame();
+        Gfx.OpaqueAlpha();
+        if (shot is not null && app.Script(frame) is { } label)
+        {
+            if (label == "end")
+            {
+                EndDrawing();
+                break;
+            }
+            Rlgl.DrawRenderBatchActive();
+            var img = LoadImageFromScreen();
+            ExportImage(img, $"{shot}-{label}.png");
+            UnloadImage(img);
+        }
+        EndDrawing();
+        if (app.Quit) break;
+        frame++;
+    }
+}
+CloseWindow();
+return 0;

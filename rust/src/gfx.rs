@@ -1,0 +1,392 @@
+//! Drawing helpers: a triangle batch with flat directional lighting, boxes and
+//! cylinders, static meshes, the UI font and text, and the alpha fix-up pass.
+//! Port twin: ../csharp/Gfx.cs.
+
+use crate::maps::{Lighting, Rgb};
+use macroquad::miniquad::PipelineParams;
+use macroquad::prelude::*;
+use std::cell::Cell;
+use std::f32::consts::TAU;
+
+pub fn rgb(c: Rgb) -> Color {
+    Color::from_rgba(c.0, c.1, c.2, 255)
+}
+
+pub fn rgba(c: Rgb, a: f32) -> Color {
+    Color::new(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, a)
+}
+
+pub fn with_alpha(c: Color, a: f32) -> Color {
+    Color::new(c.r, c.g, c.b, a)
+}
+
+pub fn to3(p: Vec2, y: f32) -> Vec3 {
+    vec3(p.x, y, p.y)
+}
+
+/// Flat lighting: one directional "sun" (or moon) plus ambient light.
+#[derive(Clone, Copy)]
+pub struct Light {
+    pub ambient: f32,
+    pub sun: f32,
+    pub dir: Vec3,
+    pub color: Vec3,
+}
+
+impl Light {
+    pub fn from_map(l: &Lighting) -> Light {
+        Light { ambient: l.ambient, sun: l.sun, dir: Vec3::from(l.sun_dir).normalize(), color: Vec3::from(l.sun_color) }
+    }
+
+    /// Light used by the menus (garage turntable).
+    pub fn studio() -> Light {
+        Light { ambient: 0.55, sun: 0.5, dir: vec3(0.4, 0.8, 0.45).normalize(), color: Vec3::ONE }
+    }
+
+    pub fn shade(&self, c: Color, n: Vec3) -> Color {
+        let d = self.sun * n.dot(self.dir).max(0.0);
+        Color::new(
+            (c.r * (self.ambient + d * self.color.x)).min(1.0),
+            (c.g * (self.ambient + d * self.color.y)).min(1.0),
+            (c.b * (self.ambient + d * self.color.z)).min(1.0),
+            c.a,
+        )
+    }
+}
+
+const MAX_VERTS: usize = 8000;
+// macroquad draws at most 10000 vertices and 5000 indices per call
+const MAX_INDICES: usize = 4500;
+
+/// Collects untextured triangles and draws them in as few calls as possible.
+/// In capture mode it keeps the meshes instead, to draw static scenery every
+/// frame without rebuilding it.
+pub struct Batch {
+    mesh: Mesh,
+    pub light: Light,
+    captured: Option<Vec<Mesh>>,
+}
+
+impl Batch {
+    pub fn new(light: Light) -> Batch {
+        Batch {
+            mesh: Mesh { vertices: Vec::with_capacity(MAX_VERTS), indices: Vec::with_capacity(MAX_INDICES), texture: None },
+            light,
+            captured: None,
+        }
+    }
+
+    pub fn capture(light: Light) -> Batch {
+        Batch { captured: Some(Vec::new()), ..Batch::new(light) }
+    }
+
+    /// Ends a capture and returns the recorded meshes.
+    pub fn into_meshes(mut self) -> Vec<Mesh> {
+        self.flush();
+        self.captured.take().unwrap_or_default()
+    }
+
+    pub fn flush(&mut self) {
+        if self.mesh.indices.is_empty() {
+            return;
+        }
+        if let Some(list) = &mut self.captured {
+            let full = std::mem::replace(
+                &mut self.mesh,
+                Mesh { vertices: Vec::with_capacity(MAX_VERTS), indices: Vec::with_capacity(MAX_INDICES), texture: None },
+            );
+            list.push(full);
+        } else {
+            draw_mesh(&self.mesh);
+            self.mesh.vertices.clear();
+            self.mesh.indices.clear();
+        }
+    }
+
+    /// Quad lit by its own normal (from the corners, pointing up for ground pieces).
+    pub fn lit_quad(&mut self, p: [Vec3; 4], c: Color) {
+        let mut n = (p[3] - p[0]).cross(p[1] - p[0]).normalize_or_zero();
+        if n.y < -0.5 {
+            n = -n;
+        }
+        let col = self.light.shade(c, n);
+        self.quad(p, col);
+    }
+
+    /// Quad with a colour already lit (or meant to glow).
+    pub fn quad(&mut self, p: [Vec3; 4], c: Color) {
+        if self.mesh.vertices.len() + 4 > MAX_VERTS || self.mesh.indices.len() + 6 > MAX_INDICES {
+            self.flush();
+        }
+        let base = self.mesh.vertices.len() as u16;
+        for v in p {
+            self.mesh.vertices.push(Vertex::new2(v, Vec2::ZERO, c));
+        }
+        self.mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    pub fn tri(&mut self, p: [Vec3; 3], c: Color) {
+        if self.mesh.vertices.len() + 3 > MAX_VERTS || self.mesh.indices.len() + 3 > MAX_INDICES {
+            self.flush();
+        }
+        let base = self.mesh.vertices.len() as u16;
+        for v in p {
+            self.mesh.vertices.push(Vertex::new2(v, Vec2::ZERO, c));
+        }
+        self.mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+
+    /// Box centred on `center` in the local space of `m`, lit per face.
+    /// `glow` skips the lighting (lamps, head and tail lights).
+    pub fn cube(&mut self, m: &Mat4, center: Vec3, size: Vec3, c: Color, glow: bool) {
+        let h = size * 0.5;
+        const FACES: [(Vec3, Vec3, Vec3); 6] = [
+            (Vec3::Y, Vec3::X, Vec3::Z),
+            (Vec3::NEG_Y, Vec3::Z, Vec3::X),
+            (Vec3::X, Vec3::Z, Vec3::Y),
+            (Vec3::NEG_X, Vec3::Y, Vec3::Z),
+            (Vec3::Z, Vec3::Y, Vec3::X),
+            (Vec3::NEG_Z, Vec3::X, Vec3::Y),
+        ];
+        for (n, u, v) in FACES {
+            let fc = center + n * h;
+            let (u, v) = (u * h, v * h);
+            let col = if glow { c } else { self.light.shade(c, m.transform_vector3(n).normalize()) };
+            self.quad(
+                [
+                    m.transform_point3(fc - u - v),
+                    m.transform_point3(fc + u - v),
+                    m.transform_point3(fc + u + v),
+                    m.transform_point3(fc - u + v),
+                ],
+                col,
+            );
+        }
+    }
+
+    /// Cylinder (a cone when `r_top` is 0) along the local Y axis, from `base` up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cylinder(&mut self, m: &Mat4, base: Vec3, r_bottom: f32, r_top: f32, height: f32, sides: usize, c: Color, caps: bool) {
+        let top = base + Vec3::Y * height;
+        let up = self.light.shade(c, m.transform_vector3(Vec3::Y).normalize());
+        let down = self.light.shade(c, m.transform_vector3(Vec3::NEG_Y).normalize());
+        for i in 0..sides {
+            let a0 = i as f32 / sides as f32 * TAU;
+            let a1 = (i + 1) as f32 / sides as f32 * TAU;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            let p0 = base + vec3(s0 * r_bottom, 0.0, c0 * r_bottom);
+            let p1 = base + vec3(s1 * r_bottom, 0.0, c1 * r_bottom);
+            let p2 = top + vec3(s1 * r_top, 0.0, c1 * r_top);
+            let p3 = top + vec3(s0 * r_top, 0.0, c0 * r_top);
+            let am = (a0 + a1) * 0.5;
+            let n = vec3(am.sin(), (r_bottom - r_top) / height.max(1e-3), am.cos()).normalize();
+            let col = self.light.shade(c, m.transform_vector3(n).normalize());
+            self.quad([m.transform_point3(p0), m.transform_point3(p1), m.transform_point3(p2), m.transform_point3(p3)], col);
+            if caps {
+                if r_top > 0.0 {
+                    self.tri([m.transform_point3(top), m.transform_point3(p3), m.transform_point3(p2)], up);
+                }
+                if r_bottom > 0.0 {
+                    self.tri([m.transform_point3(base), m.transform_point3(p1), m.transform_point3(p0)], down);
+                }
+            }
+        }
+    }
+
+    /// Flat disc on the ground (light pools, shadows), `segments` slices.
+    pub fn disc(&mut self, center: Vec3, radius: f32, segments: usize, inner: Color, outer: Color) {
+        for i in 0..segments {
+            let a0 = i as f32 / segments as f32 * TAU;
+            let a1 = (i + 1) as f32 / segments as f32 * TAU;
+            let p0 = center + vec3(a0.sin() * radius, 0.0, a0.cos() * radius);
+            let p1 = center + vec3(a1.sin() * radius, 0.0, a1.cos() * radius);
+            self.tri_colors([center, p0, p1], [inner, outer, outer]);
+        }
+    }
+
+    pub fn tri_colors(&mut self, p: [Vec3; 3], c: [Color; 3]) {
+        if self.mesh.vertices.len() + 3 > MAX_VERTS || self.mesh.indices.len() + 3 > MAX_INDICES {
+            self.flush();
+        }
+        let base = self.mesh.vertices.len() as u16;
+        for k in 0..3 {
+            self.mesh.vertices.push(Vertex::new2(p[k], Vec2::ZERO, c[k]));
+        }
+        self.mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+}
+
+/// Soft round sprite for smoke, dust and light glows.
+pub fn soft_sprite() -> Texture2D {
+    let size = 64u16;
+    let mut img = Image::gen_image_color(size, size, Color::new(1.0, 1.0, 1.0, 0.0));
+    for y in 0..size as u32 {
+        for x in 0..size as u32 {
+            let dx = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let a = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            img.set_pixel(x, y, Color::new(1.0, 1.0, 1.0, a * a));
+        }
+    }
+    Texture2D::from_image(&img)
+}
+
+/// Camera-facing squares (smoke, dust, glows), drawn back to front.
+pub struct Billboards {
+    items: Vec<(Vec3, f32, Color)>,
+}
+
+impl Billboards {
+    pub fn new() -> Billboards {
+        Billboards { items: Vec::new() }
+    }
+
+    pub fn push(&mut self, pos: Vec3, size: f32, c: Color) {
+        self.items.push((pos, size, c));
+    }
+
+    pub fn draw(&mut self, cam: &Camera3D, tex: &Texture2D) {
+        if self.items.is_empty() {
+            return;
+        }
+        let fwd = (cam.target - cam.position).normalize();
+        let right = fwd.cross(cam.up).normalize_or_zero();
+        let up = right.cross(fwd);
+        self.items.sort_by(|a, b| b.0.distance_squared(cam.position).total_cmp(&a.0.distance_squared(cam.position)));
+        for chunk in self.items.chunks(MAX_INDICES / 6) {
+            let mut mesh = Mesh {
+                vertices: Vec::with_capacity(chunk.len() * 4),
+                indices: Vec::with_capacity(chunk.len() * 6),
+                texture: Some(tex.clone()),
+            };
+            for &(p, s, c) in chunk {
+                let (r, u) = (right * s * 0.5, up * s * 0.5);
+                let base = mesh.vertices.len() as u16;
+                mesh.vertices.push(Vertex::new2(p - r - u, vec2(0.0, 1.0), c));
+                mesh.vertices.push(Vertex::new2(p + r - u, vec2(1.0, 1.0), c));
+                mesh.vertices.push(Vertex::new2(p + r + u, vec2(1.0, 0.0), c));
+                mesh.vertices.push(Vertex::new2(p - r + u, vec2(0.0, 0.0), c));
+                mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+            draw_mesh(&mesh);
+        }
+        self.items.clear();
+    }
+}
+
+// ------------------------------------------------------------------ text
+
+thread_local! {
+    // loaded once and kept for the whole program, so TextParams can borrow it
+    static FONT: Cell<Option<&'static Font>> = const { Cell::new(None) };
+}
+
+/// Loads the UI font (DejaVu Sans Bold, it has every French accent).
+pub fn load_font() {
+    let bytes = include_bytes!("../../assets/DejaVuSans-Bold.ttf");
+    if let Ok(mut f) = load_ttf_font_from_bytes(bytes) {
+        f.set_filter(FilterMode::Linear);
+        let f: &'static Font = Box::leak(Box::new(f));
+        FONT.with(|cell| cell.set(Some(f)));
+    }
+}
+
+fn params(size: f32, color: Color) -> TextParams<'static> {
+    let size = size.round().max(1.0);
+    TextParams { font: FONT.with(|c| c.get()), font_size: size as u16, font_scale: 1.0, color, ..Default::default() }
+}
+
+pub fn text_width(s: &str, size: f32) -> f32 {
+    let p = params(size, WHITE);
+    measure_text(s, p.font, p.font_size, 1.0).width
+}
+
+/// Text with a soft drop shadow, `y` is the baseline.
+pub fn text(s: &str, x: f32, y: f32, size: f32, c: Color) {
+    draw_text_ex(s, x + 2.0, y + 2.0, params(size, Color::new(0.0, 0.0, 0.0, 0.5 * c.a)));
+    draw_text_ex(s, x, y, params(size, c));
+}
+
+pub fn text_center(s: &str, cx: f32, y: f32, size: f32, c: Color) {
+    text(s, cx - text_width(s, size) * 0.5, y, size, c);
+}
+
+pub fn text_right(s: &str, right: f32, y: f32, size: f32, c: Color) {
+    text(s, right - text_width(s, size), y, size, c);
+}
+
+pub fn fmt_time(t: f32) -> String {
+    let m = (t / 60.0).floor() as u32;
+    format!("{}:{:06.3}", m, t - m as f32 * 60.0)
+}
+
+pub fn fmt_money(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out + " $"
+}
+
+/// Rounded-looking panel: a dark translucent rectangle with a thin top line.
+pub fn panel(x: f32, y: f32, w: f32, h: f32, alpha: f32) {
+    draw_rectangle(x, y, w, h, Color::new(0.02, 0.03, 0.06, alpha));
+    draw_rectangle(x, y, w, 2.0, Color::new(1.0, 1.0, 1.0, 0.12 * alpha / 0.6));
+}
+
+// ------------------------------------------------------------------ alpha fix-up
+
+/// Forces the window's alpha channel to 1 at the end of the frame: translucent
+/// HUD panels and smoke would otherwise leave see-through areas with some
+/// compositors (and in screenshots).
+pub struct OpaqueAlpha {
+    material: Option<Material>,
+}
+
+impl OpaqueAlpha {
+    const VERTEX: &'static str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+uniform mat4 Model;
+uniform mat4 Projection;
+void main() {
+    gl_Position = Projection * Model * vec4(position, 1.0);
+}
+"#;
+    const FRAGMENT: &'static str = r#"#version 100
+precision lowp float;
+void main() {
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+}
+"#;
+
+    pub fn new() -> OpaqueAlpha {
+        let material = load_material(
+            ShaderSource::Glsl { vertex: Self::VERTEX, fragment: Self::FRAGMENT },
+            MaterialParams {
+                pipeline_params: PipelineParams { color_write: (false, false, false, true), ..Default::default() },
+                ..Default::default()
+            },
+        )
+        .ok();
+        OpaqueAlpha { material }
+    }
+
+    pub fn apply(&self) {
+        if let Some(m) = &self.material {
+            set_default_camera();
+            gl_use_material(m);
+            draw_rectangle(0.0, 0.0, screen_width(), screen_height(), WHITE);
+            gl_use_default_material();
+            // a draw with the default pipeline restores glColorMask, otherwise
+            // the next frame's clear would only clear the alpha channel
+            draw_rectangle(0.0, 0.0, 1.0, 1.0, Color::new(0.0, 0.0, 0.0, 0.0));
+        }
+    }
+}
