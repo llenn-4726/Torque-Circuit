@@ -6,7 +6,7 @@
 
 use crate::ai::{lap_time, road_grip, AiDriver, STYLES};
 use crate::audio::{Audio, Sfx};
-use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, MAX_NUMBER, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
+use crate::cars::{all_specs, build_tuned, fit_parts, CALIPERS, ENGINES, INTERIORS, KITS, TYRE_STYLES, WHEELS, WINGS, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, MAX_NUMBER, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
 use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
 use crate::hud::{ordinal, ordinal_place, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
@@ -65,6 +65,8 @@ enum Screen {
     Garage,
     /// the car's looks: paints, design, rims, headlights
     Paint,
+    /// wing, body kit, tyres, engine swap, callipers, steering wheel, interior
+    Parts,
     Settings,
     Leaderboards,
     Multi,
@@ -264,9 +266,11 @@ pub struct App {
     garage_cursor: [usize; PART_COUNT],
     /// the paint shop shows the car at night (headlights)
     paint_night: bool,
+    /// engine shown on the parts screen (`cars::ENGINES`), bought or not
+    parts_engine: usize,
     /// circuit of the garage's lap estimate
     garage_map: usize,
-    stats_cache: HashMap<(usize, Levels, usize), Stats>,
+    stats_cache: HashMap<(usize, Levels, usize, usize, usize), Stats>,
     /// garage estimates: (car, levels, tune, map) -> (lap time, speed in the tightest corner km/h)
     estimates: HashMap<(usize, Levels, usize, usize), (f32, f32)>,
     /// the standard layout of each circuit, for the estimates
@@ -377,6 +381,7 @@ impl App {
             garage_car: car,
             garage_cursor: profile.garage[car].equipped,
             paint_night: false,
+            parts_engine: 0,
             garage_map: 0,
             stats_cache: HashMap::new(),
             estimates: HashMap::new(),
@@ -449,8 +454,14 @@ impl App {
         }
     }
 
+    /// Performance of a car as fitted (with its engine and wing).
     fn stats(&mut self, car: usize, levels: Levels, tune: usize) -> Stats {
-        *self.stats_cache.entry((car, levels, tune)).or_insert_with(|| measure(&build_tuned(&all_specs()[car], &levels, tune, Handling::default())))
+        let l = self.profile.garage[car].livery;
+        *self.stats_cache.entry((car, levels, tune, l.engine, l.wing)).or_insert_with(|| {
+            let mut p = build_tuned(&all_specs()[car], &levels, tune, Handling::default());
+            fit_parts(&mut p, &l);
+            measure(&p)
+        })
     }
 
     /// Estimated lap (AI at 0.95 on the standard layout) and speed in the tightest corner.
@@ -470,7 +481,7 @@ impl App {
     /// Record key of the player's car as fitted now, on a circuit layout.
     fn my_record_key(&self, map: usize, layout: Layout) -> String {
         let c = &self.profile.garage[self.profile.car];
-        Profile::record_key(&track_key(map, layout), self.profile.car, &c.equipped, c.tune())
+        Profile::record_key(&track_key(map, layout), self.profile.car, &c.equipped, c.tune()) + &Profile::parts_key(&c.livery)
     }
 
     // ================================================================ frame
@@ -504,14 +515,14 @@ impl App {
         match self.screen {
             Screen::Race => self.race_frame(dt, nav),
             Screen::Replay => self.replay_frame(dt, nav),
-            Screen::Garage | Screen::Paint => {
+            Screen::Garage | Screen::Paint | Screen::Parts => {
                 let g = &self.profile.garage[self.garage_car];
                 let night = self.screen == Screen::Paint && self.paint_night;
                 draw_turntable(&mut self.batch, self.garage_car, g.color, &g.livery, self.turn, night);
-                if self.screen == Screen::Garage {
-                    self.garage(nav);
-                } else {
-                    self.paint_shop(nav);
+                match self.screen {
+                    Screen::Garage => self.garage(nav),
+                    Screen::Paint => self.paint_shop(nav),
+                    _ => self.parts_shop(nav),
                 }
             }
             _ => {
@@ -1007,6 +1018,7 @@ impl App {
             rows.push(Row::value(PART_NAMES[p], state));
         }
         rows.push(Row::value("Apparence", format!("{} · {} ›", PAINT_NAMES[save.color], DESIGNS[save.livery.design])));
+        rows.push(Row::value("Pièces et intérieur", format!("{} · {} ›", WINGS[save.livery.wing], ENGINES[save.livery.engine].0)));
         rows.push(Row::value("Circuit d'essai", all_maps()[self.garage_map].name));
         rows.push(Row::button(if self.profile.car == car { "Retour" } else { "Choisir cette voiture" }));
         rows.push(Row::button("Retour").disabled(self.profile.car == car));
@@ -1130,8 +1142,12 @@ impl App {
                 }
             }
             (8, Action::Activate) => self.go(Screen::Paint),
-            (9, _) => self.garage_map = (self.garage_map as i32 + d).rem_euclid(MAP_COUNT as i32) as usize,
-            (10, Action::Activate) => {
+            (9, Action::Activate) => {
+                self.parts_engine = self.profile.garage[car].livery.engine;
+                self.go(Screen::Parts);
+            }
+            (10, _) => self.garage_map = (self.garage_map as i32 + d).rem_euclid(MAP_COUNT as i32) as usize,
+            (11, Action::Activate) => {
                 if self.profile.car == car {
                     self.save();
                     self.leave_garage();
@@ -1141,12 +1157,125 @@ impl App {
                     self.say(format!("{} sera votre voiture de course", spec.name));
                 }
             }
-            (11, Action::Activate) => {
+            (12, Action::Activate) => {
                 self.save();
                 self.leave_garage();
             }
             _ => {}
         }
+    }
+
+    /// Parts: wing, body kit, tyre walls, engine swap (bought once per car),
+    /// callipers, steering wheel and interior.
+    fn parts_shop(&mut self, nav: Nav) {
+        let s = scale();
+        let (w, h) = (screen_width(), screen_height());
+        let car = self.garage_car;
+        let spec = &all_specs()[car];
+        title("Pièces et intérieur", "Aileron, carrosserie, pneus, moteur, freins, volant, intérieur : pour chaque voiture");
+        text(spec.name, 60.0 * s, h - 150.0 * s, 44.0 * s, WHITE);
+        text(spec.class, 60.0 * s, h - 118.0 * s, 22.0 * s, ACCENT);
+        let g = self.profile.garage[car].clone();
+        let l = g.livery;
+        let shown = self.parts_engine.min(ENGINES.len() - 1);
+        let owned = |k: usize| k == 0 || g.engines & (1 << k) != 0;
+        let engine_state = if shown == l.engine {
+            format!("{} (monté)", ENGINES[shown].0)
+        } else if owned(shown) {
+            format!("{} : Entrée pour monter", ENGINES[shown].0)
+        } else {
+            format!("{} : {}", ENGINES[shown].0, fmt_money(ENGINES[shown].1))
+        };
+        let rows = vec![
+            Row::value("Voiture", spec.name),
+            Row::value("Aileron", WINGS[l.wing]),
+            Row::value("Carrosserie", KITS[l.kit]),
+            Row::value("Flancs des pneus", TYRE_STYLES[l.tyres]),
+            Row::value("Moteur", engine_state),
+            Row::value("Étriers de frein", CALIPERS[l.calipers].0),
+            Row::value("Volant", WHEELS[l.wheel]),
+            Row::value("Intérieur", INTERIORS[l.interior]),
+            Row::button("Retour"),
+        ];
+        let px = w - 660.0 * s;
+        let row_h = 38.0 * s;
+        let mut nav = nav;
+        let buy = nav.ok && self.menu.sel == 4;
+        if buy {
+            nav.ok = false;
+        }
+        self.menu.row = 38.0;
+        let action = self.menu.run(&rows, px, 150.0 * s, 620.0 * s, nav);
+        // what the selected part does
+        let note = match self.menu.sel {
+            1 => match l.wing {
+                0 => "L'aileron de série de la voiture (ou aucun)",
+                1 => "Rien sur le coffre : le plus léger dans l'air",
+                2 => "+ un peu d'appui à haute vitesse   ·   à peine plus de traînée",
+                3 => "+ beaucoup d'appui sur l'arrière en courbe rapide   ·   - vitesse de pointe",
+                _ => "+ bon appui, bien sur la terre   ·   - un peu de vitesse de pointe",
+            },
+            2 => "Jupes, lame et diffuseur, ou extensions d'ailes boulonnées : pour le style",
+            4 => ENGINES[shown].2,
+            6 | 7 => "Visible en vue cockpit",
+            _ => "Gauche / droite pour changer",
+        };
+        let ny = 150.0 * s + rows.len() as f32 * row_h + 16.0 * s;
+        panel(px, ny, 620.0 * s, 64.0 * s, 0.7);
+        text(note, px + 20.0 * s, ny + 38.0 * s, 17.0 * s, DIM);
+        hint("Gauche / droite : changer   ·   Moteur : Entrée pour acheter ou monter   ·   Échap : retour au garage");
+
+        if buy {
+            let price = ENGINES[shown].1;
+            if shown == l.engine {
+                return;
+            }
+            if !owned(shown) {
+                if self.profile.money < price {
+                    self.say(format!("Il manque {}", fmt_money(price - self.profile.money)));
+                    return;
+                }
+                self.profile.money -= price;
+                self.profile.garage[car].engines |= 1 << shown;
+                self.audio.play(Sfx::Cash);
+            }
+            self.profile.garage[car].livery.engine = shown;
+            self.say(format!("{} monté", ENGINES[shown].0));
+            self.save();
+            return;
+        }
+        let Some((i, a)) = action else {
+            return;
+        };
+        let d = if let Action::Adjust(d) = a { d } else { 0 };
+        let step = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
+        let lv = &mut self.profile.garage[car].livery;
+        match (i, a) {
+            (_, Action::Back) | (8, Action::Activate) => {
+                self.save();
+                self.go(Screen::Garage);
+                self.menu.sel = 9;
+                return;
+            }
+            (0, _) => {
+                self.garage_car = step(car, CAR_COUNT);
+                self.garage_cursor = self.profile.garage[self.garage_car].equipped;
+                self.parts_engine = self.profile.garage[self.garage_car].livery.engine;
+                return;
+            }
+            (1, _) => lv.wing = step(lv.wing, WINGS.len()),
+            (2, _) => lv.kit = step(lv.kit, KITS.len()),
+            (3, _) => lv.tyres = step(lv.tyres, TYRE_STYLES.len()),
+            (4, Action::Adjust(_)) => {
+                self.parts_engine = step(shown, ENGINES.len());
+                return;
+            }
+            (5, _) => lv.calipers = step(lv.calipers, CALIPERS.len()),
+            (6, _) => lv.wheel = step(lv.wheel, WHEELS.len()),
+            (7, _) => lv.interior = step(lv.interior, INTERIORS.len()),
+            _ => return,
+        }
+        self.save();
     }
 
     /// Buys or fits the level under the cursor of part `p` (in the active loadout).
@@ -2023,7 +2152,7 @@ impl App {
         let opts = RaceOptions { layout, ..c.opts };
         let laps = c.laps;
         let car = me.car;
-        let key = Profile::record_key(&track_key(map, layout), car, &me.levels, me.tune);
+        let key = Profile::record_key(&track_key(map, layout), car, &me.levels, me.tune) + &Profile::parts_key(&me.livery);
         let setup = RaceSetup { map, laps, mode: Mode::Race, entrants, handling: self.profile.settings.handling(), quality: self.profile.settings.quality, opts, ghost: Ghost::load(&key) };
         self.begin(Race::new(&setup), key);
     }
@@ -2176,6 +2305,9 @@ impl App {
             let skid = if e.off_road || race.world.map.road.loose > 0.5 { skid * 0.3 } else { skid };
             let idle = if race.started() { rpm } else { 0.15 + e.input.throttle * 0.3 };
             self.audio.set_car(!self.paused || online, idle, if race.started() { e.input.throttle } else { 0.2 }, skid);
+            // the engine's voice: the car's own, or the swap's
+            let swap = e.setup.livery.engine.min(ENGINES.len() - 1);
+            self.audio.set_voice(if swap == 0 { all_specs()[e.setup.car].model.voice } else { swap as u8 });
             self.knock = (self.knock - dt * 2.5).max(0.0);
             let k = self.profile.settings.rumble;
             if self.paused || self.autopilot.is_some() || k <= 0.0 {
@@ -2809,7 +2941,7 @@ impl App {
             161 => {
                 // the paint shop: a rally car in a two-colour livery, gravel wheels, yellow lamps
                 self.garage_car = 3;
-                self.profile.garage[3].livery = Livery { paint2: 7, design: 4, rims: 3, rim_color: 4, lights: 2, number: 5 };
+                self.profile.garage[3].livery = Livery { paint2: 7, design: 4, rims: 3, rim_color: 4, lights: 2, number: 5, wing: 4, kit: 2, calipers: 2, ..Livery::default() };
                 self.go(Screen::Paint);
                 self.menu.sel = 3;
                 None
@@ -2817,14 +2949,14 @@ impl App {
             164 => Some("paint"),
             165 => {
                 self.garage_car = 4;
-                self.profile.garage[4].livery = Livery { paint2: 2, design: 2, rims: 1, rim_color: 3, lights: 1, number: 0 };
+                self.profile.garage[4].livery = Livery { paint2: 2, design: 2, rims: 1, rim_color: 3, lights: 1, number: 0, wing: 3, kit: 1, tyres: 1, ..Livery::default() };
                 None
             }
             167 => Some("paint-aster"),
             168 => {
                 self.garage_car = 5;
                 self.paint_night = true;
-                self.profile.garage[5].livery = Livery { paint2: 8, design: 3, rims: 2, rim_color: 1, lights: 2, number: 16 };
+                self.profile.garage[5].livery = Livery { paint2: 8, design: 3, rims: 2, rim_color: 1, lights: 2, number: 16, kit: 2, tyres: 2, interior: 2, wheel: 2, ..Livery::default() };
                 None
             }
             169 => {
@@ -2832,6 +2964,15 @@ impl App {
                 Some("paint-kestrel")
             }
             170 => {
+                // the parts: the Aster with a GT wing and the sport kit, looking at the engine swaps
+                self.garage_car = 4;
+                self.parts_engine = 3;
+                self.go(Screen::Parts);
+                self.menu.sel = 4;
+                None
+            }
+            172 => Some("parts"),
+            173 => {
                 self.go(Screen::Solo);
                 self.solo.map = 1;
                 self.solo.trace = 3;

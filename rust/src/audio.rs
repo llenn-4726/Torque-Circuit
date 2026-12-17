@@ -44,6 +44,7 @@ impl AtomicF32 {
 }
 
 struct Shared {
+    voice: AtomicF32,
     rpm: AtomicF32,
     load: AtomicF32,
     engine_on: AtomicF32,
@@ -63,6 +64,7 @@ impl Audio {
     /// Opens the default output; without a sound card the game stays silent.
     pub fn new() -> Audio {
         let shared = Arc::new(Shared {
+            voice: AtomicF32::new(0.0),
             rpm: AtomicF32::new(0.0),
             load: AtomicF32::new(0.0),
             engine_on: AtomicF32::new(0.0),
@@ -88,6 +90,11 @@ impl Audio {
         self.shared.rpm.set(rpm);
         self.shared.load.set(load);
         self.shared.skid.set(skid);
+    }
+
+    /// The engine's voice: 0 plain, 1 high-revving, 2 turbo, 3 V8.
+    pub fn set_voice(&self, voice: u8) {
+        self.shared.voice.set(voice as f32);
     }
 
     pub fn play(&self, sfx: Sfx) {
@@ -148,7 +155,10 @@ struct Voice {
 /// The synthesizer; it has no state outside this struct.
 pub struct Synth {
     rate: f32,
+    voice: u8,
     phase: f32,
+    /// the turbo's whistle
+    whistle: f32,
     rpm: f32,
     load: f32,
     on: f32,
@@ -178,7 +188,9 @@ impl Synth {
         let bp_coef = [alpha / a0, 0.0, -alpha / a0, -2.0 * w0.cos() / a0, (1.0 - alpha) / a0];
         Synth {
             rate,
+            voice: 0,
             phase: 0.0,
+            whistle: 0.0,
             rpm: 0.0,
             load: 0.0,
             on: 0.0,
@@ -200,6 +212,7 @@ impl Synth {
     }
 
     fn read_params(&mut self, s: &Shared) {
+        self.voice = s.voice.get() as u8;
         self.target_rpm = s.rpm.get();
         self.target_load = s.load.get();
         self.target_on = s.engine_on.get();
@@ -243,14 +256,33 @@ impl Synth {
         self.on += (self.target_on - self.on) * k * 0.5;
         self.skid += (self.target_skid - self.skid) * k;
 
-        // engine: firing frequency follows the revs, a few harmonics, some noise
-        let f0 = 28.0 + self.rpm * 170.0;
-        self.phase = (self.phase + f0 * dt) % 1.0;
+        // engine: firing frequency follows the revs, a few harmonics, some noise;
+        // each voice has its own range and colour
+        let (base, range) = match self.voice {
+            1 => (34.0, 215.0),
+            3 => (22.0, 128.0),
+            _ => (28.0, 170.0),
+        };
+        let f0 = base + self.rpm * range;
+        // the phase runs over two turns so that the V8's half-order rumble stays smooth
+        self.phase = (self.phase + f0 * dt) % 2.0;
         let p = self.phase * std::f32::consts::TAU;
         let n = self.white();
-        let tone = p.sin() * 0.55 + (2.0 * p).sin() * 0.3 + (3.0 * p).sin() * 0.18 + (0.5 * p).sin() * 0.25;
-        let rough = n * (0.10 + 0.25 * self.load);
+        let tone = match self.voice {
+            // high-revving: brighter, little rumble
+            1 => p.sin() * 0.5 + (2.0 * p).sin() * 0.32 + (3.0 * p).sin() * 0.22 + (4.0 * p).sin() * 0.12 + (0.5 * p).sin() * 0.1,
+            // V8: a deep, uneven burble
+            3 => (p.sin() * 0.5 + (2.0 * p).sin() * 0.22 + (0.5 * p).sin() * 0.5) * (1.0 + 0.35 * (0.5 * p + 0.3 * (0.25 * p).sin()).sin()),
+            _ => p.sin() * 0.55 + (2.0 * p).sin() * 0.3 + (3.0 * p).sin() * 0.18 + (0.5 * p).sin() * 0.25,
+        };
+        let burble = if self.voice == 3 { 1.0 + (1.0 - self.load) * 1.5 } else { 1.0 };
+        let rough = n * (0.10 + 0.25 * self.load) * burble;
         let mut engine = ((tone + rough) * (1.2 + self.load * 1.3)).tanh() * (0.22 + 0.2 * self.load) * self.on;
+        if self.voice == 2 {
+            // the turbo spools up with the revs and the throttle
+            self.whistle = (self.whistle + (2200.0 + 2600.0 * self.rpm) * dt) % 1.0;
+            engine = engine * 0.9 + (self.whistle * std::f32::consts::TAU).sin() * 0.035 * self.load * self.rpm * self.on;
+        }
         // on the limiter the ignition cuts in and out
         self.limiter = (self.limiter + dt * 17.0) % 1.0;
         if self.target_rpm >= 0.985 && self.target_load > 0.5 && self.limiter > 0.55 {

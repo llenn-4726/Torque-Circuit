@@ -72,6 +72,28 @@ pub const MAX_NUMBER: u8 = 99;
 /// Headlight colours.
 pub const LIGHTS: [(&str, (u8, u8, u8)); 4] = [("Halogène", (255, 240, 205)), ("Xénon", (215, 232, 255)), ("Jaune", (255, 205, 80)), ("Bleuté", (170, 200, 255))];
 
+/// Wings: the car's own, none, or one of three; the bigger ones press the
+/// rear onto the road at speed (and slow the car a little).
+pub const WINGS: [&str; 5] = ["D'origine", "Aucun", "Becquet", "Aileron GT", "Aileron rallye"];
+/// Body kits.
+pub const KITS: [&str; 3] = ["D'origine", "Sport (jupes, lame, diffuseur)", "Large (extensions d'ailes)"];
+/// Tyre sidewalls.
+pub const TYRE_STYLES: [&str; 4] = ["D'origine", "Lettrage blanc", "Flanc blanc", "Liseré rouge"];
+/// Engines: the car's own or a swap, with its price and what it changes.
+pub const ENGINES: [(&str, u32, &str); 4] = [
+    ("D'origine", 0, "Le moteur de série"),
+    ("Atmosphérique pointu", 1500, "+ puissance en haut, monte vite dans les tours   ·   - moins de couple en bas"),
+    ("Turbo gros débit", 2500, "+ couple et puissance, sifflement du turbo   ·   - plus lourd (+25 kg)"),
+    ("V8 de course", 4000, "+ beaucoup de puissance, son grave   ·   - lourd sur l'avant (+90 kg)"),
+];
+/// Brake calliper colours (`None`: the car's own; a car without callipers gets some).
+pub const CALIPERS: [(&str, Option<(u8, u8, u8)>); 6] =
+    [("D'origine", None), ("Rouge", Some((200, 25, 20))), ("Jaune", Some((240, 180, 20))), ("Bleu", Some((30, 90, 210))), ("Noir", Some((25, 25, 28))), ("Vert", Some((40, 160, 70)))];
+/// Steering wheels, seen from the driver's seat.
+pub const WHEELS: [&str; 4] = ["D'origine", "Sport", "Rallye (baquet)", "Papillon"];
+/// Interiors, seen from the driver's seat.
+pub const INTERIORS: [&str; 4] = ["Course (arceau)", "Route", "Cuir fauve", "Carbone"];
+
 /// How a car looks besides its main paint: all indices, 0 is the car's own look.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[serde(default)]
@@ -88,6 +110,14 @@ pub struct Livery {
     pub lights: usize,
     /// race number on the doors, 0 for none
     pub number: u8,
+    /// `WINGS`, `KITS`, `TYRE_STYLES`, `ENGINES`, `CALIPERS`, `WHEELS`, `INTERIORS`
+    pub wing: usize,
+    pub kit: usize,
+    pub tyres: usize,
+    pub engine: usize,
+    pub calipers: usize,
+    pub wheel: usize,
+    pub interior: usize,
 }
 
 impl Livery {
@@ -100,6 +130,13 @@ impl Livery {
             rim_color: self.rim_color.min(RIM_COLORS.len() - 1),
             lights: self.lights.min(LIGHTS.len() - 1),
             number: self.number.min(MAX_NUMBER),
+            wing: self.wing.min(WINGS.len() - 1),
+            kit: self.kit.min(KITS.len() - 1),
+            tyres: self.tyres.min(TYRE_STYLES.len() - 1),
+            engine: self.engine.min(ENGINES.len() - 1),
+            calipers: self.calipers.min(CALIPERS.len() - 1),
+            wheel: self.wheel.min(WHEELS.len() - 1),
+            interior: self.interior.min(INTERIORS.len() - 1),
         }
     }
 
@@ -112,6 +149,13 @@ impl Livery {
             rim_color: [0, 4, 2, 0, 3, 1][k % 6],
             lights: [0, 2, 1, 0, 2, 1][k % 6],
             number: [7, 12, 3, 21, 9, 44][k % 6],
+            wing: [0, 3, 0, 2, 4, 0][k % 6],
+            kit: [0, 1, 2, 0, 1, 0][k % 6],
+            tyres: [0, 1, 0, 3, 0, 2][k % 6],
+            engine: 0,
+            calipers: [0, 1, 2, 0, 3, 0][k % 6],
+            wheel: 0,
+            interior: 0,
         }
     }
 
@@ -165,6 +209,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
                 counter_steer_assist: 0.75,
                 offroad: 0.0,
                 engine_brake: 500.0,
+                downforce: 0.0,
             },
             wheel_radius: 0.32,
             wheel_width: 0.26,
@@ -201,6 +246,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
                 counter_steer_assist: 0.75,
                 offroad: 0.1,
                 engine_brake: 600.0,
+                downforce: 0.0,
             },
             wheel_radius: 0.36,
             wheel_width: 0.30,
@@ -237,6 +283,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
                 counter_steer_assist: 0.75,
                 offroad: 0.85,
                 engine_brake: 600.0,
+                downforce: 0.0,
             },
             wheel_radius: 0.46,
             wheel_width: 0.34,
@@ -273,6 +320,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
                 counter_steer_assist: 0.75,
                 offroad: 0.60,
                 engine_brake: 550.0,
+                downforce: 0.0,
             },
             wheel_radius: 0.33,
             wheel_width: 0.26,
@@ -309,6 +357,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
                 counter_steer_assist: 0.75,
                 offroad: 0.30,
                 engine_brake: 550.0,
+                downforce: 0.0,
             },
             wheel_radius: 0.32,
             wheel_width: 0.28,
@@ -345,6 +394,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
                 counter_steer_assist: 0.75,
                 offroad: 0.40,
                 engine_brake: 450.0,
+                downforce: 0.0,
             },
             wheel_radius: 0.31,
             wheel_width: 0.20,
@@ -436,6 +486,38 @@ pub fn build_tuned(spec: &CarSpec, levels: &Levels, tune: usize, handling: Handl
     p.steer_falloff *= 1.6 - 1.2 * handling.steer_sensitivity;
     p.counter_steer_assist = handling.assist;
     p
+}
+
+/// What the engine swap and the wing change in the physics.
+pub fn fit_parts(p: &mut CarParams, livery: &Livery) {
+    match livery.engine {
+        1 => {
+            p.power *= 1.1;
+            p.max_drive *= 0.94;
+        }
+        2 => {
+            p.power *= 1.08;
+            p.max_drive *= 1.12;
+            p.mass += 25.0;
+        }
+        3 => {
+            p.power *= 1.22;
+            p.max_drive *= 1.15;
+            p.mass += 90.0;
+            p.inertia *= 1.04;
+            p.engine_brake *= 1.3;
+        }
+        _ => {}
+    }
+    // downforce (N per (m/s)²) and the drag that comes with it
+    let (down, drag) = match livery.wing {
+        2 => (0.25, 0.01),
+        3 => (0.9, 0.04),
+        4 => (0.6, 0.025),
+        _ => (0.0, 0.0),
+    };
+    p.downforce += down;
+    p.drag += drag;
 }
 
 /// Measured performance, shown as bars and numbers.

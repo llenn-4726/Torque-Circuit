@@ -51,6 +51,8 @@ pub struct CarParams {
     pub offroad: f32,
     /// N, engine braking on the driven wheels when the throttle is released
     pub engine_brake: f32,
+    /// N per (m/s)², wings pressing the car down (three quarters on the rear)
+    pub downforce: f32,
 }
 
 impl CarParams {
@@ -81,6 +83,7 @@ impl CarParams {
             counter_steer_assist: 0.75,
             offroad: 0.0,
             engine_brake: 0.0,
+            downforce: 0.0,
         }
     }
 }
@@ -389,8 +392,9 @@ impl Car {
         // --- normal loads with longitudinal weight transfer
         let transfer = p.cg_height / wheelbase * p.mass * self.accel_long * p.transfer_grip;
         let min_load = p.mass * G * 0.15;
-        let load_front = (p.mass * G * p.cg_rear / wheelbase - transfer).max(min_load);
-        let load_rear = (p.mass * G * p.cg_front / wheelbase + transfer).max(min_load);
+        let down = p.downforce * speed * speed;
+        let load_front = (p.mass * G * p.cg_rear / wheelbase - transfer).max(min_load) + down * 0.25;
+        let load_rear = (p.mass * G * p.cg_front / wheelbase + transfer).max(min_load) + down * 0.75;
 
         // --- drive / brake requests
         let mut drive = 0.0;

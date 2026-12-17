@@ -52,11 +52,14 @@ pub struct CarSave {
     pub loadouts: Vec<Loadout>,
     /// index of the loadout in use
     pub active: usize,
+    /// engine swaps bought (bit k: `cars::ENGINES[k]`); the car's own is always there
+    #[serde(default)]
+    pub engines: u8,
 }
 
 impl Default for CarSave {
     fn default() -> Self {
-        CarSave { levels: [0; PART_COUNT], equipped: [0; PART_COUNT], color: 0, livery: Livery::default(), loadouts: default_loadouts([0; PART_COUNT]), active: 0 }
+        CarSave { levels: [0; PART_COUNT], equipped: [0; PART_COUNT], color: 0, livery: Livery::default(), loadouts: default_loadouts([0; PART_COUNT]), active: 0, engines: 0 }
     }
 }
 
@@ -347,6 +350,10 @@ impl Profile {
         self.garage.truncate(CAR_COUNT);
         for c in &mut self.garage {
             c.livery = c.livery.sanitized();
+            // an engine swap not bought falls back to the car's own
+            if c.livery.engine > 0 && c.engines & (1 << c.livery.engine) == 0 {
+                c.livery.engine = 0;
+            }
             for i in 0..PART_COUNT {
                 c.levels[i] = c.levels[i].min(crate::cars::MAX_LEVEL);
                 c.equipped[i] = c.equipped[i].min(c.levels[i]);
@@ -406,6 +413,11 @@ impl Profile {
     pub fn record_key(track: &str, car: usize, levels: &Levels, tune: usize) -> String {
         let l: String = levels.iter().map(|v| char::from(b'0' + (*v).min(9) as u8)).collect();
         format!("{track}-{car}-{l}-{tune}")
+    }
+
+    /// What an engine swap or a wing adds to a record key (nothing for the car's own).
+    pub fn parts_key(livery: &Livery) -> String {
+        if livery.engine == 0 && livery.wing <= 1 { String::new() } else { format!("-p{}{}", livery.engine, livery.wing) }
     }
 
     pub fn record(&self, key: &str) -> Option<f32> {
@@ -503,7 +515,8 @@ mod tests {
         p.money = 4321;
         p.garage[1].levels = [3, 2, 1, 0, 0];
         p.garage[1].equipped = [3, 1, 1, 0, 0];
-        p.garage[4].livery = Livery { paint2: 3, design: 4, rims: 3, rim_color: 4, lights: 2, number: 27 };
+        p.garage[4].livery = Livery { paint2: 3, design: 4, rims: 3, rim_color: 4, lights: 2, number: 27, wing: 3, engine: 2, interior: 3, ..Livery::default() };
+        p.garage[4].engines = 1 << 2;
         let key = Profile::record_key("2", 1, &[3, 1, 1, 0, 0], 2);
         assert_eq!(key, "2-1-31100-2");
         p.offer_record(&key, 61.5);

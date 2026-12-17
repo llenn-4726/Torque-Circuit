@@ -4,7 +4,7 @@
 //! (wings, mirrors, spot lamps) and detailed wheels complete them. A look is
 //! built once (car, paint, livery) and kept on the graphics card.
 
-use crate::cars::{paint, CarSpec, Livery, LIGHTS, PAINTS, RIM_COLORS};
+use crate::cars::{paint, CarSpec, Livery, CALIPERS, LIGHTS, PAINTS, RIM_COLORS};
 use crate::gpu::{CarVertex, LAMP_HEAD, LAMP_TAIL};
 use crate::models::{Arch, CarModel, Station};
 use macroquad::prelude::{vec2, vec3, Color, Mat4, Vec2, Vec3};
@@ -109,7 +109,11 @@ impl Palette {
             _ if livery.rim_color == RIM_COLORS.len() - 1 => (body, true),
             _ => own,
         };
-        Palette { body, second, roof, head, rim, rim_painted, caliper: model.caliper.unwrap_or(rgb(0.75, 0.1, 0.08)) }
+        let caliper = match CALIPERS[livery.calipers % CALIPERS.len()].1 {
+            Some(c) => from_u8(c),
+            None => model.caliper.unwrap_or(rgb(0.75, 0.1, 0.08)),
+        };
+        Palette { body, second, roof, head, rim, rim_painted, caliper }
     }
 
     pub fn mat(&self, role: Role) -> Mat {
@@ -1005,6 +1009,11 @@ impl Kit<'_> {
         }
     }
 
+    /// The car keeps its own wing (the livery fits none of the others).
+    pub fn own_wing(&self) -> bool {
+        self.livery.wing == 0
+    }
+
     fn keep(&self, top: f32) -> bool {
         !self.interior || top < self.roof_line
     }
@@ -1190,7 +1199,11 @@ fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, holes: &[Hole
                 let top = pe + ne * arch.out;
                 let tuck = vec3(pe.x - 0.03, pe.y, pe.z);
                 let (rim_p, face_n, wall_n) = if arch.flare {
-                    (po + no * arch.out, (ne + no).normalize_or_zero(), (radial + no * 0.3).normalize_or_zero())
+                    // a flat extension bolted on: level with the raised edge, then a
+                    // wall straight back to the body
+                    let q = at(r_out, a);
+                    let rim = vec3(top.x, q.y, q.x);
+                    (rim, vec3(1.0, 0.0, 0.0), (radial + Vec3::X * 0.3).normalize_or_zero())
                 } else {
                     (po + no * 0.0015, (ne + no + radial * (arch.out / arch.lip.max(0.01))).normalize_or_zero(), no)
                 };
@@ -1201,7 +1214,7 @@ fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, holes: &[Hole
                     mb.vert(s(top), s(face_n), lip_m),
                     mb.vert(s(rim_p), s(face_n), lip_m),
                     mb.vert(s(rim_p), s(wall_n), lip_m),
-                    mb.vert(s(pf + nf * 0.0015), s(wall_n), lip_m),
+                    mb.vert(s(if arch.flare { vec3(pf.x.min(top.x) - 0.01, pf.y, pf.z) } else { pf + nf * 0.0015 }), s(wall_n), lip_m),
                 ];
                 if let Some(p) = prev {
                     mb.quad(p[0], ids[0], ids[1], p[1]);
@@ -1237,7 +1250,8 @@ impl RimStyle {
 }
 
 /// A wheel in its own space: the axle along x, the outer face toward +x.
-pub fn build_wheel(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, style: RimStyle, lugs: bool, coarse: bool) {
+#[allow(clippy::too_many_arguments)]
+pub fn build_wheel(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, style: RimStyle, lugs: bool, coarse: bool, tyres: usize) {
     // fewer sides from afar
     let n = |k: usize| if coarse { (k / 2).max(8) } else { k };
     let id = Mat4::IDENTITY;
@@ -1259,6 +1273,30 @@ pub fn build_wheel(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, style: 
         (hw * 0.8, rim_r - 0.005),
     ];
     revolve(mb, &id, &profile, n(36), tyre, 0.0);
+    // the outer sidewall: white letters, a white wall or a red line
+    let wall_x = |rad: f32| {
+        let (a, b, c) = ((hw * 0.8, rim_r - 0.005), (hw * 0.97, side_r), (hw, r - 0.05));
+        let (p, q) = if rad < b.1 { (a, b) } else { (b, c) };
+        p.0 + (q.0 - p.0) * ((rad - p.1) / (q.1 - p.1)).clamp(0.0, 1.0) + 0.0025
+    };
+    let band = |mb: &mut MeshBuilder, r0: f32, r1: f32, m: Mat| revolve(mb, &id, &[(wall_x(r0), r0), (wall_x(r1), r1)], n(36), m, 0.0);
+    match tyres {
+        1 if !coarse => {
+            let white = pal.mat(Role::White);
+            let rad = (side_r + r - 0.05) * 0.5;
+            for arc in [0.0f32, PI] {
+                for i in 0..10 {
+                    let a = arc - 0.55 + i as f32 * 0.12;
+                    let tall = [0.03f32, 0.026, 0.03, 0.022, 0.03, 0.028, 0.03, 0.024, 0.03, 0.026][i];
+                    let m = Mat4::from_rotation_x(a);
+                    rbox(mb, &m, vec3(wall_x(rad) + 0.001, rad, 0.0), vec3(0.004, tall, 0.022), 0.002, white);
+                }
+            }
+        }
+        2 => band(mb, rim_r + 0.012, side_r + (r - side_r) * 0.3, pal.mat(Role::White)),
+        3 => band(mb, side_r - 0.006, side_r + 0.006, finish(rgb(0.8, 0.06, 0.05), 0.5, 0.0, 0, 0.3)),
+        _ => {}
+    }
     if lugs {
         // big tread blocks, staggered on two rows
         let blocks = if coarse { 12 } else { 18 };
@@ -1345,7 +1383,14 @@ pub fn build_car(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: 
     let mut mb = MeshBuilder::default();
     let open = interior.then(|| (cabin_loft.front + 0.05, cabin_loft.back));
     let paint_m = pal.mat(Role::Paint);
-    let holes = wheel_holes(spec, &model.arch);
+    // the wide kit bolts plastic extensions on the arches
+    let arch = if livery.kit == 2 {
+        let a = model.arch;
+        Arch { gap: a.gap, lip: a.lip.max(0.1), out: a.out.max(0.05), role: Role::Dark, flare: true }
+    } else {
+        model.arch
+    };
+    let holes = wheel_holes(spec, &arch);
     // the well's inner wall, just inside the tyre
     let x_in = spec.half_track - spec.wheel_width * 0.5 - 0.04;
     let body_look = |holes: Vec<Hole>| LoftLook { side: paint_m, top: paint_m, under: pal.mat(Role::Under), open, caps: true, holes, cut_x: x_in + 0.01, cell: if coarse { 0.03 } else { 0.01 } };
@@ -1360,17 +1405,18 @@ pub fn build_car(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: 
         loft_mesh(&mut mb, &cabin_loft, model.cabin_round, model.roof_crown, &LoftLook { side: roof, top: roof, under: roof, open: None, caps: true, holes: Vec::new(), cut_x: 0.0, cell: 0.01 });
     }
     let rc = Raycaster::new(&mb);
-    wheel_arches(&mut mb, &whole, &body_loft, &holes, x_in, &model.arch, &pal);
+    wheel_arches(&mut mb, &whole, &body_loft, &holes, x_in, &arch, &pal);
     let roof_line = model.cabin.iter().map(|s| s.y[0]).fold(f32::MAX, f32::min) + 0.25;
     let mut kit = Kit { spec, model, livery, interior, coarse, body: &body_loft, cabin: &cabin_loft, mb: &mut mb, rc: &rc, pal: &pal, heads: Vec::new(), tails: Vec::new(), roof_line, open };
     (model.dress)(&mut kit);
     apply_design(&mut kit);
+    fit_parts(&mut kit);
     let (heads, tails) = (dedup(kit.heads), dedup(kit.tails));
     let lugs = model.lugs;
     let mut wheel = MeshBuilder::default();
-    build_wheel(&mut wheel, &pal, spec.wheel_radius, spec.wheel_width, RimStyle::new(model, livery.rims), lugs, coarse);
+    build_wheel(&mut wheel, &pal, spec.wheel_radius, spec.wheel_width, RimStyle::new(model, livery.rims), lugs, coarse, livery.tyres);
     let mut caliper = MeshBuilder::default();
-    if model.caliper.is_some() {
+    if model.caliper.is_some() || livery.calipers > 0 {
         build_caliper(&mut caliper, &pal, spec.wheel_radius, spec.wheel_width, lugs);
     }
     CarMeshData { body: mb, wheel, caliper, heads, tails }
@@ -1426,6 +1472,70 @@ impl Kit<'_> {
             let (a, b) = (self.body.at(za), self.body.at(zb));
             let shape = vec![vec2(za + 0.002, at(&a, f0)), vec2(za + 0.002, at(&a, f1)), vec2(zb - 0.002, at(&b, f1)), vec2(zb - 0.002, at(&b, f0))];
             self.sides(&shape, role, layer);
+        }
+    }
+}
+
+/// The wing and the body kit of the livery.
+fn fit_parts(k: &mut Kit) {
+    let wing = k.livery.wing;
+    if wing >= 2 {
+        // on the boot lid, or off the back of the roof when the cabin runs to the tail
+        let roof = k.cabin.back < k.body.back + 0.45;
+        let (z, y, hw) = if roof {
+            let z = k.cabin.back + 0.1;
+            let s = k.cabin_at(z);
+            (z, s.y[2] + k.model.roof_crown * 0.6, s.w[2] + 0.04)
+        } else {
+            let z = k.body.back + 0.2;
+            let s = k.body_at(z);
+            (z, s.y[2] + k.model.crown * 0.4, s.w[2] - 0.02)
+        };
+        match wing {
+            2 => {
+                let m = Mat4::from_translation(vec3(0.0, y + 0.02, z)) * Mat4::from_rotation_x(-0.22);
+                let depth = if roof { 0.3 } else { 0.18 };
+                k.part_at(&m, [0.0, 0.0, -depth * 0.3], [hw * 2.0, 0.028, depth], 0.012, Role::Paint, false);
+            }
+            _ => {
+                let (rise, depth, plane) = match (wing, roof) {
+                    (3, false) => (0.3, 0.3, Role::Black),
+                    (3, true) => (0.12, 0.3, Role::Black),
+                    (_, false) => (0.18, 0.36, Role::Paint),
+                    (_, true) => (0.08, 0.4, Role::Paint),
+                };
+                let span = hw * 2.0 + 0.08;
+                // two uprights, the plane tilted up at the front, end plates
+                for x in [hw * 0.55, -hw * 0.55] {
+                    k.part([x, y + rise * 0.5, z - 0.04], [0.025, rise, 0.12], 0.006, Role::Dark, false);
+                }
+                let m = Mat4::from_translation(vec3(0.0, y + rise + 0.02, z - 0.06)) * Mat4::from_rotation_x(0.12);
+                k.part_at(&m, [0.0, 0.0, 0.0], [span, 0.035, depth], 0.014, plane, false);
+                k.part_at(&m, [span * 0.5, 0.03, -0.01], [0.02, 0.15, depth + 0.06], 0.006, Role::Dark, true);
+                if wing == 3 {
+                    // a gurney flap along the trailing edge
+                    k.part_at(&m, [0.0, 0.025, -depth * 0.5 + 0.01], [span - 0.02, 0.03, 0.012], 0.004, Role::Dark, false);
+                }
+            }
+        }
+    }
+    if k.livery.kit >= 1 {
+        let a = k.model.arch;
+        let r = k.spec.wheel_radius + a.gap + a.lip;
+        let (zf, zr) = (k.spec.base.cg_front - r - 0.02, -k.spec.base.cg_rear + r + 0.02);
+        // side skirts between the arches
+        let steps = 6;
+        for i in 0..steps {
+            let (z0, z1) = (zf + (zr - zf) * i as f32 / steps as f32, zf + (zr - zf) * (i + 1) as f32 / steps as f32);
+            let s = k.body_at((z0 + z1) * 0.5);
+            k.part([s.w[0] + 0.015, s.y[0] + 0.05, (z0 + z1) * 0.5], [0.05, 0.09, (z0 - z1) + 0.004], 0.015, Role::Dark, true);
+        }
+        // a splitter under the nose, a diffuser with fins under the tail
+        let (front, back) = (k.body_at(k.body.front - 0.08), k.body_at(k.body.back + 0.1));
+        k.part([0.0, front.y[0] - 0.005, k.body.front - 0.05], [front.w[0] * 1.9, 0.025, 0.22], 0.008, Role::Dark, false);
+        k.part([0.0, back.y[0] + 0.02, k.body.back + 0.12], [back.w[0] * 1.5, 0.03, 0.3], 0.008, Role::Dark, false);
+        for x in [-0.36f32, -0.12, 0.12, 0.36] {
+            k.part([x * back.w[0] * 1.6, back.y[0] - 0.02, k.body.back + 0.1], [0.012, 0.09, 0.26], 0.004, Role::Dark, false);
         }
     }
 }

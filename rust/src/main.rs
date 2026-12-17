@@ -64,7 +64,10 @@ async fn model_pictures(prefix: &str, opaque: &gfx::OpaqueAlpha) {
             continue;
         }
         let spec = &cars::all_specs()[car];
-        let livery = cars::Livery { design, number: 7, ..Default::default() };
+        // TORQUE_MODELS_PARTS=wing,kit,tyres,calipers
+        let parts: Vec<usize> = std::env::var("TORQUE_MODELS_PARTS").unwrap_or_default().split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        let part = |i: usize| parts.get(i).copied().unwrap_or(0);
+        let livery = cars::Livery { design, number: 7, wing: part(0), kit: part(1), tyres: part(2), calipers: part(3), ..Default::default() };
         for (name, yaw, pitch, dist, night, braking) in views {
             ui::draw_showroom(&mut batch, car, spec.default_paint, &livery, yaw, pitch, dist, night, braking);
             opaque.apply();
@@ -92,7 +95,7 @@ async fn main() {
         app.autopilot = Some(ai::AiDriver::new(0.95, 0.0));
     }
     // TORQUE_MODELS=/some/prefix: every car from several angles, saved as
-    // pictures (TORQUE_MODELS_CAR=index for one car, TORQUE_MODELS_DESIGN=n)
+    // pictures (TORQUE_MODELS_CAR=index for one car, TORQUE_MODELS_DESIGN=n, TORQUE_MODELS_PARTS=wing,kit,tyres,calipers)
     if let Ok(prefix) = std::env::var("TORQUE_MODELS") {
         model_pictures(&prefix, &opaque).await;
         gpu::shutdown();

@@ -53,6 +53,8 @@ pub struct CarModel {
     pub arch: Arch,
     /// where the exhaust comes out (smoke, flames)
     pub exhaust: &'static [[f32; 3]],
+    /// the engine's voice (`audio::VOICES`): 0 plain, 1 high-revving, 2 turbo, 3 V8
+    pub voice: u8,
 }
 
 /// A wheel arch: the opening round the tyre and the lip round its edge.
@@ -152,8 +154,10 @@ fn lynx_dress(k: &mut Kit) {
     k.laid(Proj::Back, &rect(0.0, 0.52, 0.2, 0.055), Role::Plate, 3, false);
     k.rod([0.3, 0.3, -2.05], [0.3, 0.3, -2.24], 0.042, 0.045, 14, Role::Metal, true, true);
     // ducktail, splitter, mirrors
-    let tail = Mat4::from_translation(vec3(0.0, 0.885, -2.06)) * Mat4::from_rotation_x(-0.14);
-    k.part_at(&tail, [0.0, 0.0, 0.0], [1.22, 0.028, 0.22], 0.012, Role::Paint, false);
+    if k.own_wing() {
+        let tail = Mat4::from_translation(vec3(0.0, 0.885, -2.06)) * Mat4::from_rotation_x(-0.14);
+        k.part_at(&tail, [0.0, 0.0, 0.0], [1.22, 0.028, 0.22], 0.012, Role::Paint, false);
+    }
     k.part([0.0, 0.18, 2.12], [1.46, 0.03, 0.2], 0.01, Role::Dark, false);
     k.mirrors(0.38, 0.92, 0.86, Role::Paint);
     sills(k, 0.0, 0.1, Role::Dark);
@@ -187,6 +191,7 @@ pub const LYNX: CarModel = CarModel {
     spare: None,
     arch: Arch { gap: 0.04, lip: 0.025, out: 0.01, role: Role::Paint, flare: false },
     exhaust: &[[0.3, 0.3, -2.25], [-0.3, 0.3, -2.25]],
+    voice: 1,
 };
 
 // ================================================================== Bison V8: muscle car
@@ -234,7 +239,9 @@ fn bison_dress(k: &mut Kit) {
     // bonnet scoop, ducktail, exhausts, mirrors
     k.part([0.0, 0.9, 1.15], [0.56, 0.1, 0.9], 0.04, Role::Paint, false);
     k.part([0.0, 0.915, 1.6], [0.44, 0.05, 0.02], 0.008, Role::Black, false);
-    k.part([0.0, 0.96, -2.3], [1.56, 0.04, 0.16], 0.015, Role::Paint, false);
+    if k.own_wing() {
+        k.part([0.0, 0.96, -2.3], [1.56, 0.04, 0.16], 0.015, Role::Paint, false);
+    }
     k.rod([0.55, 0.28, -2.3], [0.55, 0.28, -2.5], 0.05, 0.055, 14, Role::Chrome, true, true);
     k.mirrors(0.15, 0.98, 0.92, Role::Chrome);
     seams(k, &[0.22, -1.08]);
@@ -264,6 +271,7 @@ pub const BISON: CarModel = CarModel {
     spare: None,
     arch: Arch { gap: 0.05, lip: 0.03, out: 0.012, role: Role::Paint, flare: false },
     exhaust: &[[0.55, 0.28, -2.51], [-0.55, 0.28, -2.51]],
+    voice: 3,
 };
 
 // ================================================================== Ridge 4x4: off-roader
@@ -351,6 +359,7 @@ pub const RIDGE: CarModel = CarModel {
     spare: Some(([0.0, 1.25, -2.36], 0.38)),
     arch: Arch { gap: 0.06, lip: 0.09, out: 0.04, role: Role::Dark, flare: true },
     exhaust: &[[-0.6, 0.42, -2.33]],
+    voice: 0,
 };
 
 // ================================================================== Vortex R4: turbo 4WD rally hatch
@@ -388,9 +397,11 @@ fn vortex_dress(k: &mut Kit) {
     k.decal(Proj::Top, &rrect(0.0, 1.0, 0.3, 0.17, 0.03), Role::Black, 3);
     k.part([0.0, 1.45, -0.55], [0.32, 0.08, 0.32], 0.03, Role::Dark, false);
     // a wing off the back of the roof, with end plates
-    let wing = Mat4::from_translation(vec3(0.0, 1.45, -1.72)) * Mat4::from_rotation_x(0.1);
-    k.part_at(&wing, [0.0, 0.0, 0.0], [1.34, 0.035, 0.36], 0.015, Role::Paint, false);
-    k.part_at(&wing, [0.66, 0.03, -0.02], [0.03, 0.12, 0.38], 0.01, Role::Dark, true);
+    if k.own_wing() {
+        let wing = Mat4::from_translation(vec3(0.0, 1.45, -1.72)) * Mat4::from_rotation_x(0.1);
+        k.part_at(&wing, [0.0, 0.0, 0.0], [1.34, 0.035, 0.36], 0.015, Role::Paint, false);
+        k.part_at(&wing, [0.66, 0.03, -0.02], [0.03, 0.12, 0.38], 0.01, Role::Dark, true);
+    }
     // tail lights, exhaust, mud flaps, mirrors
     k.laid(Proj::Back, &rrect(0.64, 0.76, 0.14, 0.07, 0.02), Role::Black, 3, true);
     k.laid(Proj::Back, &rrect(0.64, 0.76, 0.12, 0.055, 0.02), Role::Tail, 4, true);
@@ -429,6 +440,7 @@ pub const VORTEX: CarModel = CarModel {
     spare: None,
     arch: Arch { gap: 0.05, lip: 0.07, out: 0.03, role: Role::Paint, flare: true },
     exhaust: &[[0.48, 0.26, -2.15]],
+    voice: 2,
 };
 
 // ================================================================== Aster B: mid-engine rally coupé
@@ -465,8 +477,10 @@ fn aster_dress(k: &mut Kit) {
     for i in 0..4 {
         k.decal(Proj::Top, &rect(0.0, -0.75 - i as f32 * 0.13, 0.45, 0.03), Role::Black, 3);
     }
-    k.part([0.0, 0.96, -1.86], [1.5, 0.035, 0.24], 0.015, Role::Paint, false);
-    k.part([0.6, 0.91, -1.84], [0.04, 0.09, 0.14], 0.01, Role::Dark, true);
+    if k.own_wing() {
+        k.part([0.0, 0.96, -1.86], [1.5, 0.035, 0.24], 0.015, Role::Paint, false);
+        k.part([0.6, 0.91, -1.84], [0.04, 0.09, 0.14], 0.01, Role::Dark, true);
+    }
     k.sides(&poly(&[(-0.3, 0.36), (-0.62, 0.36), (-0.74, 0.66), (-0.42, 0.66)]), Role::Black, 3);
     // round tail lamps, twin exhausts, mirrors
     for x in [0.42f32, 0.68] {
@@ -506,6 +520,7 @@ pub const ASTER: CarModel = CarModel {
     spare: None,
     arch: Arch { gap: 0.04, lip: 0.08, out: 0.035, role: Role::Paint, flare: true },
     exhaust: &[[0.2, 0.3, -2.07], [-0.2, 0.3, -2.07]],
+    voice: 2,
 };
 
 // ================================================================== Kestrel 1600: classic RWD rally saloon
@@ -582,4 +597,5 @@ pub const KESTREL: CarModel = CarModel {
     spare: None,
     arch: Arch { gap: 0.045, lip: 0.05, out: 0.02, role: Role::Paint, flare: true },
     exhaust: &[[-0.45, 0.24, -2.15]],
+    voice: 1,
 };

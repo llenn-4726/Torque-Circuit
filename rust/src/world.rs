@@ -855,16 +855,22 @@ const WHEEL_RATIO: f32 = 5.0;
 /// The inside of the cabin as the driver sees it: dashboard, pillars, roof,
 /// a roll cage, the steering wheel turning with the front wheels, and the
 /// driver's arms and gloves on it.
-fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, steer: f32) {
+fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, steer: f32, livery: &Livery) {
     let k = Cockpit::of(spec);
     let [(z0, y0, w0), (z1, y1, w1)] = k.screen;
     let (ys, ws) = k.sill;
-    let trim = Color::new(0.13, 0.13, 0.15, 1.0);
-    let dash_c = Color::new(0.2, 0.2, 0.22, 1.0);
-    let cage = Color::new(0.62, 0.64, 0.68, 1.0);
+    let rgbf = |r: f32, g: f32, b: f32| Color::new(r, g, b, 1.0);
+    // the interior: (trim, dashboard, a strip across the dashboard, the cage if any)
+    let (trim, dash_c, strip, cage) = match livery.interior {
+        1 => (rgbf(0.16, 0.16, 0.17), rgbf(0.24, 0.24, 0.26), rgbf(0.55, 0.56, 0.6), None),
+        2 => (rgbf(0.5, 0.34, 0.2), rgbf(0.42, 0.28, 0.16), rgbf(0.75, 0.62, 0.42), None),
+        3 => (rgbf(0.07, 0.07, 0.08), rgbf(0.1, 0.1, 0.11), rgbf(0.75, 0.1, 0.08), Some(rgbf(0.7, 0.1, 0.08))),
+        _ => (rgbf(0.13, 0.13, 0.15), rgbf(0.2, 0.2, 0.22), rgbf(0.2, 0.2, 0.22), Some(rgbf(0.62, 0.64, 0.68))),
+    };
     // dashboard under the windscreen, a binnacle and two dials before the driver
     let dz = z0 - 0.04;
     b.cube(body, vec3(0.0, y0 - 0.12, dz - 0.25), vec3(2.0 * w0, 0.3, 0.5), dash_c, false);
+    b.cube(body, vec3(0.0, y0 + 0.031, dz - 0.36), vec3(2.0 * w0 - 0.1, 0.012, 0.05), strip, false);
     b.cube(body, vec3(k.wheel.x, y0 + 0.07, dz - 0.42), vec3(0.42, 0.1, 0.18), Color::new(0.05, 0.05, 0.06, 1.0), false);
     for dx in [-0.09f32, 0.09] {
         b.cube(body, vec3(k.wheel.x + dx, y0 + 0.07, dz - 0.512), vec3(0.1, 0.07, 0.004), Color::new(0.2, 0.21, 0.23, 1.0), true);
@@ -875,11 +881,15 @@ fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, ste
         limb(b, body, vec3(side * w0, y0, z0), vec3(side * w1, y1, z1), 0.08, trim);
         limb(b, body, vec3(side * (ws - 0.02), ys, z0), vec3(side * (ws - 0.02), ys, k.eye.z - 0.9), 0.07, trim);
         // the cage: a bar along each pillar and a door bar
-        limb(b, body, vec3(side * (w0 - 0.07), y0 - 0.05, z0 - 0.1), vec3(side * (w1 - 0.06), y1 - 0.06, z1 - 0.06), 0.045, cage);
-        limb(b, body, vec3(side * (ws - 0.1), ys - 0.25, z0 - 0.2), vec3(side * (ws - 0.1), ys - 0.02, k.eye.z - 0.6), 0.045, cage);
+        if let Some(cage) = cage {
+            limb(b, body, vec3(side * (w0 - 0.07), y0 - 0.05, z0 - 0.1), vec3(side * (w1 - 0.06), y1 - 0.06, z1 - 0.06), 0.045, cage);
+            limb(b, body, vec3(side * (ws - 0.1), ys - 0.25, z0 - 0.2), vec3(side * (ws - 0.1), ys - 0.02, k.eye.z - 0.6), 0.045, cage);
+        }
     }
     limb(b, body, vec3(w1, y1, z1), vec3(-w1, y1, z1), 0.06, trim);
-    limb(b, body, vec3(w1 - 0.06, y1 - 0.04, z1 - 0.1), vec3(-(w1 - 0.06), y1 - 0.04, z1 - 0.1), 0.04, cage);
+    if let Some(cage) = cage {
+        limb(b, body, vec3(w1 - 0.06, y1 - 0.04, z1 - 0.1), vec3(-(w1 - 0.06), y1 - 0.04, z1 - 0.1), 0.04, cage);
+    }
     let lining = Color::new(0.22, 0.22, 0.24, 1.0);
     let roof = |x: f32, z: f32| body.transform_point3(vec3(x, y1 - 0.01, z));
     b.quad([roof(w1, z1), roof(-w1, z1), roof(-w1, z1 - 1.6), roof(w1, z1 - 1.6)], b.light.shade(lining, body.transform_vector3(Vec3::NEG_Y).normalize()));
@@ -890,21 +900,42 @@ fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, ste
     let wheel_frame = |angle: f32| *body * Mat4::from_translation(k.wheel) * Mat4::from_rotation_x(-tilt) * Mat4::from_rotation_z(angle);
     let turn = -steer * WHEEL_RATIO;
     let wm = wheel_frame(turn);
-    let r = 0.17;
-    let grip = Color::new(0.06, 0.06, 0.07, 1.0);
+    // the wheel: (radius, rim thickness, grip, spokes, mark, dish depth); a yoke has no top or bottom
+    let (r, thick, grip, spoke_c, mark, dish) = match livery.wheel {
+        1 => (0.165, 0.04, rgbf(0.05, 0.05, 0.06), rgbf(0.7, 0.72, 0.76), rgbf(0.85, 0.1, 0.08), 0.0),
+        2 => (0.18, 0.034, rgbf(0.14, 0.14, 0.15), rgbf(0.12, 0.12, 0.13), rgbf(1.0, 0.8, 0.1), 0.06),
+        3 => (0.17, 0.042, rgbf(0.05, 0.05, 0.06), rgbf(0.2, 0.2, 0.22), rgbf(0.85, 0.1, 0.08), 0.0),
+        _ => (0.17, 0.032, rgbf(0.06, 0.06, 0.07), rgbf(0.3, 0.3, 0.33), rgbf(1.0, 0.8, 0.1), 0.0),
+    };
+    let yoke = livery.wheel == 3;
     let n = 22;
     for i in 0..n {
         let a = i as f32 / n as f32 * TAU;
+        // a yoke keeps the sides only (within 55° of the horizontal)
+        if yoke && a.cos().abs() < 0.57 {
+            continue;
+        }
         let seg = wm * Mat4::from_rotation_z(a) * Mat4::from_translation(vec3(r, 0.0, 0.0));
-        b.cube(&seg, Vec3::ZERO, vec3(0.032, TAU * r / n as f32 * 1.15, 0.036), grip, false);
+        b.cube(&seg, Vec3::ZERO, vec3(thick, TAU * r / n as f32 * 1.15, 0.036), grip, false);
+    }
+    if yoke {
+        // flat bars across the top and the bottom
+        let y = r * 0.82;
+        b.cube(&wm, vec3(0.0, y, 0.0), vec3(r * 1.15, 0.03, 0.03), grip, false);
+        b.cube(&wm, vec3(0.0, -y, 0.0), vec3(r * 1.15, 0.03, 0.03), grip, false);
     }
     for a in [0.0f32, PI, -FRAC_PI_2] {
-        let spoke = wm * Mat4::from_rotation_z(a) * Mat4::from_translation(vec3(r * 0.5, 0.0, 0.0));
-        b.cube(&spoke, Vec3::ZERO, vec3(r, 0.04, 0.02), Color::new(0.3, 0.3, 0.33, 1.0), false);
+        // a dished wheel: the spokes run back to the hub
+        let spoke = wm * Mat4::from_rotation_z(a) * Mat4::from_translation(vec3(r * 0.5, 0.0, dish * 0.5)) * Mat4::from_rotation_y(-(dish / (r * 0.5)).atan());
+        b.cube(&spoke, Vec3::ZERO, vec3(r, 0.04, 0.02), spoke_c, false);
     }
-    b.cube(&wm, vec3(0.0, 0.0, 0.01), vec3(0.09, 0.09, 0.04), Color::new(0.1, 0.1, 0.11, 1.0), false);
-    // the yellow mark at the top shows where straight ahead is
-    b.cube(&wm, vec3(0.0, r, -0.005), vec3(0.03, 0.04, 0.04), Color::new(1.0, 0.8, 0.1, 1.0), false);
+    b.cube(&wm, vec3(0.0, 0.0, 0.01 + dish), vec3(0.09, 0.09, 0.04), Color::new(0.1, 0.1, 0.11, 1.0), false);
+    // the mark at the top shows where straight ahead is
+    if !yoke {
+        b.cube(&wm, vec3(0.0, r, -0.005), vec3(0.03, 0.04, 0.04), mark, false);
+    } else {
+        b.cube(&wm, vec3(0.0, r * 0.82, -0.005), vec3(0.03, 0.035, 0.04), mark, false);
+    }
     // steering column into the dashboard
     let col_end = vec3(k.wheel.x, y0 - 0.1, dz - 0.35);
     limb(b, body, k.wheel + vec3(0.0, -0.02, 0.03), col_end, 0.06, dash_c);
@@ -1061,7 +1092,7 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, view: &CarView, s
         }
     }
     if pose.interior {
-        draw_interior(b, &body, spec, paint_c, pose.steer);
+        draw_interior(b, &body, spec, paint_c, pose.steer, livery);
     }
 
     if let Some(g) = glows {

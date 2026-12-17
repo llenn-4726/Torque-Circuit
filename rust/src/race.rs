@@ -3,7 +3,7 @@
 //! dust and skid marks, and the camera.
 
 use crate::ai::{road_grip, wrap_angle, AiDriver};
-use crate::cars::{all_specs, build_tuned, Handling, Levels, Livery};
+use crate::cars::{all_specs, build_tuned, fit_parts, Handling, Levels, Livery};
 use crate::gfx::{to3, with_alpha, Batch, Billboards};
 use crate::maps::all_maps;
 use crate::physics::{Car, Gearbox, Input, Shift, Surface};
@@ -411,7 +411,8 @@ impl Race {
         for (slot, e) in setup.entrants.iter().enumerate() {
             let spec = &all_specs()[e.car];
             let handling = if e.driver == Driver::Player { setup.handling } else { Handling::default() };
-            let params = build_tuned(spec, &e.levels, e.tune, handling);
+            let mut params = build_tuned(spec, &e.levels, e.tune, handling);
+            fit_parts(&mut params, &e.livery);
             let (idx, lane) = grid_slot(&world.track, slot);
             let idx = (idx + n - rolling_back) % n;
             let pos = world.track.lateral(idx, lane);
