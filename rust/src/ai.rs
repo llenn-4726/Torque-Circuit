@@ -316,7 +316,7 @@ pub(crate) mod tests {
         let levels = |l: usize| [l; PART_COUNT];
         for (mi, m) in maps().iter().enumerate() {
             println!("{}", m.name);
-            for ci in 0..3 {
+            for ci in 0..specs().len() {
                 let stock = lap_with(mi, ci, 0.95, 0.0, levels(0)).0;
                 let parts: Vec<String> = (0..PART_COUNT)
                     .map(|p| {

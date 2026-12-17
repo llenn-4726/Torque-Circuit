@@ -42,7 +42,7 @@ cd rust && cargo run --release
   - *Contre-la-montre*: alone against the **ghost** of your record lap (saved per circuit layout, car, parts and
     preparation), or of your best lap of the session.
   - *Entraînement*: alone, no clock, no laps: drive as long as you like, `R` puts the car back on the road.
-  - *Championnat*: 3 rounds (one per circuit) or 6 (and the reversed layouts) against the same field. Points
+  - *Championnat*: 5 rounds (one per circuit) or 10 (and the reversed layouts) against the same field. Points
     10-8-6-5-4-3 per round, a final bonus for the first three (3 000 / 1 500 / 800 $ × difficulty), the garage between
     rounds, a table after each round.
 - **Layouts**: each circuit in its normal direction or reversed, with or without an alternative section, narrow,
@@ -52,19 +52,29 @@ cd rust && cargo run --release
   advised speed, ABS and traction control), the record ghost on or off.
 - **Race HUD**: three sector times per lap (purple for the best, green or gold against the reference), live gap to
   the record lap (or the session's best), weather and grip.
-- **Replay** of the last race: any car, speed ×0.25 to ×4, pause, camera.
+- **Cameras**: chase, far chase, bonnet and **cockpit** (from the driver's seat: dashboard, dials, roll cage, the
+  steering wheel turning with the front wheels and the driver's arms on it; the view rolls and pitches with the body).
+  The camera last chosen is kept for the next race.
+- **End-of-race film**: past the line the car drives a slow lap of honour while four shots take turns (orbit, roadside
+  zoom, helicopter, low in front) behind letterbox bars, with a finish card and the arrivals. `Entrée` or A: results.
+- **Replay** of the last race: any car, speed ×0.25 to ×4, pause, camera. *Enregistrer le replay* on the results
+  screen saves it; the **Replays** screen (main menu) lists the saved races to watch, export to the Downloads folder
+  (the localised one, e.g. `~/Téléchargements`) or delete, and imports the `.tcreplay` files found in Downloads.
 - **Leaderboards**: lap records per circuit layout, car and parts; the 10 best results per circuit layout and race
   configuration (length, difficulty, field, weather).
 - **Multiplayer**: one player hosts, the others pick the game in the LAN list or type the host's IP (up to 6 players,
   TCP port 47820, LAN discovery on UDP 47821). The host chooses circuit, layout, width, weather and collisions. A player
   who leaves or stops answering is announced: carry on, kick (host), wait for the host, or go back to the lobby.
-- **Garage**: 3 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions), 10
-  paints. Every part is a trade-off (weight, grip on asphalt against grip on dirt). Three **saved setups** per car
+- **Garage**: 6 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions). Every part is a trade-off (weight, grip on asphalt against grip on dirt). Three **saved setups** per car
   (Polyvalent, Route, Terre by default), each with its fitted parts and a chassis preparation (Polyvalent, Asphalte:
   lower and stiffer, Terre: higher and softer). A test circuit shows the estimated lap time, braking distance and speed
   in the tightest corner, and how the selected change moves them.
+- **Apparence** (from the garage), saved per car and shown to the other players online: main paint and secondary paint
+  (10 colours, or an automatic contrast), design (the car's own, plain, stripes, two-tone, rally band), rims (the car's
+  own, 5 spokes, multi-spoke, solid gravel wheel), rim colour (silver, black, gold, white, bronze, body colour) and
+  headlight colour (halogen, xenon, yellow, blue-white), with a day / night preview.
 - **Pause**: Reprendre, Recommencer, *Paramètres* (the settings over the paused race), Quitter.
-- **Settings**, in six pages:
+- **Settings**, in seven pages:
   - *Graphismes*: quality (scenery density, particles), resolution (1280×720 to 3840×2160), fullscreen, field of view,
     view distance (fog), fps counter;
   - *Audio*: master, engine and effects volumes;
@@ -74,21 +84,29 @@ cd rust && cargo run --release
     off-road and slides);
   - *Touches du clavier*: every action can be rebound (up to 3 keys each; `Suppr` clears, a key already used
     elsewhere moves), and *Touches par défaut* restores them;
+  - *Boutons de la manette*: the same for the gamepad buttons (up to 2 each; X clears);
   - *Profil*: driver name.
 
 | Car | Class | Top speed | 0–100 km/h | 100–0 km/h | Grip |
 |---|---|---|---|---|---|
-| Lynx S | light sports car | 206.1 km/h | 5.15 s | 42.1 m | 1.15 g |
-| Bison V8 | muscle car | 243.3 km/h | 4.92 s | 45.2 m | 1.11 g |
-| Ridge 4x4 | off-road, 4WD | 200.6 km/h | 5.45 s | 52.7 m | 0.99 g |
+| Lynx S | light sports car | 206.1 km/h | 5.15 s | 40.4 m | 1.15 g |
+| Bison V8 | muscle car | 243.3 km/h | 4.92 s | 43.5 m | 1.11 g |
+| Ridge 4x4 | off-road, 4WD | 200.6 km/h | 5.45 s | 50.7 m | 0.99 g |
+| Vortex R4 | rally hatchback, 4WD turbo | 230.7 km/h | 3.84 s | 41.6 m | 1.04 g |
+| Aster B | mid-engined rally coupé, RWD | 228.1 km/h | 4.52 s | 39.8 m | 1.08 g |
+| Kestrel 1600 | classic rally saloon, RWD | 197.1 km/h | 5.78 s | 41.3 m | 0.99 g |
 
-The models follow the proportions of real vehicle classes (no real make is copied): a low two-seat coupé, a long
-front-engined muscle car, a tall SUV on big tyres. Each body is lofted through cross-sections (wheelbase, overhangs,
+The models follow the proportions of real vehicle classes, with invented names (no real make is copied): a low
+two-seat coupé, a long front-engined muscle car, a tall SUV on big tyres, a short turbo hatchback with a big wing and
+mud flaps, a wedge-shaped mid-engined coupé with engine louvres and a pod of spot lamps, and a boxy two-door saloon
+with round lamps and chrome bumpers. Each body is lofted through cross-sections (wheelbase, overhangs,
 ground clearance, tumblehome of the cabin), with smooth shading along the car, wheel arches, spoked rims and brake
 callipers, headlights and tail lights, grille, mirrors, door seams, a spoiler or roof rails and a spare wheel.
 
-Each car has a circuit where it is the fastest: the Bison (with the Lynx) at night, the Lynx in the mountains,
-the Ridge on the dirt. All parts at level 3 save over 8 % per lap everywhere.
+Among the first three cars, each has a circuit where it is the fastest: the Bison (with the Lynx) at night, the Lynx in
+the mountains, the Ridge on the dirt. The rally cars are a class of their own: the Vortex R4 is the fastest on gravel
+and dirt, the Ridge on snow; the Aster B is quick everywhere but never first; the Kestrel 1600 is the slowest and the
+most playful. All parts at level 3 save over 8 % per lap everywhere.
 
 | Part | Level 1 / 2 / 3 | Gain | Cost |
 |---|---|---|---|
@@ -109,12 +127,16 @@ the Ridge on the dirt. All parts at level 3 save over 8 % per lap everywhere.
 | Circuit Nocturne | asphalt at night, street lamps, grass run-off | 1.1 km |
 | Col des Aiguilles | narrow mountain road between guard rails | 1.15 km |
 | Canyon Rouge | wide dirt track in the desert (the 4x4 is at home here) | 1.5 km |
+| Spéciale des Combes | rally stage on gravel through wooded hills | 3.4 km |
+| Col Enneigé | snowy mountain pass between guard rails, climbs and descents | 3.26 km |
 
 Scenery: lit city skyline, billboards, tyre stacks and brake boards on the circuit; fences, chalets, bushes and a
 telegraph line in the mountains; dunes, a water tower and dry bushes in the canyon. Ground and road are shaded by
 noise (grass patches, rubbered racing line, dusty edges, repair patches), kerbs only in the corners, ambient light
-from sky and ground, and distance fog in the horizon colour. Scenery is baked into 150 m cells; cells beyond the
-view distance are not drawn.
+from sky and ground, and distance fog in the horizon colour. The rally stages have hills: the road follows a smoothed
+relief (grades under 14 %), the ground meets it past a ditch, and cars feel the slope. Ground and road are cut into
+chunks and scenery into 150 m cells; only the ones inside the camera's view and the view distance are drawn (the fps
+counter shows how many).
 
 ### Money
 
@@ -135,25 +157,29 @@ You start with 2 000 $. Every part at level 3 on one car costs 15 300 $ (was 20 
 | Brake, then reverse | `S` / `Down` | LT |
 | Steer | `A` / `Q` / `D` / `Left` / `Right` | left stick |
 | Handbrake | `Space` | A or RB |
-| Camera (chase, far, hood) | `C` | Y |
+| Camera (chase, far, bonnet, cockpit) | `C` | Y |
 | Back on the road | `R` | Back / Select |
 | Pause | `Esc` / `P` | Start |
 | Menus | arrows, `Enter`, `Esc`, mouse | D-pad / stick, A, B |
 | Fullscreen | `F11` | |
 
 QWERTY (WASD) and AZERTY (ZQSD) both work by default; every keyboard action can be rebound in *Paramètres → Touches
-du clavier*.
+du clavier*, every gamepad button in *Boutons de la manette*. Without ABS, a wheel locked by full braking slides and
+no longer steers.
 
 ## Save file
 
 `$XDG_DATA_HOME/torque-circuit/profile.json` (default `~/.local/share/torque-circuit/profile.json`),
 `%APPDATA%\torque-circuit\profile.json` on Windows. JSON with snake_case keys, `"version": 2`: money, garage (levels
-bought, levels fitted, paint, saved setups per car), settings (with the key bindings and the wheel), lap records,
-leaderboards, last host address. Values out of range are repaired on load.
+bought, levels fitted, paint and livery, saved setups per car), settings (with the key and button bindings, the wheel
+and the last camera), lap records, leaderboards, last host address. Values out of range are repaired on load.
 
 - **Lap records** are keyed `"<circuit><layout>-<car>-<levels>-<preparation>"`, for example `2rwa-1-31021-2`
   (Canyon Rouge reversed, wide, alternative section; Bison V8; parts 3 1 0 2 1; Terre).
 - **Ghosts** of the record laps are in `ghosts/<record key>.json` next to the profile.
+- **Replays** are in `replays/<date>_<circuit>.tcreplay` next to the profile: JSON with the circuit, layout, weather,
+  the cars (name, car, paint, livery, finish time) and every car's pose 20 times a second (about 30 kB per car and
+  minute).
 - **Leaderboards** are keyed `"<circuit><layout>|course-<laps or minutes>-<difficulty>-<opponents>-<weather>"` or
   `"…|chrono-<weather>"`, 10 results each.
 - **Migration**: a version 1 save is upgraded on load. Its records `"map-car"` become `"map-car-?????-?"` (parts
@@ -172,13 +198,13 @@ A save is never lost in silence:
 
 | Module | Role |
 |---|---|
-| `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve, weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres |
+| `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve (and a softer one on gravel), weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, engine braking, locked wheels without ABS, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres, gravity on slopes |
 | `cars.rs` | the 3 cars (physics, lofted body models), upgrade effects and prices, paints, stats measured by a virtual test drive |
 | `maps.rs`, `track.rs` | the 3 circuits (polar curves), surfaces, lighting, scenery placed by a seeded RNG |
 | `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking |
 | `race.rs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, standings, collisions (cars, rails, scenery), weather and grip, assists, smoke, dust, skid marks, rain, cameras, remote cars |
-| `replay.rs` | ghost laps (recording, playback, live gap, JSON files) and the replay of the whole race |
-| `world.rs`, `gfx.rs` | 3D: scenery baked into meshes by cell, sky dome, car models, flat lighting with sky/ground ambient, distance fog shader, billboards, text |
+| `replay.rs` | ghost laps (recording, playback, live gap, JSON files), the replay of the whole race, replay files (save, list, export, import) |
+| `world.rs`, `gfx.rs` | 3D: ground, road and scenery baked into meshes by chunk and drawn when in view, sky dome, car models with their livery, the cockpit interior, flat lighting with sky/ground ambient, distance fog shader, billboards, text |
 | `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer), menu widgets, screens |
 | `audio.rs` | procedural sound (engine harmonics, tyre screech, beeps, hits) |
 | `net.rs`, `referee.rs` | online play and the host's checks, see below |
@@ -186,7 +212,7 @@ A save is never lost in silence:
 
 ### Online protocol
 
-WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 4. The host is player 0 and relays the
+WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 5. The host is player 0 and relays the
 messages; it overwrites the sender id, so a client can only speak for itself. Each computer simulates its own car and
 sends its state 20 times a second.
 
@@ -216,9 +242,10 @@ The host is also the **referee** (`referee.rs`). It does not trust the clients' 
   time replaces the one measured on the client.
 
 ```text
-hello   {name, car, color, version}       client -> host
+hello   {name, car, color, livery, version}  client -> host
 welcome {id} / reject {reason}            host -> client
-lobby   {players: [{id,name,car,color}], map, laps, opts}
+lobby   {players: [{id,name,car,color,livery}], map, laps, opts}
+        livery = {paint2, design, rims, rim_color, lights}           (missing: the car's own look)
 start   {players, map, laps, opts}        host -> all
         opts = {layout: {reverse, width, alt}, weather, collisions}   (missing fields: defaults)
 state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
@@ -233,14 +260,15 @@ ping    {ms} / pong {ms}                  both ways, once a second
 cd rust && cargo test --release -- --nocapture
 ```
 
-Checks: the balance (each car fastest on its circuit, level 3 saves over 8 % everywhere), the physics of the reference car (92.2 km/h after 5 s, top speed 209.1 km/h, 24.0° handbrake slip), steering direction,
+Checks: the balance (each of the first three cars fastest on its circuit, level 3 saves over 8 % everywhere), the physics of the reference car (92.2 km/h after 5 s, top speed 209.1 km/h, 24.0° handbrake slip), steering direction, ABS against locked wheels,
 car stats and upgrades, an AI lap with every car on every map at two skills and three lanes, an AI lap on every layout,
 the chassis preparations (Asphalte wins at night, Terre in the canyon), a 6-car race on every map, a race with every
 option (reversed narrow variant, changing weather, rolling start, no contact), a timed race, the player's sectors,
-session ghost, live gap and replay, the ghost files, the save file (round trip, repair,
+session ghost, live gap and replay, the ghost files, the replay files (round trip, export and import, broken files
+refused), the save file (round trip, liveries, cars added since the save, repair,
 version 1 migration, leaderboards, broken file kept and backup restored), wheel and pedal mapping, the referee
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, the JSON shape,
-and a host with two clients over loopback (implausible states and client finish messages are not relayed, the LAN
+and a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
 search finds the host).
 
 Balance numbers (lap time per car, map, part and AI level):
