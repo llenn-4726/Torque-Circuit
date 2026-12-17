@@ -33,6 +33,11 @@ pub fn ordinal(n: usize) -> String {
     if n == 1 { "1er".into() } else { format!("{n}e") }
 }
 
+/// The same before "place" (feminine): "1re", "2e"...
+pub fn ordinal_place(n: usize) -> String {
+    if n == 1 { "1re".into() } else { format!("{n}e") }
+}
+
 impl Hud {
     pub fn new() -> Hud {
         Hud { popups: Vec::new(), go_timer: 0.0, top_speed: 0.0 }
@@ -79,6 +84,50 @@ impl Hud {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The end-of-race film: black bars that close in, the finish card, the
+    /// standings as they come in, and how to go on.
+    pub fn draw_film(&self, race: &Race, t: f32) {
+        let s = (screen_height() / 900.0).max(0.5);
+        let (w, h) = (screen_width(), screen_height());
+        let bars = (t / 0.8).min(1.0) * 0.11 * h;
+        draw_rectangle(0.0, 0.0, w, bars, BLACK);
+        draw_rectangle(0.0, h - bars, w, bars, BLACK);
+        let Some(p) = race.player else { return };
+        let e = &race.entrants[p];
+        let order = race.standings();
+        let position = order.iter().position(|&i| i == p).unwrap_or(0) + 1;
+        // the card slides in from the left
+        let a = ((t - 0.4) / 0.6).clamp(0.0, 1.0);
+        let x = 60.0 * s - (1.0 - a) * 420.0 * s;
+        let y = h * 0.6;
+        panel(x, y, 380.0 * s, 150.0 * s, 0.75 * a);
+        let colour = if position == 1 { GOLD } else { WHITE };
+        let title = if race.mode == Mode::TimeTrial { "SESSION TERMINÉE".to_string() } else { if position == 1 { "VICTOIRE !".to_string() } else { format!("{position}E PLACE") } };
+        text(&title, x + 22.0 * s, y + 48.0 * s, 38.0 * s, with_alpha(colour, a));
+        if let Some(total) = e.finish_time.filter(|t| *t < f32::MAX) {
+            text(&format!("Temps  {}", fmt_time(total)), x + 22.0 * s, y + 86.0 * s, 22.0 * s, with_alpha(WHITE, a));
+        }
+        if let Some(best) = e.best_lap {
+            text(&format!("Meilleur tour  {}", fmt_time(best)), x + 22.0 * s, y + 116.0 * s, 20.0 * s, with_alpha(GREEN, a));
+        }
+        // the others as they cross the line
+        let done: Vec<usize> = order.iter().copied().filter(|&i| race.entrants[i].finish_time.is_some_and(|t| t < f32::MAX)).collect();
+        let rx = w - 360.0 * s;
+        for (k, &i) in done.iter().enumerate().take(6) {
+            let en = &race.entrants[i];
+            let yy = h * 0.15 + 30.0 + k as f32 * 30.0 * s;
+            let (r, g, b) = paint(en.setup.paint);
+            draw_rectangle(rx, yy - 18.0 * s, 6.0 * s, 22.0 * s, Color::from_rgba(r, g, b, (255.0 * a) as u8));
+            let c = if i == p { GOLD } else { WHITE };
+            text(&format!("{}  {}", k + 1, en.setup.name), rx + 16.0 * s, yy, 19.0 * s, with_alpha(c, a));
+            text_right(&en.finish_time.map(fmt_time).unwrap_or_default(), w - 40.0 * s, yy, 18.0 * s, with_alpha(LIGHTGRAY, a));
+        }
+        if t > 1.0 {
+            let blink = 0.55 + 0.45 * (t * 3.0).sin().abs();
+            text_center("Entrée : résultats", w * 0.5, h - bars * 0.45, 20.0 * s, with_alpha(WHITE, blink));
         }
     }
 

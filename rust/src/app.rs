@@ -8,7 +8,7 @@ use crate::ai::{lap_time, road_grip, AiDriver, STYLES};
 use crate::audio::{Audio, Sfx};
 use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
 use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
-use crate::hud::{ordinal, Hud};
+use crate::hud::{ordinal, ordinal_place, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
 use crate::maps::{all_maps, MAP_COUNT};
 use crate::net::{lan_ip, Client, Finder, Host, Msg, Net, NetEvent, NetOptions, PlayerInfo, PORT, SEND_EVERY};
@@ -2135,14 +2135,17 @@ impl App {
 
         race.draw(&mut self.batch, &mut self.glows, &self.sprite);
         let record_time = self.profile.record(&self.record_key);
-        self.hud.draw(race, record_time, self.profile.settings.show_fps);
+        match race.cinematic() {
+            Some(t) if !self.paused => self.hud.draw_film(race, t),
+            _ => self.hud.draw(race, record_time, self.profile.settings.show_fps),
+        }
 
         // end of the race: results when everybody is in, or on demand
         if race.player_finished() {
             self.finish_wait += dt;
             let everyone = race.all_finished();
             let timeout = self.finish_wait > if online { 30.0 } else { 45.0 };
-            let skip = self.finish_wait > 1.0 && self.prompt.is_none() && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
+            let skip = self.finish_wait > 1.0 && self.prompt.is_none() && !self.paused && (nav.ok || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
             if (everyone && self.finish_wait > 2.5) || timeout || skip {
                 self.finish_race(map_index);
                 return;
@@ -2242,7 +2245,7 @@ impl App {
             }
             Mode::Race => {
                 let p = race_prize(position, DIFFICULTIES[difficulty].3, laps);
-                lines.push(format!("{} place ({}) : {}", ordinal(position), DIFFICULTIES[difficulty].0, fmt_money(p)));
+                lines.push(format!("{} place ({}) : {}", ordinal_place(position), DIFFICULTIES[difficulty].0, fmt_money(p)));
                 p
             }
             // training never ends by itself; nothing to pay
@@ -2250,7 +2253,7 @@ impl App {
             Mode::Online => {
                 if race.entrants.len() >= 2 {
                     let p = race_prize(position, 1.0, laps);
-                    lines.push(format!("{} place en ligne : {}", ordinal(position), fmt_money(p)));
+                    lines.push(format!("{} place en ligne : {}", ordinal_place(position), fmt_money(p)));
                     p
                 } else {
                     lines.push("Course en ligne seul : pas de prime".into());
@@ -2797,7 +2800,20 @@ impl App {
                 None
             }
             7020 => Some("cockpit-snow"),
-            7030 => Some("end"),
+            7030 => {
+                // the end-of-race film: the player is let through the line
+                if let Some(r) = self.race.as_mut() {
+                    if let Some(p) = r.player {
+                        let t = r.clock;
+                        r.entrants[p].finish_time = Some(t);
+                        r.entrants[p].best_lap.get_or_insert(t);
+                    }
+                }
+                None
+            }
+            7400 => Some("film"),
+            7900 => Some("film-roadside"),
+            7910 => Some("end"),
             _ => None,
         }
     }

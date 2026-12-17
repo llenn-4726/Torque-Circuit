@@ -374,11 +374,16 @@ pub struct Race {
     pub events: Vec<RaceEvent>,
     pub camera: Camera3D,
     pub cam_mode: usize,
+    /// no end-of-race film (tests, the screenshot tour's own cameras)
+    pub cinematic_off: bool,
     /// camera field of view at rest (degrees), from the settings
     pub fov: f32,
     /// labels of the camera and "back on the road" keys, for the HUD
     pub key_hints: (String, String),
     cam_yaw: f32,
+    /// end-of-race film: the shot being shown, and where its fixed camera stands
+    cine_shot: usize,
+    cine_spot: Vec3,
     /// demo camera: which car it follows and for how long
     demo_focus: usize,
     demo_timer: f32,
@@ -478,9 +483,12 @@ impl Race {
             events: Vec::new(),
             camera: Camera3D::default(),
             cam_mode: 0,
+            cinematic_off: false,
             fov: 55.0,
             key_hints: ("C".into(), "R".into()),
             cam_yaw,
+            cine_shot: usize::MAX,
+            cine_spot: Vec3::ZERO,
             // the demo camera starts behind the last car, where nothing blocks the view
             demo_focus: setup.entrants.len().saturating_sub(1),
             demo_timer: 0.0,
@@ -514,6 +522,15 @@ impl Race {
     /// Every car finished (or, online, the local player finished and the rest gave up).
     pub fn all_finished(&self) -> bool {
         self.entrants.iter().all(|e| e.finish_time.is_some())
+    }
+
+    /// Seconds since the player crossed the finish line, while the end-of-race film runs.
+    pub fn cinematic(&self) -> Option<f32> {
+        if self.cinematic_off || self.replay.is_some() || self.mode == Mode::Training {
+            return None;
+        }
+        let t = self.entrants[self.player?].finish_time.filter(|t| *t < f32::MAX)?;
+        Some((self.clock - t).max(0.0))
     }
 
     pub fn player_finished(&self) -> bool {
@@ -592,6 +609,13 @@ impl Race {
                     if self.opts.tc && input.throttle > 0.0 && e.car.wheelspin > 0.15 {
                         input.throttle *= (1.0 - (e.car.wheelspin - 0.15) * 3.0).clamp(0.3, 1.0);
                     }
+                    input
+                }
+                // past the line, the player's car drives a slow lap of honour for the film
+                Driver::Player if finished && !self.cinematic_off => {
+                    let grip = road_grip(&e.car.params, ai_road);
+                    let mut input = e.ai.drive(&self.world.track, &e.car, &e.tp, grip, &[], dt);
+                    input.throttle *= 0.45;
                     input
                 }
                 Driver::Player if finished => Input { brake: 0.4, ..Default::default() },
@@ -1151,6 +1175,10 @@ impl Race {
         let fwd = to3(e.car.forward(), 0.0);
         let fov = self.fov + (speed * 3.6 * 0.05).min(14.0);
         let tall = all_specs()[e.setup.car].model.deck();
+        if let Some(t) = self.cinematic() {
+            self.film_camera(t);
+            return;
+        }
         let mode = if self.player.is_none() { 1 } else { self.cam_mode };
         let mut up = Vec3::Y;
         let mut near = 0.3;
@@ -1171,6 +1199,43 @@ impl Race {
         // a wider view from the seat, where the cabin frames the road
         let fov = if mode == COCKPIT { fov + 8.0 } else { fov };
         self.camera = Camera3D { position, target, up, fovy: fov.to_radians(), z_near: near, z_far: 3000.0, ..Default::default() };
+    }
+
+    /// The end-of-race film: four shots of the player's car in turn (orbit,
+    /// from the roadside, from a helicopter, low in front), 4.5 s each.
+    fn film_camera(&mut self, t: f32) {
+        const SHOT: f32 = 4.5;
+        let Some(p) = self.player else { return };
+        let e = &self.entrants[p];
+        let car = to3(e.car.pos, e.ground.0);
+        let fwd = to3(e.car.forward(), 0.0);
+        let side = vec3(fwd.z, 0.0, -fwd.x);
+        let shot = (t / SHOT) as usize % 4;
+        let u = t % SHOT;
+        if shot != self.cine_shot {
+            self.cine_shot = shot;
+            // the roadside camera waits 70 m ahead, outside the road
+            let track = &self.world.track;
+            let n = track.len();
+            let seg = track.length / n as f32;
+            let i = (e.tp.index + (70.0 / seg) as usize) % n;
+            let off = track.width * 0.5 + 5.0;
+            self.cine_spot = to3(track.lateral(i, off), track.height[i] + 1.6);
+        }
+        let (position, target, fov) = match shot {
+            0 => {
+                let a = e.car.heading + 2.4 - u * 0.4;
+                (car + vec3(a.sin(), 0.0, a.cos()) * 6.5 + Vec3::Y * 1.3, car + Vec3::Y * 0.6, 50.0)
+            }
+            1 => {
+                // zoomed in from afar, wider as the car comes by
+                let d = self.cine_spot.distance(car);
+                (self.cine_spot, car + Vec3::Y * 0.7, (600.0 / d.max(5.0)).clamp(12.0, 60.0))
+            }
+            2 => (car - fwd * 14.0 + Vec3::Y * 9.0 + side * 3.0, car + fwd * 6.0, 48.0),
+            _ => (car + fwd * 8.0 + side * 1.6 + Vec3::Y * 0.5, car + Vec3::Y * 0.8, 46.0),
+        };
+        self.camera = Camera3D { position, target, up: Vec3::Y, fovy: f32::to_radians(fov), z_near: 0.3, z_far: 3000.0, ..Default::default() };
     }
 
     // ---------------------------------------------------------------- network
@@ -1255,7 +1320,7 @@ impl Race {
         self.world.draw_gantry(b, lit, green);
         let night = self.world.map.night;
         let cam = self.camera.position;
-        let inside = if self.player.is_some() && self.cam_mode == COCKPIT { Some(self.focus()) } else { None };
+        let inside = if self.player.is_some() && self.cam_mode == COCKPIT && self.cinematic().is_none() { Some(self.focus()) } else { None };
         for (i, e) in self.entrants.iter().enumerate() {
             if e.car.pos.distance_squared(vec2(cam.x, cam.z)) > 700.0 * 700.0 {
                 continue;
