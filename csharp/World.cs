@@ -14,7 +14,13 @@ public struct CarPose
     public Vector2 Pos;
     public float Heading, Steer, Roll, Pitch, WheelSpin;
     public bool Braking;
+    /// <summary>height of the ground under the car, and how the ground tilts it
+    /// (pitch &gt; 0 nose down, roll &gt; 0 left side up)</summary>
+    public float Y, GroundPitch, GroundRoll;
 }
+
+/// <summary>Something baked and culled as a whole: a sphere around it, its meshes.</summary>
+readonly record struct Chunk(Vector3 Center, float Radius, List<Mesh> Meshes);
 
 public sealed class World : IDisposable
 {
@@ -26,17 +32,42 @@ public sealed class World : IDisposable
     public readonly Track Track;
     public readonly Light Light;
     public readonly List<Prop> Props;
-    /// <summary>ground, road and everything along it: always drawn</summary>
+    /// <summary>the start line, the grid, the lamp pools: always drawn</summary>
     List<Mesh> staticMeshes = [];
+    /// <summary>ground and road (with its edges and rails) in chunks</summary>
+    readonly List<Chunk> chunks = [];
     /// <summary>mountains, mesas, the skyline, dunes: always drawn (in the fog)</summary>
     List<Mesh> farMeshes = [];
-    /// <summary>the rest of the scenery by cell: (cell centre, meshes)</summary>
-    readonly List<(Vector2 center, List<Mesh> meshes)> cells = [];
+    /// <summary>the rest of the scenery by cell</summary>
+    readonly List<Chunk> cells = [];
+    /// <summary>chunks and cells drawn in the last frame, and how many there are (for the i/s line)</summary>
+    public (int shown, int all) Drawn;
+    /// <summary>The ground is baked in chunks of this many grid cells a side, the road in
+    /// chunks of this many segments: each is drawn only when the camera may see it.</summary>
+    public const int GroundChunk = 16, RoadChunk = 40;
+    /// <summary>Extra half angle (radians) around the view, so nothing pops in at the edges.</summary>
+    public const float ViewMargin = 0.12f;
+
+    /// <summary>Whether a sphere (centre, radius) may be on screen: closer than reach
+    /// and inside the camera's horizontal view (half angle halfFov around look).</summary>
+    public static bool InView(Vector3 cam, Vector3 look, float halfFov, Vector3 center, float radius, float reach)
+    {
+        var d = center - cam;
+        if (d.Length() - radius > reach) return false;
+        var to = new Vector2(d.X, d.Z);
+        float flat = to.Length();
+        if (flat <= radius) return true;
+        var fwd = new Vector2(look.X, look.Z);
+        if (fwd == Vector2.Zero) return true;
+        fwd = Vector2.Normalize(fwd);
+        float angle = MathF.Acos(Math.Clamp(Vector2.Dot(fwd, to) / flat, -1f, 1f));
+        return angle - MathF.Asin(radius / flat) <= halfFov;
+    }
     /// <summary>how far the world shows (fog end, metres)</summary>
     public float View = ViewDistances[2];
     /// <summary>0..1, clouds and rain: a greyer sky and thicker fog</summary>
     public float Overcast;
-    /// <summary>Scenery is baked in square cells of this size (metres), each skipped past the view distance.</summary>
+    /// <summary>Scenery is baked in square cells of this size (metres), each skipped out of view.</summary>
     const float CellSize = 150f;
     /// <summary>Fog end (metres) for each "Distance d'affichage" setting.</summary>
     public static readonly float[] ViewDistances = [320f, 560f, 950f];
@@ -71,7 +102,9 @@ public sealed class World : IDisposable
         if (!gpu) return;
         UnloadMeshes(staticMeshes);
         UnloadMeshes(farMeshes);
-        foreach (var (_, m) in cells) UnloadMeshes(m);
+        foreach (var c in chunks) UnloadMeshes(c.Meshes);
+        chunks.Clear();
+        foreach (var c in cells) UnloadMeshes(c.Meshes);
         cells.Clear();
     }
 
@@ -82,30 +115,70 @@ public sealed class World : IDisposable
         int n = t.Len;
         var oldLight = Gfx.Light;
         Gfx.Light = Light;
-        BeginCapture();
         var rng = new Rng(0x5EED_1234);
+        bool relief = t.Relief != 0f;
+        float half = t.Width * 0.5f;
 
-        // ground: a grid with two tones mixed by smooth noise, and a finer grain
-        const float cell = 20f;
+        // ground: a grid with two tones mixed by smooth noise, and a finer grain,
+        // over the hills; baked in square chunks of GroundChunk cells
+        float cell = relief ? 12.5f : 20f;
+        int gx = (int)(1200f / cell), gz = (int)MathF.Ceiling(1020f / cell);
         Color g0 = Rgb(map.Ground0), g1 = Rgb(map.Ground1);
         var light = Light;
-        Color GroundAt(float x, float z)
+        Color Tone(float x, float z)
         {
             float k = ValueNoise(x / 90f, z / 90f) * 0.7f + ValueNoise(x / 23f + 50f, z / 23f) * 0.3f;
             float grain = 0.92f + ValueNoise(x / 6f + 9f, z / 6f) * 0.16f;
-            var c = Rgba((g0.R + (g1.R - g0.R) * k) / 255f * grain, (g0.G + (g1.G - g0.G) * k) / 255f * grain, (g0.B + (g1.B - g0.B) * k) / 255f * grain, 1f);
-            return light.Shade(c, Vector3.UnitY);
+            return Rgba((g0.R + (g1.R - g0.R) * k) / 255f * grain, (g0.G + (g1.G - g0.G) * k) / 255f * grain, (g0.B + (g1.B - g0.B) * k) / 255f * grain, 1f);
         }
-        for (int ix = -60; ix < 60; ix++)
-            for (int iz = -51; iz < 51; iz++)
+        int side = 2 * gx + 1;
+        var heights = new float[side * (2 * gz + 1)];
+        if (relief)
+            for (int iz = 0; iz <= 2 * gz; iz++)
+                for (int ix = 0; ix <= 2 * gx; ix++)
+                {
+                    var p = new Vector2((ix - gx) * cell, (iz - gz) * cell);
+                    heights[iz * side + ix] = t.GroundHeight(p, t.Locate(p));
+                }
+        float H(int ix, int iz) => heights[(Math.Clamp(iz, -gz, gz) + gz) * side + Math.Clamp(ix, -gx, gx) + gx];
+        (Vector3 p, Color c) Vertex(int ix, int iz)
+        {
+            float x = ix * cell, z = iz * cell;
+            var normal = Vector3.Normalize(new Vector3(H(ix - 1, iz) - H(ix + 1, iz), 2f * cell, H(ix, iz - 1) - H(ix, iz + 1)));
+            return (new Vector3(x, H(ix, iz) - 0.05f, z), light.Shade(Tone(x, z), normal));
+        }
+        for (int cz = -gz; cz < gz; cz += GroundChunk)
+        {
+            for (int cx = -gx; cx < gx;)
             {
-                float x0 = ix * cell, z0 = iz * cell, x1 = x0 + cell, z1 = z0 + cell, y = -0.05f;
-                QuadColors(new(x0, y, z0), new(x1, y, z0), new(x1, y, z1), new(x0, y, z1), GroundAt(x0, z0), GroundAt(x1, z0), GroundAt(x1, z1), GroundAt(x0, z1));
+                BeginCapture();
+                int ex = Math.Min(cx + GroundChunk, gx), ez = Math.Min(cz + GroundChunk, gz);
+                float lo = float.MaxValue, hi = float.MinValue;
+                for (int ix = cx; ix < ex; ix++)
+                    for (int iz = cz; iz < ez; iz++)
+                    {
+                        var (a, ca) = Vertex(ix, iz);
+                        var (b, cb) = Vertex(ix + 1, iz);
+                        var (c, cc) = Vertex(ix + 1, iz + 1);
+                        var (d, cd) = Vertex(ix, iz + 1);
+                        foreach (var v in new[] { a, b, c, d })
+                        {
+                            lo = MathF.Min(lo, v.Y);
+                            hi = MathF.Max(hi, v.Y);
+                        }
+                        QuadColors(a, b, c, d, ca, cb, cc, cd);
+                    }
+                float x0 = cx * cell, z0 = cz * cell, x1 = ex * cell, z1 = ez * cell;
+                var center = new Vector3((x0 + x1) * 0.5f, (lo + hi) * 0.5f, (z0 + z1) * 0.5f);
+                float radius = new Vector3(x1 - x0, hi - lo, z1 - z0).Length() * 0.5f;
+                chunks.Add(new Chunk(center, radius, EndCapture()));
+                cx = ex;
             }
+        }
 
         // road: lighter dusty edges, a darker band of rubber on the racing
-        // line (toward the inside of the corners), a random tint per segment
-        float half = t.Width * 0.5f;
+        // line (toward the inside of the corners), a random tint per segment;
+        // with its edges and rails, baked in chunks of RoadChunk segments
         var racing = t.RacingLine();
         var roadBase = Rgb(map.RoadColor);
         var tints = new float[n];
@@ -116,62 +189,114 @@ public sealed class World : IDisposable
             float rubber = MathF.Max(1f - MathF.Abs(d - racing[i]) / 1.4f, 0f) * 0.14f;
             return light.Shade(Scale(roadBase, 1f + tints[i] + edge - rubber), Vector3.UnitY);
         }
-        for (int i = 0; i < n; i++)
+        // a point d metres left of the centre at index i, y above the road
+        Vector3 At(int i, float d, float y)
         {
-            int j = (i + 1) % n;
-            float[] Cuts(int idx) => [-half, -half + 0.8f, racing[idx] - 1.4f, racing[idx], racing[idx] + 1.4f, half - 0.8f, half];
-            float[] ci = Cuts(i), cj = Cuts(j);
-            for (int k = 0; k < 6; k++)
-                QuadColors(To3(t.Lateral(i, ci[k]), 0f), To3(t.Lateral(j, cj[k]), 0f), To3(t.Lateral(j, cj[k + 1]), 0f), To3(t.Lateral(i, ci[k + 1]), 0f),
-                    ShadeAt(i, ci[k]), ShadeAt(j, cj[k]), ShadeAt(j, cj[k + 1]), ShadeAt(i, ci[k + 1]));
-            // a repair patch now and then
-            if (rng.Next() < 0.05f)
+            var p = t.Lateral(i, d);
+            return new Vector3(p.X, t.Height[i % n] + y, p.Y);
+        }
+        Vector3 Up(Vector2 p, int i, float y) => new(p.X, t.Height[i % n] + y, p.Y);
+        bool loose = map.Road.Loose > 0.5f;
+        for (int start = 0; start < n;)
+        {
+            int end = Math.Min(start + RoadChunk, n);
+            BeginCapture();
+            for (int i = start; i < end; i++)
             {
-                float d = rng.Range(-half + 1f, half - 3.5f);
-                float k = rng.Next() < 0.5f ? 0.86f : 1.07f;
-                var c = light.Shade(Scale(roadBase, k), Vector3.UnitY);
-                Quad(To3(t.Lateral(i, d), 0.004f), To3(t.Lateral(j, d), 0.004f), To3(t.Lateral(j, d + 2.5f), 0.004f), To3(t.Lateral(i, d + 2.5f), 0.004f), c);
+                int j = (i + 1) % n;
+                float[] Cuts(int idx) => [-half, -half + 0.8f, racing[idx] - 1.4f, racing[idx], racing[idx] + 1.4f, half - 0.8f, half];
+                float[] ci = Cuts(i), cj = Cuts(j);
+                for (int k = 0; k < 6; k++)
+                    QuadColors(At(i, ci[k], 0f), At(j, cj[k], 0f), At(j, cj[k + 1], 0f), At(i, ci[k + 1], 0f),
+                        ShadeAt(i, ci[k]), ShadeAt(j, cj[k]), ShadeAt(j, cj[k + 1]), ShadeAt(i, ci[k + 1]));
+                // a repair patch now and then
+                if (rng.Next() < 0.05f)
+                {
+                    float d = rng.Range(-half + 1f, half - 3.5f);
+                    float k = rng.Next() < 0.5f ? 0.86f : 1.07f;
+                    var c = light.Shade(Scale(roadBase, k), Vector3.UnitY);
+                    Quad(At(i, d, 0.004f), At(j, d, 0.004f), At(j, d + 2.5f, 0.004f), At(i, d + 2.5f, 0.004f), c);
+                }
+                // on hills: verges from the road edge down into the ditch
+                if (relief)
+                    foreach (float sd in new[] { 1f, -1f })
+                    {
+                        (Vector3 p, Color c) Ground(int idx, float d)
+                        {
+                            var p = t.Lateral(idx, sd * d);
+                            var tp = new TrackPos { Index = idx, T = 0f, Offset = sd * d, Dist = d };
+                            return (new Vector3(p.X, t.GroundHeight(p, tp) - 0.02f, p.Y), light.Shade(Tone(p.X, p.Y), Vector3.UnitY));
+                        }
+                        var (a, ca) = Ground(i, half);
+                        var (b, cb) = Ground(j, half);
+                        var (c, cc) = Ground(j, half + 7f);
+                        var (d, cd) = Ground(i, half + 7f);
+                        QuadColors(a, b, c, d, ca, cb, cc, cd);
+                    }
+
+                // edges: kerbs (circuit: in the corners, a white line elsewhere;
+                // dirt: berms all along) or painted lines (mountain road)
+                if (map.Barriers)
+                {
+                    var white = Rgb(235, 235, 235);
+                    foreach (float sd in new[] { 1f, -1f })
+                    {
+                        Vector3 E(int idx, float d) => At(idx, sd * (half - d), 0.01f);
+                        LitQuad(E(i, 0.3f), E(j, 0.3f), E(j, 0.5f), E(i, 0.5f), white);
+                    }
+                    // dashed centre line
+                    if (i % 4 < 2) LitQuad(At(i, -0.1f, 0.01f), At(j, -0.1f, 0.01f), At(j, 0.1f, 0.01f), At(i, 0.1f, 0.01f), Rgb(240, 210, 60));
+                }
+                else if (loose || MathF.Abs(t.BendAt(i, 3)) > 0.07f)
+                {
+                    var c = i % 2 == 0 ? map.Kerb0 : map.Kerb1;
+                    float w = loose ? 2.2f : 1.3f;
+                    foreach (bool left in new[] { true, false })
+                    {
+                        Vector3 E(int idx, float d) => Up(left ? t.LeftEdge(idx, d) : t.RightEdge(idx, d), idx, 0.012f);
+                        LitQuad(E(i, 0f), E(j, 0f), E(j, w), E(i, w), Rgb(c));
+                    }
+                }
+                else
+                {
+                    var white = Rgb(228, 228, 228);
+                    foreach (bool left in new[] { true, false })
+                    {
+                        Vector3 E(int idx, float d) => Up(left ? t.LeftEdge(idx, d) : t.RightEdge(idx, d), idx, 0.01f);
+                        LitQuad(E(i, -0.35f), E(j, -0.35f), E(j, -0.15f), E(i, -0.15f), white);
+                    }
+                }
+
+                // guard rails: posts every 2 segments, a double rail between
+                if (map.Barriers)
+                {
+                    var steel = Rgb(175, 180, 188);
+                    foreach (float sd in new[] { 1f, -1f })
+                    {
+                        float off = sd * (half + RailGap);
+                        foreach (var (y0, y1) in new[] { (0.45f, 0.62f), (0.68f, 0.8f) })
+                        {
+                            Vector3 a0 = At(i, off, y0), b0 = At(j, off, y0), a1 = At(i, off, y1), b1 = At(j, off, y1);
+                            LitQuad(a0, b0, b1, a1, steel);
+                            LitQuad(b0, a0, a1, b1, steel);
+                        }
+                        if (i % 2 == 0) Cube(Tr(At(i, off + sd * 0.12f, 0f)), new(0f, 0.42f, 0f), new(0.14f, 0.84f, 0.14f), Rgb(90, 92, 98));
+                    }
+                }
             }
+            Vector3 lo3 = new(float.MaxValue), hi3 = new(float.MinValue);
+            for (int i = start; i <= end; i++)
+                foreach (float d in new[] { -half - 8f, half + 8f })
+                {
+                    var p = At(i, d, 0f);
+                    lo3 = Vector3.Min(lo3, p);
+                    hi3 = Vector3.Max(hi3, p + Vector3.UnitY);
+                }
+            chunks.Add(new Chunk((lo3 + hi3) * 0.5f, (hi3 - lo3).Length() * 0.5f, EndCapture()));
+            start = end;
         }
 
-        // edges: kerbs (circuit: in the corners, a white line elsewhere; canyon:
-        // berms all along) or painted lines (mountain road)
-        for (int i = 0; i < n; i++)
-        {
-            int j = (i + 1) % n;
-            if (map.Barriers)
-            {
-                var white = Rgb(235, 235, 235);
-                foreach (float side in new[] { 1f, -1f })
-                {
-                    Vector2 E(int idx, float d) => t.Lateral(idx, side * (t.Width * 0.5f - d));
-                    LitQuad(To3(E(i, 0.3f), 0.01f), To3(E(j, 0.3f), 0.01f), To3(E(j, 0.5f), 0.01f), To3(E(i, 0.5f), 0.01f), white);
-                }
-                // dashed centre line
-                if (i % 4 < 2)
-                    LitQuad(To3(t.Lateral(i, -0.1f), 0.01f), To3(t.Lateral(j, -0.1f), 0.01f), To3(t.Lateral(j, 0.1f), 0.01f), To3(t.Lateral(i, 0.1f), 0.01f), Rgb(240, 210, 60));
-            }
-            else if (map.Scenery == Scenery.Desert || MathF.Abs(t.BendAt(i, 3)) > 0.07f)
-            {
-                var c = i % 2 == 0 ? map.Kerb0 : map.Kerb1;
-                float w = map.Scenery == Scenery.Desert ? 2.2f : 1.3f;
-                foreach (bool left in new[] { true, false })
-                {
-                    Vector2 E(int idx, float d) => left ? t.LeftEdge(idx, d) : t.RightEdge(idx, d);
-                    LitQuad(To3(E(i, 0f), 0.012f), To3(E(j, 0f), 0.012f), To3(E(j, w), 0.012f), To3(E(i, w), 0.012f), Rgb(c));
-                }
-            }
-            else
-            {
-                var white = Rgb(228, 228, 228);
-                foreach (bool left in new[] { true, false })
-                {
-                    Vector2 E(int idx, float d) => left ? t.LeftEdge(idx, d) : t.RightEdge(idx, d);
-                    LitQuad(To3(E(i, -0.35f), 0.01f), To3(E(j, -0.35f), 0.01f), To3(E(j, -0.15f), 0.01f), To3(E(i, -0.15f), 0.01f), white);
-                }
-            }
-        }
-
+        BeginCapture();
         // chequered start line
         Vector2 c0 = t.Center[0], n0 = t.Normal[0], d0 = t.Dir[0];
         int cols = (int)AiDriver.RoundAway(t.Width);
@@ -181,7 +306,7 @@ public sealed class World : IDisposable
             {
                 var p = c0 + n0 * (-t.Width * 0.5f + col * cw) + d0 * (row * 0.9f - 0.9f);
                 var c = (row + col) % 2 == 0 ? Color.White : Rgba(0.08f, 0.08f, 0.08f, 1f);
-                LitQuad(To3(p, 0.02f), To3(p + n0 * cw, 0.02f), To3(p + n0 * cw + d0 * 0.9f, 0.02f), To3(p + d0 * 0.9f, 0.02f), c);
+                LitQuad(Up(p, 0, 0.02f), Up(p + n0 * cw, 0, 0.02f), Up(p + n0 * cw + d0 * 0.9f, 0, 0.02f), Up(p + d0 * 0.9f, 0, 0.02f), c);
             }
         // grid boxes behind the line
         for (int slot = 0; slot < 6; slot++)
@@ -191,29 +316,7 @@ public sealed class World : IDisposable
             var d = t.Dir[idx];
             var nm = t.Normal[idx];
             var line = Rgba(0.9f, 0.9f, 0.9f, 1f);
-            LitQuad(To3(p + d * 2.6f - nm * 1.3f, 0.015f), To3(p + d * 2.6f + nm * 1.3f, 0.015f), To3(p + d * 2.3f + nm * 1.3f, 0.015f), To3(p + d * 2.3f - nm * 1.3f, 0.015f), line);
-        }
-
-        // guard rails: posts every 2 segments, a double rail between
-        if (map.Barriers)
-        {
-            var steel = Rgb(175, 180, 188);
-            foreach (float side in new[] { 1f, -1f })
-            {
-                float off = side * (t.Width * 0.5f + RailGap);
-                for (int i = 0; i < n; i++)
-                {
-                    int j = (i + 1) % n;
-                    Vector2 a = t.Lateral(i, off), c = t.Lateral(j, off);
-                    foreach (var (y0, y1) in new[] { (0.45f, 0.62f), (0.68f, 0.8f) })
-                    {
-                        LitQuad(To3(a, y0), To3(c, y0), To3(c, y1), To3(a, y1), steel);
-                        LitQuad(To3(c, y0), To3(a, y0), To3(a, y1), To3(c, y1), steel);
-                    }
-                    if (i % 2 == 0)
-                        Cube(Tr(To3(t.Lateral(i, off + side * 0.12f), 0f)), new(0f, 0.42f, 0f), new(0.14f, 0.84f, 0.14f), Rgb(90, 92, 98));
-                }
-            }
+            LitQuad(Up(p + d * 2.6f - nm * 1.3f, idx, 0.015f), Up(p + d * 2.6f + nm * 1.3f, idx, 0.015f), Up(p + d * 2.3f + nm * 1.3f, idx, 0.015f), Up(p + d * 2.3f - nm * 1.3f, idx, 0.015f), line);
         }
 
         // light pools under the lamps (night)
@@ -222,10 +325,9 @@ public sealed class World : IDisposable
             if (p.Kind != PropKind.Lamp) continue;
             var dir = new Vector2(MathF.Sin(p.Yaw), MathF.Cos(p.Yaw));
             var head = p.Pos + dir * 2.2f;
-            lamps.Add(To3(head, 8.1f));
-            if (map.Night) Disc(To3(head, 0.03f), 11f, 18, Rgba(1f, 0.85f, 0.55f, 0.32f), Rgba(1f, 0.85f, 0.55f, 0f));
+            lamps.Add(To3(head, p.Y + 8.1f));
+            if (map.Night) Disc(To3(head, p.Y + 0.03f), 11f, 18, Rgba(1f, 0.85f, 0.55f, 0.32f), Rgba(1f, 0.85f, 0.55f, 0f));
         }
-
 
         // stars
         if (map.Night)
@@ -256,8 +358,16 @@ public sealed class World : IDisposable
         foreach (var ((cx, cz), list) in byCell)
         {
             BeginCapture();
-            foreach (int k in list) DrawProp(Props[k], map);
-            cells.Add((new Vector2((cx + 0.5f) * CellSize, (cz + 0.5f) * CellSize), EndCapture()));
+            float lo = float.MaxValue, hi = float.MinValue;
+            foreach (int k in list)
+            {
+                var p = Props[k];
+                lo = MathF.Min(lo, p.Y);
+                hi = MathF.Max(hi, p.Y + 30f);
+                DrawProp(p, map);
+            }
+            var center = new Vector3((cx + 0.5f) * CellSize, (lo + hi) * 0.5f, (cz + 0.5f) * CellSize);
+            cells.Add(new Chunk(center, new Vector3(CellSize, hi - lo, CellSize).Length() * 0.5f + 10f, EndCapture()));
         }
         Gfx.Light = oldLight;
     }
@@ -338,14 +448,24 @@ public sealed class World : IDisposable
     }
 
     /// <summary>Everything that does not move, in the fog (left on for the cars). Call inside the 3D mode.</summary>
-    public void DrawStatic(Billboards glows, Vector3 cam)
+    public void DrawStatic(Billboards glows, Camera3D camera)
     {
+        var cam = camera.Position;
         FogOn(Fog(), cam);
         DrawMeshes(staticMeshes);
         DrawMeshes(farMeshes);
-        float reach = View * 1.25f + CellSize * 0.71f;
-        foreach (var (c, meshes) in cells)
-            if (Vector2.DistanceSquared(c, new Vector2(cam.X, cam.Z)) < reach * reach) DrawMeshes(meshes);
+        float aspect = Raylib.GetScreenWidth() / (float)Math.Max(Raylib.GetScreenHeight(), 1);
+        float halfFov = MathF.Atan(MathF.Tan(camera.FovY * MathF.PI / 180f * 0.5f) * aspect) + ViewMargin;
+        var look = camera.Target - cam;
+        float reach = View * 1.25f;
+        int shown = 0;
+        foreach (var c in chunks.Concat(cells))
+        {
+            if (!InView(cam, look, halfFov, c.Center, c.Radius, reach)) continue;
+            shown++;
+            DrawMeshes(c.Meshes);
+        }
+        Drawn = (shown, chunks.Count + cells.Count);
         if (!Map.Night) return;
         foreach (var (p, s) in stars) glows.Push(p + new Vector3(cam.X, 0f, cam.Z), s, Rgba(1f, 1f, 1f, 0.8f));
         foreach (var l in lamps)
@@ -356,7 +476,7 @@ public sealed class World : IDisposable
     public void DrawGantry(int litCount, bool green)
     {
         var t = Track;
-        var m = Chain(Tr(To3(t.Center[0], 0f)), RotY(t.HeadingAt(0)));
+        var m = Chain(Tr(To3(t.Center[0], t.Height[0])), RotY(t.HeadingAt(0)));
         float half = t.Width * 0.5f + 2f;
         var frame = Rgb(55, 56, 62);
         foreach (float side in new[] { -1f, 1f }) Cube(m, new(side * half, 3.6f, 0f), new(0.6f, 7.2f, 0.6f), frame);
@@ -371,7 +491,7 @@ public sealed class World : IDisposable
         for (int cp = 1; cp < Track.Checkpoints; cp++)
         {
             int i = t.CheckpointIndex(cp);
-            var mm = Chain(Tr(To3(t.Center[i], 0f)), RotY(t.HeadingAt(i)));
+            var mm = Chain(Tr(To3(t.Center[i], t.Height[i])), RotY(t.HeadingAt(i)));
             var c = Map.Night ? Rgba(0.3f, 0.6f, 1f, 1f) : Rgb(230, 230, 235);
             foreach (float side in new[] { -1f, 1f }) Cube(mm, new(side * half, 2.5f, 0f), new(0.3f, 5f, 0.3f), c, Map.Night);
         }
@@ -390,7 +510,7 @@ public sealed class World : IDisposable
 
     static void DrawProp(Prop p, MapSpec map)
     {
-        var m = Chain(Tr(To3(p.Pos, 0f)), RotY(p.Yaw));
+        var m = Chain(Tr(To3(p.Pos, p.Y)), RotY(p.Yaw));
         float s = p.Scale, t = p.Tint;
         var wood = Rgba(0.38f * t, 0.26f * t, 0.16f * t, 1f);
         switch (p.Kind)
@@ -593,7 +713,7 @@ public sealed class World : IDisposable
             case PropKind.Pole:
             {
                 var woodP = Rgba(0.33f * t, 0.24f * t, 0.16f * t, 1f);
-                Cylinder(Tr(To3(p.Pos, 0f)), Vector3.Zero, 0.14f, 0.11f, 8f, 6, woodP, false);
+                Cylinder(Tr(To3(p.Pos, p.Y)), Vector3.Zero, 0.14f, 0.11f, 8f, 6, woodP, false);
                 Cube(m, new(0f, 7.6f, 0f), new(1.6f, 0.12f, 0.12f), woodP);
                 if (s > 0f)
                 {
@@ -805,24 +925,23 @@ public sealed class World : IDisposable
     public static void DrawCar(Billboards? glows, CarSpec spec, int paintIndex, in CarPose pose, bool night)
     {
         var model = spec.Model;
-        var baseM = Chain(Tr(To3(pose.Pos, 0f)), RotY(pose.Heading));
+        // the car stands on the ground and leans with it; local x is left, z forward
+        var baseM = Chain(Tr(To3(pose.Pos, pose.Y)), RotY(pose.Heading), Matrix4x4.CreateRotationX(pose.GroundPitch), Matrix4x4.CreateRotationZ(pose.GroundRoll));
         var f = new Vector2(MathF.Sin(pose.Heading), MathF.Cos(pose.Heading));
-        var l = new Vector2(MathF.Cos(pose.Heading), -MathF.Sin(pose.Heading));
         float halfLen = model.HalfLength() + 0.1f;
         float halfW = model.HalfWidth() + 0.14f;
+        var bm = baseM;
+        Vector3 Local(float x, float y, float z) => Vector3.Transform(new Vector3(x, y, z), bm);
 
         // contact shadow
-        var p = pose.Pos;
-        Quad(To3(p + f * halfLen + l * halfW, 0.04f), To3(p + f * halfLen - l * halfW, 0.04f), To3(p - f * halfLen - l * halfW, 0.04f), To3(p - f * halfLen + l * halfW, 0.04f), Rgba(0f, 0f, 0f, 0.38f));
+        Quad(Local(halfW, 0.04f, halfLen), Local(-halfW, 0.04f, halfLen), Local(-halfW, 0.04f, -halfLen), Local(halfW, 0.04f, -halfLen), Rgba(0f, 0f, 0f, 0.38f));
 
         // headlight beams on the road
         if (night)
             foreach (float side in new[] { -1f, 1f })
             {
-                var o = p + f * halfLen + l * side * 0.6f;
-                var a = o + f * 26f + l * side * 3f + l * 5.5f;
-                var c = o + f * 26f + l * side * 3f - l * 5.5f;
-                TriColors(To3(o, 0.035f), To3(a, 0.035f), To3(c, 0.035f), Rgba(1f, 0.95f, 0.8f, 0.30f), Rgba(1f, 0.95f, 0.8f, 0f), Rgba(1f, 0.95f, 0.8f, 0f));
+                float x = side * 3.6f;
+                TriColors(Local(side * 0.6f, 0.035f, halfLen), Local(x + 5.5f, 0.035f, halfLen + 26f), Local(x - 5.5f, 0.035f, halfLen + 26f), Rgba(1f, 0.95f, 0.8f, 0.30f), Rgba(1f, 0.95f, 0.8f, 0f), Rgba(1f, 0.95f, 0.8f, 0f));
             }
 
         var (pr, pg, pb) = Cars.Paint(paintIndex);

@@ -71,11 +71,30 @@ public struct Layout : IEquatable<Layout>
 
 public sealed class Track
 {
-    public const int Segments = 360;
     public const int Checkpoints = 8;
 
     public readonly Vector2[] Center, Normal, Dir;
     public readonly float Width, Length;
+    /// <summary>height of the road at each centre point (m)</summary>
+    public readonly float[] Height;
+    /// <summary>the hills around (see ReliefField)</summary>
+    public readonly float Relief, ReliefScale;
+
+    /// <summary>0 below e0, 1 above e1, smooth between.</summary>
+    public static float Smoothstep(float e0, float e1, float x)
+    {
+        float t = Math.Clamp((x - e0) / (e1 - e0), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    /// <summary>Rolling hills: height (m) of the open ground at (x, z), up to about
+    /// relief, the hills about scale metres apart. 0 on a flat map.</summary>
+    public static float ReliefField(float x, float z, float relief, float scale)
+    {
+        if (relief == 0f) return 0f;
+        float u = x / scale, v = z / scale;
+        return relief * (0.5f * MathF.Sin(u + 0.7f) * MathF.Cos(v * 0.8f + 1.3f) + 0.3f * MathF.Sin((u * 0.6f + v) * 1.7f + 2.1f) + 0.2f * MathF.Sin((u - v * 0.7f) * 2.9f + 0.4f));
+    }
 
     /// <summary>The standard layout of a shape.</summary>
     public Track(Shape shape, float width) : this(shape, width, null, false) { }
@@ -88,7 +107,7 @@ public sealed class Track
     /// angles from and to (radians), faded in and out.</summary>
     Track(Shape shape, float width, (float t0, float t1, float amp, float waves)? alt, bool reverse)
     {
-        int n = Segments;
+        int n = shape.Segments;
         Center = new Vector2[n];
         for (int i = 0; i < n; i++)
         {
@@ -124,6 +143,76 @@ public sealed class Track
         for (int i = 0; i < n; i++) len += Vector2.Distance(Center[i], Center[(i + 1) % n]);
         Width = width;
         Length = len;
+        // the road follows the hills, smoothed over about 60 m so that it climbs
+        // and dips without steps
+        Relief = shape.Relief;
+        ReliefScale = shape.ReliefScale;
+        Height = new float[n];
+        for (int i = 0; i < n; i++) Height[i] = ReliefField(Center[i].X, Center[i].Y, Relief, ReliefScale);
+        if (Relief != 0f)
+        {
+            int r = Math.Max((int)MathF.Round(30f / (len / n), MidpointRounding.AwayFromZero), 1);
+            for (int pass = 0; pass < 3; pass++)
+            {
+                var prev = (float[])Height.Clone();
+                for (int i = 0; i < n; i++)
+                {
+                    float sum = 0f;
+                    for (int k = 0; k <= 2 * r; k++) sum += prev[(i + n + k - r) % n];
+                    Height[i] = sum / (2 * r + 1);
+                }
+            }
+        }
+    }
+
+    /// <summary>Height of the road at a located point.</summary>
+    public float RoadHeight(in TrackPos tp)
+    {
+        int n = Len, i = Wrap(tp.Index, n);
+        return Height[i] + (Height[(i + 1) % n] - Height[i]) * tp.T;
+    }
+
+    /// <summary>Height of the ground at p (tp: p located on the track): the road's
+    /// height on it, a shallow ditch beside it, the rolling hills further away.</summary>
+    public float GroundHeight(Vector2 p, in TrackPos tp)
+    {
+        float road = RoadHeight(tp);
+        float off = tp.Dist - Width * 0.5f;
+        if (Relief == 0f || off <= 0f) return road;
+        float low = road - 0.25f * Smoothstep(0f, 6f, off);
+        return low + (ReliefField(p.X, p.Y, Relief, ReliefScale) - low) * Smoothstep(2f, 40f, off);
+    }
+
+    /// <summary>Slope of the ground at p as (dh/dx, dh/dz): gravity pulls a car down it.</summary>
+    public Vector2 Slope(Vector2 p, in TrackPos tp)
+    {
+        if (Relief == 0f) return Vector2.Zero;
+        int n = Len, i = Wrap(tp.Index, n), j = (i + 1) % n;
+        var road = Dir[i] * ((Height[j] - Height[i]) / MathF.Max(Vector2.Distance(Center[i], Center[j]), 0.01f));
+        float w = Smoothstep(2f, 40f, tp.Dist - Width * 0.5f);
+        if (w <= 0f) return road;
+        float F(float x, float z) => ReliefField(x, z, Relief, ReliefScale);
+        var field = new Vector2(F(p.X + 0.5f, p.Y) - F(p.X - 0.5f, p.Y), F(p.X, p.Y + 0.5f) - F(p.X, p.Y - 0.5f));
+        return road + (field - road) * w;
+    }
+
+    /// <summary>Height of the ground under a car and how it tilts the car:
+    /// (y, pitch, roll), pitch > 0 nose down, roll > 0 left side up.</summary>
+    public (float y, float pitch, float roll) Tilt(Vector2 p, float heading, in TrackPos tp)
+    {
+        var g = Slope(p, tp);
+        var f = new Vector2(MathF.Sin(heading), MathF.Cos(heading));
+        var l = new Vector2(MathF.Cos(heading), -MathF.Sin(heading));
+        return (GroundHeight(p, tp), -MathF.Atan(Vector2.Dot(g, f)), MathF.Atan(Vector2.Dot(g, l)));
+    }
+
+    /// <summary>Climb of the road at index i (m per m, &lt; 0 downhill).</summary>
+    public float Grade(int i)
+    {
+        int n = Len;
+        i = Wrap(i, n);
+        int j = (i + 1) % n;
+        return (Height[j] - Height[i]) / MathF.Max(Vector2.Distance(Center[i], Center[j]), 0.01f);
     }
 
     public int Len => Center.Length;
@@ -281,7 +370,22 @@ public static class PropKinds
     public static bool Far(this PropKind k) => k is PropKind.Peak or PropKind.Mesa or PropKind.Building or PropKind.Dune;
 }
 
-public readonly record struct Prop(PropKind Kind, Vector2 Pos, float Scale, float Yaw, float Tint, float Radius);
+/// <summary>A piece of scenery; Radius: collision radius (0 = no collision); Y: height of its foot (the ground under it).</summary>
+public readonly record struct Prop(PropKind Kind, Vector2 Pos, float Scale, float Yaw, float Tint, float Radius, float Y = 0f);
+
+/// <summary>A long stage (over 2 km): its scenery is spread over the whole area. K: length in km
+/// (more props); Extent: half size of the area (m, x is 1.25 times wider); Ring: mountains this much further out.</summary>
+readonly record struct Long(float K, float Extent, float Ring)
+{
+    public static Long? Of(Track track)
+    {
+        if (track.Length < 2000f) return null;
+        float ext = 0f;
+        foreach (var c in track.Center) ext = MathF.Max(MathF.Max(ext, MathF.Abs(c.X) / 1.25f), MathF.Abs(c.Y));
+        ext += 150f;
+        return new Long(track.Length / 1000f, ext, (ext + 350f) / 650f);
+    }
+}
 
 public static class Scenery3
 {
@@ -292,16 +396,24 @@ public static class Scenery3
         var props = new List<Prop>();
         int n = track.Len;
         float clear = track.Width * 0.5f + 12f;
+        // a long stage: scenery over its whole area, but only near the road
+        var longStage = Long.Of(track);
 
         void Scatter(int count, (PropKind k, float w)[] kinds, float area)
         {
+            if (longStage is { } l)
+            {
+                count = (int)(count * l.K);
+                area = l.Extent;
+            }
             int target = (int)(count * density);
             int placed = 0, tries = 0;
             while (placed < target && tries < target * 20)
             {
                 tries++;
                 var pos = new Vector2(rng.Range(-area * 1.25f, area * 1.25f), rng.Range(-area, area));
-                if (track.MinCenterDistance(pos) < clear) continue;
+                float dist = track.MinCenterDistance(pos);
+                if (dist < clear || (longStage is not null && dist > 190f)) continue;
                 float pick = rng.Next();
                 float acc = 0f;
                 var kind = kinds[0].k;
@@ -342,7 +454,7 @@ public static class Scenery3
                 for (int k = 0; k < 14; k++)
                 {
                     float a = k / 14f * MathF.Tau + rng.Range(-0.15f, 0.15f);
-                    float r = rng.Range(650f, 900f);
+                    float r = rng.Range(650f, 900f) * (longStage?.Ring ?? 1f);
                     var pos = new Vector2(MathF.Cos(a) * r * 1.2f, MathF.Sin(a) * r);
                     float scale = rng.Range(0.8f, 1.5f), yaw = rng.Range(0f, MathF.Tau), tint = rng.Range(0.9f, 1.1f);
                     props.Add(new Prop(PropKind.Peak, pos, scale, yaw, tint, 0f));
@@ -378,6 +490,17 @@ public static class Scenery3
                 else i++;
             }
         }
+        // on hills: each prop stands on the ground, trees and houses a little sunk in
+        if (track.Relief != 0f)
+        {
+            for (int k = 0; k < props.Count; k++)
+            {
+                var p = props[k];
+                var tp = track.Locate(p.Pos);
+                float sink = p.Kind is PropKind.Pine or PropKind.Tree or PropKind.Rock or PropKind.Chalet ? 0.4f : 0f;
+                props[k] = p with { Y = track.GroundHeight(p.Pos, tp) - sink };
+            }
+        }
         return props;
     }
 
@@ -393,7 +516,8 @@ public static class Scenery3
         int n = track.Len;
         float seg = track.Length / n;
         float half = track.Width * 0.5f;
-        int Count(int c) => (int)(c * density);
+        var longStage = Long.Of(track);
+        int Count(int c) => (int)(c * density * (longStage?.K ?? 1f));
         // a point beside the road: d metres past the edge, on the given side
         Vector2 Beside(int i, bool left, float d) => left ? track.LeftEdge(i, d) : track.RightEdge(i, d);
         var corners = track.Corners(0.08f);
@@ -458,8 +582,8 @@ public static class Scenery3
                     if (track.MinCenterDistance(pos) > half + 4f)
                         props.Add(new Prop(PropKind.Bush, pos, rng.Range(0.7f, 1.4f), rng.Range(0f, MathF.Tau), rng.Range(0.85f, 1.15f), 0f));
                 }
-                // wooden fences beside the gentle parts
-                for (int i = 0; i < n; i += 4)
+                // wooden fences beside the gentle parts (flat roads only: they do not follow slopes)
+                for (int i = track.Relief != 0f ? n : 0; i < n; i += 4)
                 {
                     if (MathF.Abs(track.BendAt(i, 3)) >= 0.045f) continue;
                     int j = (i + 3) % n;
@@ -472,7 +596,7 @@ public static class Scenery3
                     }
                 }
                 // chalets on the slopes
-                for (int k = 0; k < 7; k++)
+                for (int k = 0, c = longStage is { } ls ? (int)(7f * ls.K) : 7; k < c; k++)
                 {
                     int i = (int)(rng.Next() * n) % n;
                     var pos = Beside(i, rng.Next() < 0.5f, rng.Range(45f, 95f));

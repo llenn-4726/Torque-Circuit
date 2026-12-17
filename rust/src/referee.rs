@@ -59,7 +59,7 @@ pub struct Referee {
 impl Referee {
     /// `players` in grid order, as in the start message (player 0, the host, is not checked).
     pub fn new(map: usize, layout: Layout, laps: usize, players: &[PlayerInfo]) -> Referee {
-        let m = &maps()[map.min(2)];
+        let m = &maps()[map.min(crate::maps::MAP_COUNT - 1)];
         let track = Track::for_map(m, layout);
         let cars = players
             .iter()

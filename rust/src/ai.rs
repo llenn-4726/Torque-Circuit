@@ -188,9 +188,11 @@ pub fn lap_time(track: &Track, road: Surface, off_road: Surface, params: &CarPar
     let mut ai = AiDriver::new(skill, lane);
     let mut tp = track.locate(car.pos);
     let (mut progress, mut last, mut time, mut off) = (0usize, tp.index, 0.0f32, 0.0f32);
-    while progress < n && time < 240.0 {
+    let limit = 240.0 * (track.length / 1000.0).max(1.0);
+    while progress < n && time < limit {
         let input = ai.drive(track, &car, &tp, grip, &[], DT * 4.0);
         let surface = if track.on_track(&tp) { road } else { off_road };
+        car.slope = track.slope(car.pos, &tp);
         for _ in 0..4 {
             car.step(&input, surface, DT);
         }
@@ -259,7 +261,7 @@ pub(crate) mod tests {
             for code in ["r", "a", "ra", "n", "w", "rna", "raw"] {
                 let layout = Layout::from_code(code);
                 let track = Track::for_map(m, layout);
-                let params = build_tuned(&specs()[mi], &[0; PART_COUNT], 0, Handling::default());
+                let params = build_tuned(&specs()[mi % specs().len()], &[0; PART_COUNT], 0, Handling::default());
                 let (time, off, done) = lap_time(&track, m.road, m.off_road, &params, 0.93, 0.0);
                 println!("map {mi} {:18} {:24}: lap {time:5.1} s, off road {off:4.1} s, {:.2} km", m.name, layout.label(), track.length / 1000.0);
                 if !done || off > time * 0.05 {

@@ -144,6 +144,8 @@ public sealed class Entrant
     public float? LastLap, BestLap, FinishTime;
     public bool OffRoad, WrongWay;
     public float Stuck, WheelSpin, Roll, Pitch;
+    /// <summary>the ground under the car: (height, pitch, roll), see Track.Tilt</summary>
+    public (float y, float pitch, float roll) Ground;
     public readonly Vector2?[] LastSkid = new Vector2?[2];
     public float SmokeAcc;
     public NetState? Net;
@@ -166,6 +168,7 @@ public sealed class Entrant
     {
         Pos = Car.Pos, Heading = Car.Heading, Steer = Car.Steer, Roll = Roll, Pitch = Pitch,
         WheelSpin = WheelSpin, Braking = Input.Brake > 0.1f || Input.Handbrake,
+        Y = Ground.y, GroundPitch = Ground.pitch, GroundRoll = Ground.roll,
     };
 
     public bool IsLocal => Setup.Driver != Driver.Remote;
@@ -303,6 +306,7 @@ public sealed class Race : IDisposable
                 Car = car,
                 Ai = new AiDriver(e.Skill, lane * 0.4f).WithStyle(e.Style),
                 Tp = tp,
+                Ground = track.Tilt(pos, track.HeadingAt(idx), tp),
                 LastCpIndex = idx,
                 Net = e.Driver == Driver.Remote
                     ? new NetState { Pos = pos, Heading = track.HeadingAt(idx), Progress = tp.Index / (float)track.Len - 1f }
@@ -454,6 +458,8 @@ public sealed class Race : IDisposable
                 surfaces[i] = Scaled(map.Road, Weather.Grip(near, loose));
             }
         }
+        // on hills gravity pulls each car down the slope it is on
+        foreach (var e in Entrants) e.Car.Slope = World.Track.Slope(e.Car.Pos, e.Tp);
         accumulator += dt;
         while (accumulator >= PhysicsDt)
         {
@@ -487,6 +493,7 @@ public sealed class Race : IDisposable
         {
             e.Tp = World.Track.LocateNear(e.Car.Pos, e.Tp.Index);
             e.OffRoad = !World.Track.OnTrack(e.Tp);
+            e.Ground = World.Track.Tilt(e.Car.Pos, e.Car.Heading, e.Tp);
         }
 
         CollideRails();
@@ -575,7 +582,9 @@ public sealed class Race : IDisposable
         var e = Entrants[p];
         if (!e.Started || e.FinishTime.HasValue) return null;
         if (Reference() is not { } g || g.PoseAt(Clock - e.LapStart) is not { } at) return null;
-        return (new CarPose { Pos = at.pos, Heading = at.heading, Steer = at.steer }, g.Car, g.Paint);
+        var track = World.Track;
+        var (y, gp, gr) = track.Tilt(at.pos, at.heading, track.LocateNear(at.pos, e.Tp.Index));
+        return (new CarPose { Pos = at.pos, Heading = at.heading, Steer = at.steer, Y = y, GroundPitch = gp, GroundRoll = gr }, g.Car, g.Paint);
     }
 
     /// <summary>The next corner ahead of the player, for the braking hint.</summary>
@@ -642,6 +651,8 @@ public sealed class Race : IDisposable
             e.Pitch = f.Pitch;
             e.WheelSpin = (e.WheelSpin + f.Speed / spec.WheelRadius * dt) % MathF.Tau;
             e.Input.Brake = f.Braking ? 1f : 0f;
+            e.Tp = World.Track.LocateNear(e.Car.Pos, e.Tp.Index);
+            e.Ground = World.Track.Tilt(e.Car.Pos, e.Car.Heading, e.Tp);
         }
         UpdateCamera(MathF.Min(MathF.Abs(dt), 0.1f));
     }
@@ -893,7 +904,9 @@ public sealed class Race : IDisposable
                         {
                             var d = Vector2.Normalize(w - last);
                             var side = new Vector2(d.Y, -d.X) * 0.13f;
-                            skids.Enqueue((To3(last - side, 0.03f), To3(last + side, 0.03f), To3(w + side, 0.03f), To3(w - side, 0.03f), intensity));
+                            // the road under the wheels, from the car's height and the slope
+                            float Y(Vector2 q) => e.Ground.y + Vector2.Dot(e.Car.Slope, q - e.Car.Pos) + 0.03f;
+                            skids.Enqueue((To3(last - side, Y(last)), To3(last + side, Y(last)), To3(w + side, Y(w)), To3(w - side, Y(w)), intensity));
                             if (skids.Count > 3000) skids.Dequeue();
                             e.LastSkid[k] = w;
                         }
@@ -922,7 +935,7 @@ public sealed class Race : IDisposable
                     float px = w.X + r.Range(-0.25f, 0.25f), pz = w.Y + r.Range(-0.25f, 0.25f);
                     float vx = e.Car.Vel.X * 0.2f + r.Range(-0.8f, 0.8f), vy = r.Range(0.4f, 1.2f), vz = e.Car.Vel.Y * 0.2f + r.Range(-0.8f, 0.8f);
                     float life = r.Range(1f, 2f), size1 = r.Range(2.6f, 4f);
-                    particles.Add(new Particle { Pos = new(px, 0.3f, pz), Vel = new(vx, vy, vz), Life = life, Size0 = 0.5f, Size1 = size1, Color = color });
+                    particles.Add(new Particle { Pos = new(px, e.Ground.y + 0.3f, pz), Vel = new(vx, vy, vz), Life = life, Size0 = 0.5f, Size1 = size1, Color = color });
                 }
             }
         }
@@ -957,7 +970,7 @@ public sealed class Race : IDisposable
             }
         }
         var e = Entrants[Focus];
-        var car = To3(e.Car.Pos, 0f);
+        var car = To3(e.Car.Pos, e.Ground.y);
         float speed = e.Car.Speed;
         float velHeading = speed > 3f ? MathF.Atan2(e.Car.Vel.X, e.Car.Vel.Y) : e.Car.Heading;
         float desired = e.Car.Heading + AiDriver.WrapAngle(velHeading - e.Car.Heading) * 0.55f;
@@ -1086,7 +1099,7 @@ public sealed class Race : IDisposable
         Rlgl.DisableBackfaceCulling();
         var cam = Camera.Position;
         World.DrawSky(cam);
-        World.DrawStatic(glows, cam);
+        World.DrawStatic(glows, Camera);
         Begin();
         foreach (var (a, b, c, d, k) in skids) Quad(a, b, c, d, Rgba(0.05f, 0.05f, 0.06f, 0.5f * k));
         var (lit, green) = Lights();
@@ -1108,7 +1121,8 @@ public sealed class Race : IDisposable
                 float half = World.Track.Width * 0.5f;
                 var c = h.BrakeIn < 40f ? Rgba(1f, 0.2f, 0.15f, 0.55f) : Rgba(1f, 0.8f, 0.1f, 0.45f);
                 var tr = World.Track;
-                Quad(To3(tr.Lateral(i, half), 0.05f), To3(tr.Lateral(i + 1, half), 0.05f), To3(tr.Lateral(i + 1, -half), 0.05f), To3(tr.Lateral(i, -half), 0.05f), c);
+                float hi = tr.Height[((i % N) + N) % N] + 0.05f, hj = tr.Height[(((i + 1) % N) + N) % N] + 0.05f;
+                Quad(To3(tr.Lateral(i, half), hi), To3(tr.Lateral(i + 1, half), hj), To3(tr.Lateral(i + 1, -half), hj), To3(tr.Lateral(i, -half), hi), c);
             }
         }
         // the ghost: see-through, drawn last

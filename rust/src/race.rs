@@ -265,6 +265,8 @@ pub struct Entrant {
     pub wheel_spin: f32,
     pub roll: f32,
     pub pitch: f32,
+    /// the ground under the car: (height, pitch, roll), see `Track::tilt`
+    pub ground: (f32, f32, f32),
     last_skid: [Option<Vec2>; 2],
     smoke_acc: f32,
     pub net: Option<NetState>,
@@ -293,6 +295,9 @@ impl Entrant {
     pub fn pose(&self) -> CarPose {
         CarPose {
             pos: self.car.pos,
+            y: self.ground.0,
+            ground_pitch: self.ground.1,
+            ground_roll: self.ground.2,
             heading: self.car.heading,
             steer: self.car.steer,
             roll: self.roll,
@@ -424,6 +429,7 @@ impl Race {
                 wheel_spin: 0.0,
                 roll: 0.0,
                 pitch: 0.0,
+                ground: world.track.tilt(pos, car_heading(&world, idx), &tp),
                 last_skid: [None, None],
                 smoke_acc: 0.0,
                 snaps: VecDeque::new(),
@@ -616,6 +622,10 @@ impl Race {
                 }
             })
             .collect();
+        // on hills gravity pulls each car down the slope it is on
+        for e in self.entrants.iter_mut() {
+            e.car.slope = self.world.track.slope(e.car.pos, &e.tp);
+        }
         self.accumulator += dt;
         while self.accumulator >= PHYSICS_DT {
             for (e, surface) in self.entrants.iter_mut().zip(&surfaces).filter(|(e, _)| e.is_local()) {
@@ -648,6 +658,7 @@ impl Race {
             let e = &mut self.entrants[i];
             e.tp = self.world.track.locate_near(e.car.pos, e.tp.index);
             e.off_road = !self.world.track.on_track(&e.tp);
+            e.ground = self.world.track.tilt(e.car.pos, e.car.heading, &e.tp);
         }
 
         self.collide_rails();
@@ -743,7 +754,9 @@ impl Race {
         }
         let g = self.reference()?;
         let (pos, heading, steer) = g.pose_at(self.clock - e.lap_start)?;
-        Some((CarPose { pos, heading, steer, ..Default::default() }, g.car, g.paint))
+        let track = &self.world.track;
+        let (y, ground_pitch, ground_roll) = track.tilt(pos, heading, &track.locate_near(pos, e.tp.index));
+        Some((CarPose { pos, heading, steer, y, ground_pitch, ground_roll, ..Default::default() }, g.car, g.paint))
     }
 
     /// The next corner ahead of the player, for the braking hint.
@@ -799,6 +812,8 @@ impl Race {
                 e.pitch = f.pitch;
                 e.wheel_spin = (e.wheel_spin + f.speed / spec.wheel_radius * dt) % TAU;
                 e.input.brake = if f.braking { 1.0 } else { 0.0 };
+                e.tp = self.world.track.locate_near(e.car.pos, e.tp.index);
+                e.ground = self.world.track.tilt(e.car.pos, e.car.heading, &e.tp);
             }
         }
         self.update_camera(dt.abs().min(0.1));
@@ -1047,7 +1062,9 @@ impl Race {
                         Some(last) if last.distance(w) > 0.4 => {
                             let d = (w - last).normalize();
                             let side = vec2(d.y, -d.x) * 0.13;
-                            self.skids.push_back(([to3(last - side, 0.03), to3(last + side, 0.03), to3(w + side, 0.03), to3(w - side, 0.03)], intensity));
+                            // the road under the wheels, from the car's height and the slope
+                            let y = |q: Vec2| e.ground.0 + e.car.slope.dot(q - e.car.pos) + 0.03;
+                            self.skids.push_back(([to3(last - side, y(last)), to3(last + side, y(last)), to3(w + side, y(w)), to3(w - side, y(w))], intensity));
                             if self.skids.len() > 3000 {
                                 self.skids.pop_front();
                             }
@@ -1082,7 +1099,7 @@ impl Race {
                     }
                     let r = &mut self.rng;
                     self.particles.push(Particle {
-                        pos: vec3(w.x + r.range(-0.25, 0.25), 0.3, w.y + r.range(-0.25, 0.25)),
+                        pos: vec3(w.x + r.range(-0.25, 0.25), e.ground.0 + 0.3, w.y + r.range(-0.25, 0.25)),
                         vel: vec3(e.car.vel.x * 0.2 + r.range(-0.8, 0.8), r.range(0.4, 1.2), e.car.vel.y * 0.2 + r.range(-0.8, 0.8)),
                         age: 0.0,
                         life: r.range(1.0, 2.0),
@@ -1121,7 +1138,7 @@ impl Race {
             }
         }
         let e = &self.entrants[self.focus()];
-        let car = to3(e.car.pos, 0.0);
+        let car = to3(e.car.pos, e.ground.0);
         let speed = e.car.speed();
         let vel_heading = if speed > 3.0 { e.car.vel.x.atan2(e.car.vel.y) } else { e.car.heading };
         let desired = e.car.heading + wrap_angle(vel_heading - e.car.heading) * 0.55;
@@ -1213,7 +1230,7 @@ impl Race {
         b.light = self.world.light;
         set_camera(&self.camera);
         self.world.draw_sky(b, self.camera.position);
-        self.world.draw_static(glows, self.camera.position);
+        self.world.draw_static(glows, &self.camera);
         for (quad, a) in &self.skids {
             b.quad(*quad, Color::new(0.05, 0.05, 0.06, 0.5 * a));
         }
@@ -1237,7 +1254,9 @@ impl Race {
                     let i = tp.index + ((h.brake_in + tp.t * seg) / seg).round() as usize;
                     let half = self.world.track.width * 0.5;
                     let c = if h.brake_in < 40.0 { Color::new(1.0, 0.2, 0.15, 0.55) } else { Color::new(1.0, 0.8, 0.1, 0.45) };
-                    b.quad([to3(self.world.track.lateral(i, half), 0.05), to3(self.world.track.lateral(i + 1, half), 0.05), to3(self.world.track.lateral(i + 1, -half), 0.05), to3(self.world.track.lateral(i, -half), 0.05)], c);
+                    let t = &self.world.track;
+                    let (hi, hj) = (t.height[i % n] + 0.05, t.height[(i + 1) % n] + 0.05);
+                    b.quad([to3(t.lateral(i, half), hi), to3(t.lateral(i + 1, half), hj), to3(t.lateral(i + 1, -half), hj), to3(t.lateral(i, -half), hi)], c);
                 }
             }
         }
@@ -1350,7 +1369,7 @@ pub(crate) mod tests {
     /// A full 2-lap race with 6 AI cars on every map: everybody finishes, in a sane time.
     #[test]
     fn six_ai_cars_finish_a_race_on_every_map() {
-        for map in 0..3 {
+        for map in 0..crate::maps::MAP_COUNT {
             let setup = RaceSetup {
                 map,
                 laps: 2,
@@ -1362,18 +1381,20 @@ pub(crate) mod tests {
                 ghost: None,
             };
             let mut race = Race::new(&setup);
+            // a long stage takes longer
+            let km = (race.world.track.length / 1000.0).max(1.0);
             let mut t = 0.0;
-            while !race.all_finished() && t < 300.0 {
+            while !race.all_finished() && t < 300.0 * km {
                 race.update(1.0 / 60.0, Input::default());
                 t += 1.0 / 60.0;
             }
             let order = race.standings();
             let times: Vec<String> = order.iter().map(|&i| format!("{}:{:.1}", race.entrants[i].setup.name, race.entrants[i].finish_time.unwrap_or(-1.0))).collect();
             println!("map {map}: {}", times.join("  "));
-            assert!(race.all_finished(), "map {map}: not every car finished in 300 s");
+            assert!(race.all_finished(), "map {map}: not every car finished in {:.0} s", 300.0 * km);
             let first = race.entrants[order[0]].finish_time.unwrap();
             let last = race.entrants[*order.last().unwrap()].finish_time.unwrap();
-            assert!(last - first < 40.0, "map {map}: the field is spread too far ({first:.1} .. {last:.1})");
+            assert!(last - first < 40.0 * km, "map {map}: the field is spread too far ({first:.1} .. {last:.1})");
         }
     }
 
@@ -1381,14 +1402,15 @@ pub(crate) mod tests {
     /// rolling start and no contact: everybody still finishes.
     #[test]
     fn every_option_still_makes_a_race() {
-        for map in 0..3 {
+        for map in 0..crate::maps::MAP_COUNT {
             let opts = RaceOptions { layout: Layout { reverse: true, width: -1, alt: true }, weather: 3, rolling: true, collisions: false, ..RaceOptions::default() };
             let setup = RaceSetup { map, laps: 2, mode: Mode::Race, entrants: (0..4).map(|k| EntrantSetup { style: k, ..ai(&format!("IA {k}"), k % 3, 0.9) }).collect(), handling: Handling::default(), quality: 0, opts, ghost: None };
             let mut race = Race::new(&setup);
             // a rolling start: the cars are already moving when the lights go out
             assert!(race.entrants.iter().all(|e| e.car.speed() > 1.0), "map {map}: rolling start");
+            let km = (race.world.track.length / 1000.0).max(1.0);
             let mut t = 0.0;
-            while !race.all_finished() && t < 400.0 {
+            while !race.all_finished() && t < 400.0 * km {
                 race.update(1.0 / 60.0, Input::default());
                 t += 1.0 / 60.0;
             }

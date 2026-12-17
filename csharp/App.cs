@@ -74,7 +74,7 @@ public sealed class App : IDisposable
         public int Assists;
         public bool Ghost = true;
         /// <summary>championship: 3 rounds (one per circuit) or 6 (and the reversed layouts)</summary>
-        public int Rounds = 3;
+        public int Rounds = Maps.Count;
 
         public Mode Mode() => Kind switch { TimeTrialKind => TorqueCircuit.Mode.TimeTrial, TrainingKind => TorqueCircuit.Mode.Training, _ => TorqueCircuit.Mode.Race };
 
@@ -560,7 +560,7 @@ public sealed class App : IDisposable
         bool racing = kind is RaceKind or ChampionshipKind;
         var rows = new List<(SoloRow id, Row row)> { (SoloRow.Mode, Row.Val("Mode", SoloModes[kind])) };
         if (kind == ChampionshipKind)
-            rows.Add((SoloRow.Rounds, Row.Val("Manches", solo.Rounds == 6 ? "6 (dont 3 inversées)" : "3 (un par circuit)")));
+            rows.Add((SoloRow.Rounds, Row.Val("Manches", solo.Rounds > Maps.Count ? $"{2 * Maps.Count} (dont {Maps.Count} inversées)" : $"{Maps.Count} (une par circuit)")));
         else
         {
             rows.Add((SoloRow.Map, Row.Val("Circuit", Maps.All[solo.Map].Name)));
@@ -645,9 +645,9 @@ public sealed class App : IDisposable
         switch (id)
         {
             case SoloRow.Mode: solo.Kind = Cyc(kind, SoloModes.Length); break;
-            case SoloRow.Map: solo.Map = Cyc(solo.Map, 3); break;
+            case SoloRow.Map: solo.Map = Cyc(solo.Map, Maps.Count); break;
             case SoloRow.Trace: solo.Trace = Cyc(solo.Trace, Traces.Length); break;
-            case SoloRow.Rounds: solo.Rounds = solo.Rounds == 3 ? 6 : 3; break;
+            case SoloRow.Rounds: solo.Rounds = solo.Rounds > Maps.Count ? Maps.Count : 2 * Maps.Count; break;
             case SoloRow.Car:
                 profile.Car = Cyc(car, 3);
                 Save();
@@ -953,7 +953,7 @@ public sealed class App : IDisposable
                 save.Color = PaintIndex(save.Color + d);
                 Save();
                 break;
-            case 9: garageMap = Wrap(garageMap + d, 3); break;
+            case 9: garageMap = Wrap(garageMap + d, Maps.Count); break;
             case 10 when Activated(a):
                 if (profile.Car == car)
                 {
@@ -1337,7 +1337,7 @@ public sealed class App : IDisposable
         foreach (var g in games)
         {
             string state = g.Racing ? "course en cours" : "au salon";
-            rows.Add(Row.Button($"{g.Name} · {Maps.All[Math.Clamp(g.Map, 0, 2)].Name} · {g.Players}/6 · {state}").Disabled(g.Racing || g.Version != Net.Version));
+            rows.Add(Row.Button($"{g.Name} · {Maps.All[Math.Clamp(g.Map, 0, Maps.Count - 1)].Name} · {g.Players}/6 · {state}").Disabled(g.Racing || g.Version != Net.Version));
         }
         rows.Add(Row.Button("Retour"));
         int backRow = rows.Count - 1;
@@ -1481,7 +1481,7 @@ public sealed class App : IDisposable
         var layout = lobbyOpts.Layout;
         switch (i)
         {
-            case 0: lobbyMap = Wrap(lobbyMap + d, 3); break;
+            case 0: lobbyMap = Wrap(lobbyMap + d, Maps.Count); break;
             case 1:
             {
                 int k = Wrap(trace + d, Traces.Length);
@@ -1538,7 +1538,7 @@ public sealed class App : IDisposable
                     lobbyPlayers = l.Players;
                     if (!isHost)
                     {
-                        lobbyMap = Wrap(l.Map, 3);
+                        lobbyMap = Math.Clamp(l.Map, 0, Maps.Count - 1);
                         lobbyLaps = Math.Clamp(l.Laps, 1, 10);
                         lobbyOpts = Sanitized(l.Opts);
                         // the host is back in the lobby: its race is over, this one too
@@ -1562,7 +1562,7 @@ public sealed class App : IDisposable
                     // for the others) must not miss the next race
                     if (screen is Screen.Lobby or Screen.Results or Screen.Race or Screen.Replay)
                     {
-                        lobbyMap = Wrap(st.Map, 3);
+                        lobbyMap = Math.Clamp(st.Map, 0, Maps.Count - 1);
                         lobbyLaps = Math.Clamp(st.Laps, 1, 10);
                         lobbyOpts = Sanitized(st.Opts);
                         prompt = null;
@@ -2384,7 +2384,7 @@ public sealed class App : IDisposable
             case 2590:
                 solo.Kind = ChampionshipKind;
                 solo.Opponents = 5;
-                solo.Rounds = 6;
+                solo.Rounds = 2 * Maps.Count;
                 solo.Map = 0;
                 StartSolo();
                 return null;
@@ -2401,24 +2401,42 @@ public sealed class App : IDisposable
                 Go(Screen.Multi);
                 return null;
             case 3000: return "multi";
-            case 3010: return "end";
+            case 3010:
+                // the long stages, with the frames per second and the chunks drawn
+                profile.Settings.ShowFps = true;
+                solo.Kind = RaceKind;
+                solo.Map = 3;
+                solo.Trace = 0;
+                solo.Width = 0;
+                solo.Rolling = false;
+                solo.Rounds = Maps.Count;
+                StartSolo();
+                return null;
+            case 3700: return "race-combes";
+            case 3710:
+                solo.Map = 4;
+                StartSolo();
+                if (race is not null) race.CamMode = 1;
+                return null;
+            case 4400: return "race-snow";
+            case 4410: return "end";
             default: return null;
         }
     }
 
     /// <summary>The rounds of a championship: each circuit once with the chosen layout,
-    /// then (6 rounds) each circuit again the other way round.</summary>
+    /// then (twice as many rounds) each circuit again the other way round.</summary>
     static List<(int map, Layout layout)> ChampRounds(int count, Layout b)
     {
-        var rounds = Enumerable.Range(0, 3).Select(m => (m, b)).ToList();
-        if (count > 3) rounds.AddRange(Enumerable.Range(0, 3).Select(m => (m, new Layout(!b.Reverse, b.Width, b.Alt))));
+        var rounds = Enumerable.Range(0, Maps.Count).Select(m => (m, b)).ToList();
+        if (count > Maps.Count) rounds.AddRange(Enumerable.Range(0, Maps.Count).Select(m => (m, new Layout(!b.Reverse, b.Width, b.Alt))));
         return rounds;
     }
 
     /// <summary>"1ra" -> (1, reversed with the alternative section).</summary>
     static (int map, Layout layout) ParseTrackKey(string tk)
     {
-        int map = tk.Length > 0 && char.IsAsciiDigit(tk[0]) ? Math.Min(tk[0] - '0', 2) : 0;
+        int map = tk.Length > 0 && char.IsAsciiDigit(tk[0]) ? Math.Min(tk[0] - '0', Maps.Count - 1) : 0;
         return (map, Layout.FromCode(tk.Length > 1 ? tk[1..] : ""));
     }
 }

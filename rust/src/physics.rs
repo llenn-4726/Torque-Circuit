@@ -131,6 +131,8 @@ pub struct Car {
     pub abs: bool,
     /// a braked axle is locked this step (skid marks, screech)
     pub locked: bool,
+    /// slope of the ground under the car (dh/dx, dh/dz), set by the race: gravity pulls down it
+    pub slope: Vec2,
 }
 
 /// Simplified Pacejka "magic formula": on a paved road it peaks near 10° then
@@ -181,6 +183,7 @@ impl Car {
             handbrake: false,
             abs: true,
             locked: false,
+            slope: Vec2::ZERO,
         }
     }
 
@@ -310,7 +313,12 @@ impl Car {
         let torque = p.cg_front * (sin_d * f_lon + cos_d * f_lat) - p.cg_rear * r_lat;
 
         let resist = -self.vel * (self.vel.length() * p.drag + p.rolling * rolling);
-        let force = fwd * fx + left * fy + resist;
+        let mut force = fwd * fx + left * fy + resist;
+        // on a slope gravity pulls the car down it, unless it stands parked
+        let parked = self.throttle < 0.01 && self.brake < 0.01 && self.vel.length() < 0.3;
+        if self.slope != Vec2::ZERO && !parked {
+            force -= self.slope * (9.81 * p.mass);
+        }
 
         self.accel_long = fx / p.mass;
         self.accel_lat = fy / p.mass;

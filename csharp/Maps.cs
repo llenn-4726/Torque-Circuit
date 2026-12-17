@@ -1,10 +1,12 @@
-// The three environments: layout, surfaces, lighting, colours and scenery.
+// The environments: layout, relief, surfaces, lighting, colours and scenery.
 // Port twin: ../rust/src/maps.rs (keep the tables identical).
 
 namespace TorqueCircuit;
 
-/// <summary>r(t) = base + Σ amp · sin(freq · t + phase); x = r cos t · stretchX, z = r sin t</summary>
-public readonly record struct Shape(float Base, (float amp, float freq, float phase)[] Harmonics, float StretchX);
+/// <summary>r(t) = base + Σ amp · sin(freq · t + phase); x = r cos t · stretchX, z = r sin t.
+/// Segments: points on the centre line (about one every 3 m); Relief, ReliefScale: height of
+/// the hills (m, 0 = flat) and how far apart they are (m).</summary>
+public readonly record struct Shape(float Base, (float amp, float freq, float phase)[] Harmonics, float StretchX, int Segments = 360, float Relief = 0f, float ReliefScale = 1f);
 
 public enum Scenery { NightCity, Mountain, Desert }
 
@@ -31,6 +33,9 @@ public sealed class MapSpec
 
 public static class Maps
 {
+    /// <summary>How many maps there are.</summary>
+    public const int Count = 5;
+
     public static readonly MapSpec[] All =
     [
         new MapSpec
@@ -95,6 +100,48 @@ public static class Maps
             Kerb0 = new(140, 90, 60), Kerb1 = new(175, 125, 85),
             Smoke = (new(200, 150, 100), 0.50f),
             OffDust = (new(220, 180, 120), 0.50f),
+        },
+        new MapSpec
+        {
+            Name = "Spéciale des Combes",
+            Subtitle = "Rallye · terre · relief",
+            Description = "Plus de 3 km de terre entre les pins, des bosses, des montées et des descentes. Ça glisse.",
+            Shape = new Shape(430f, [(60f, 3f, 0.4f), (30f, 6f, 2.2f), (18f, 13f, 1.0f)], 1.2f, 1100, 26f, 240f),
+            Alt = (2.0f, 2.7f, 16f, 3f),
+            Width = 10f,
+            Road = new Surface(0.82f, 3f, 1f),
+            OffRoad = new Surface(0.58f, 14f, 1f),
+            Barriers = false,
+            Night = false,
+            Scenery = Scenery.Mountain,
+            Light = new Lighting(0.55f, 0.47f, [0.5f, 0.8f, -0.3f], [1f, 0.96f, 0.88f]),
+            Sky = new(160, 196, 226),
+            Ground0 = new(78, 104, 56), Ground1 = new(92, 96, 60),
+            RoadColor = new(150, 128, 100),
+            Kerb0 = new(118, 100, 78), Kerb1 = new(132, 112, 88),
+            Smoke = (new(175, 150, 118), 0.50f),
+            OffDust = (new(120, 104, 80), 0.45f),
+        },
+        new MapSpec
+        {
+            Name = "Col Enneigé",
+            Subtitle = "Rallye · neige · rails",
+            Description = "Une route de col damée de neige, longue et vallonnée. Peu d'adhérence : freinez tôt.",
+            Shape = new Shape(400f, [(50f, 3f, 1.1f), (30f, 6f, 0.3f), (16f, 12f, 2.4f)], 1.3f, 1050, 30f, 300f),
+            Alt = (4.1f, 4.9f, 12f, 2f),
+            Width = 11f,
+            Road = new Surface(0.66f, 2f, 0.6f),
+            OffRoad = new Surface(0.45f, 18f, 1f),
+            Barriers = true,
+            Night = false,
+            Scenery = Scenery.Mountain,
+            Light = new Lighting(0.62f, 0.42f, [-0.35f, 0.85f, 0.4f], [0.95f, 0.97f, 1f]),
+            Sky = new(176, 200, 228),
+            Ground0 = new(226, 232, 240), Ground1 = new(206, 214, 226),
+            RoadColor = new(182, 188, 198),
+            Kerb0 = new(235, 235, 235), Kerb1 = new(60, 60, 64),
+            Smoke = (new(240, 244, 250), 0.55f),
+            OffDust = (new(240, 244, 250), 0.55f),
         },
     ];
 }

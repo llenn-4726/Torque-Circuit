@@ -37,7 +37,7 @@ pub const PORT: u16 = 47820;
 /// 2: the host referees positions and finish times.
 /// 3: pings, timeouts, and the sender's clock in each state.
 /// 4: race options (layout, weather, collisions) in the lobby and start messages.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// UDP port where hosts answer "who is there?" on the local network.
 pub const DISCOVERY_PORT: u16 = 47821;
 /// A player silent this long (seconds) is shown to the host as not answering.
@@ -638,8 +638,8 @@ impl Client {
                     events.push(NetEvent::Rejected(reason));
                     return events;
                 }
-                Msg::Lobby { players, map, laps, opts } => events.push(NetEvent::Lobby { players, map, laps, opts }),
-                Msg::Start { players, map, laps, opts } => events.push(NetEvent::Start { players, map, laps, opts }),
+                Msg::Lobby { players, map, laps, opts } => events.push(NetEvent::Lobby { players, map: map.min(crate::maps::MAP_COUNT - 1), laps, opts }),
+                Msg::Start { players, map, laps, opts } => events.push(NetEvent::Start { players, map: map.min(crate::maps::MAP_COUNT - 1), laps, opts }),
                 m @ Msg::State { .. } => events.push(NetEvent::State(m)),
                 Msg::Finish { id, time } => events.push(NetEvent::Finish { id, time }),
                 Msg::Bye { id } => events.push(NetEvent::Left(id)),
@@ -738,7 +738,7 @@ impl Finder {
         while let Ok((len, from)) = sock.recv_from(&mut buf) {
             let Ok(Beacon::Game { name, port, players, map, racing, version }) = serde_json::from_slice::<Beacon>(&buf[..len]) else { continue };
             let addr = format!("{}:{port}", from.ip());
-            let game = LanGame { addr: addr.clone(), name: crate::profile::clean_name(&name), players, map: map.min(2), racing, version, seen: now };
+            let game = LanGame { addr: addr.clone(), name: crate::profile::clean_name(&name), players, map: map.min(crate::maps::MAP_COUNT - 1), racing, version, seen: now };
             match self.games.iter_mut().find(|g| g.addr == addr) {
                 Some(g) => *g = game,
                 None => self.games.push(game),

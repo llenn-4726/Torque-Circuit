@@ -5,15 +5,48 @@
 use crate::cars::{paint, wheel_layout, CarModel, CarSpec, Role, Station};
 use crate::gfx::{fog_off, fog_on, rgb, rgba, to3, with_alpha, Batch, Billboards, Fog, Light};
 use crate::maps::{MapSpec, Scenery};
-use crate::track::{generate_props, Layout, Prop, PropKind, Rng, Track, CHECKPOINTS};
+use crate::track::{generate_props, Layout, Prop, PropKind, Rng, Track, TrackPos, CHECKPOINTS};
 use macroquad::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Guard rails stand this far outside the road edge.
 pub const RAIL_GAP: f32 = 0.8;
 
-/// Scenery is baked in square cells of this size (metres), each skipped past the view distance.
+/// Scenery is baked in square cells of this size (metres), each skipped out of view.
 const CELL: f32 = 150.0;
+/// The ground is baked in chunks of this many grid cells a side, the road in
+/// chunks of this many segments: each is drawn only when the camera may see it.
+pub const GROUND_CHUNK: i32 = 16;
+pub const ROAD_CHUNK: usize = 40;
+/// Extra half angle (radians) around the view, so nothing pops in at the edges.
+pub const VIEW_MARGIN: f32 = 0.12;
+
+/// Something baked and culled as a whole: a sphere around it, its meshes.
+struct Chunk {
+    center: Vec3,
+    radius: f32,
+    meshes: Vec<Mesh>,
+}
+
+/// Whether a sphere (centre, radius) may be on screen: closer than `reach`
+/// and inside the camera's horizontal view (half angle `half_fov` around `look`).
+pub fn in_view(cam: Vec3, look: Vec3, half_fov: f32, center: Vec3, radius: f32, reach: f32) -> bool {
+    let d = center - cam;
+    if d.length() - radius > reach {
+        return false;
+    }
+    let to = vec2(d.x, d.z);
+    let flat = to.length();
+    if flat <= radius {
+        return true;
+    }
+    let fwd = vec2(look.x, look.z).normalize_or_zero();
+    if fwd == Vec2::ZERO {
+        return true;
+    }
+    let angle = (fwd.dot(to) / flat).clamp(-1.0, 1.0).acos();
+    angle - (radius / flat).asin() <= half_fov
+}
 
 /// Fog end (metres) for each "Distance d'affichage" setting.
 pub const VIEW_DISTANCES: [f32; 3] = [320.0, 560.0, 950.0];
@@ -23,12 +56,16 @@ pub struct World {
     pub track: Track,
     pub light: Light,
     pub props: Vec<Prop>,
-    /// ground, road and everything along it: always drawn
+    /// the start line, the grid, the lamp pools: always drawn
     static_meshes: Vec<Mesh>,
+    /// ground and road (with its edges and rails) in chunks
+    chunks: Vec<Chunk>,
     /// mountains, mesas, the skyline, dunes: always drawn (in the fog)
     far_meshes: Vec<Mesh>,
-    /// the rest of the scenery by cell: (cell centre, meshes)
-    cells: Vec<(Vec2, Vec<Mesh>)>,
+    /// the rest of the scenery by cell
+    cells: Vec<Chunk>,
+    /// chunks and cells drawn in the last frame, and how many there are (for the i/s line)
+    pub drawn: std::cell::Cell<(usize, usize)>,
     /// how far the world shows (fog end, metres)
     pub view: f32,
     /// 0..1, clouds and rain: a greyer sky and thicker fog
@@ -45,6 +82,11 @@ pub struct World {
 #[derive(Clone, Copy, Default)]
 pub struct CarPose {
     pub pos: Vec2,
+    /// height of the ground under the car, and how the ground tilts it
+    /// (pitch > 0 nose down, roll > 0 left side up)
+    pub y: f32,
+    pub ground_pitch: f32,
+    pub ground_roll: f32,
     pub heading: f32,
     pub steer: f32,
     pub roll: f32,
@@ -72,8 +114,10 @@ impl World {
             light,
             props,
             static_meshes: Vec::new(),
+            chunks: Vec::new(),
             far_meshes: Vec::new(),
             cells: Vec::new(),
+            drawn: std::cell::Cell::new((0, 0)),
             view: VIEW_DISTANCES[2],
             overcast: 0.0,
             min,
@@ -89,33 +133,65 @@ impl World {
         let map = self.map;
         let track = &self.track;
         let n = track.len();
-        let mut b = Batch::capture(self.light);
         let mut rng = Rng(0x5EED_1234);
+        let relief = track.relief != 0.0;
+        let half = track.width * 0.5;
 
-        // ground: a grid with two tones mixed by smooth noise, and a finer grain
-        let cell = 20.0;
+        // ground: a grid with two tones mixed by smooth noise, and a finer grain,
+        // over the hills; baked in square chunks of GROUND_CHUNK cells
+        let cell: f32 = if relief { 12.5 } else { 20.0 };
+        let (gx, gz) = ((1200.0 / cell) as i32, (1020.0 / cell).ceil() as i32);
         let (g0, g1) = (rgb(map.ground.0), rgb(map.ground.1));
-        let ground_at = |x: f32, z: f32| {
+        let tone = |x: f32, z: f32| {
             let k = value_noise(x / 90.0, z / 90.0) * 0.7 + value_noise(x / 23.0 + 50.0, z / 23.0) * 0.3;
             let grain = 0.92 + value_noise(x / 6.0 + 9.0, z / 6.0) * 0.16;
-            let c = Color::new((g0.r + (g1.r - g0.r) * k) * grain, (g0.g + (g1.g - g0.g) * k) * grain, (g0.b + (g1.b - g0.b) * k) * grain, 1.0);
-            self.light.shade(c, Vec3::Y)
+            Color::new((g0.r + (g1.r - g0.r) * k) * grain, (g0.g + (g1.g - g0.g) * k) * grain, (g0.b + (g1.b - g0.b) * k) * grain, 1.0)
         };
-        for ix in -60..60 {
-            for iz in -51..51 {
-                let (x0, z0) = (ix as f32 * cell, iz as f32 * cell);
-                let (x1, z1) = (x0 + cell, z0 + cell);
-                let y = -0.05;
-                b.quad_colors(
-                    [vec3(x0, y, z0), vec3(x1, y, z0), vec3(x1, y, z1), vec3(x0, y, z1)],
-                    [ground_at(x0, z0), ground_at(x1, z0), ground_at(x1, z1), ground_at(x0, z1)],
-                );
+        let side = (2 * gx + 1) as usize;
+        let heights: Vec<f32> = if relief {
+            (0..=2 * gz)
+                .flat_map(|iz| (0..=2 * gx).map(move |ix| vec2((ix - gx) as f32 * cell, (iz - gz) as f32 * cell)))
+                .map(|p| track.ground_height(p, &track.locate(p)))
+                .collect()
+        } else {
+            vec![0.0; side * (2 * gz + 1) as usize]
+        };
+        let h = |ix: i32, iz: i32| heights[(iz.clamp(-gz, gz) + gz) as usize * side + (ix.clamp(-gx, gx) + gx) as usize];
+        let vertex = |ix: i32, iz: i32| {
+            let (x, z) = (ix as f32 * cell, iz as f32 * cell);
+            let normal = vec3(h(ix - 1, iz) - h(ix + 1, iz), 2.0 * cell, h(ix, iz - 1) - h(ix, iz + 1)).normalize();
+            (vec3(x, h(ix, iz) - 0.05, z), self.light.shade(tone(x, z), normal))
+        };
+        let mut chunks = Vec::new();
+        let mut cz = -gz;
+        while cz < gz {
+            let mut cx = -gx;
+            while cx < gx {
+                let mut b = Batch::capture(self.light);
+                let (ex, ez) = ((cx + GROUND_CHUNK).min(gx), (cz + GROUND_CHUNK).min(gz));
+                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                for ix in cx..ex {
+                    for iz in cz..ez {
+                        let v = [vertex(ix, iz), vertex(ix + 1, iz), vertex(ix + 1, iz + 1), vertex(ix, iz + 1)];
+                        for (p, _) in &v {
+                            lo = lo.min(p.y);
+                            hi = hi.max(p.y);
+                        }
+                        b.quad_colors(v.map(|(p, _)| p), v.map(|(_, c)| c));
+                    }
+                }
+                let (x0, z0, x1, z1) = (cx as f32 * cell, cz as f32 * cell, ex as f32 * cell, ez as f32 * cell);
+                let center = vec3((x0 + x1) * 0.5, (lo + hi) * 0.5, (z0 + z1) * 0.5);
+                let radius = vec3(x1 - x0, hi - lo, z1 - z0).length() * 0.5;
+                chunks.push(Chunk { center, radius, meshes: b.into_meshes() });
+                cx = ex;
             }
+            cz += GROUND_CHUNK;
         }
 
         // road: lighter dusty edges, a darker band of rubber on the racing
-        // line (toward the inside of the corners), a random tint per segment
-        let half = track.width * 0.5;
+        // line (toward the inside of the corners), a random tint per segment;
+        // with its edges and rails, baked in chunks of ROAD_CHUNK segments
         let line = track.racing_line();
         let base = rgb(map.road_color);
         let tints: Vec<f32> = (0..n).map(|_| rng.range(-0.06, 0.06)).collect();
@@ -125,56 +201,105 @@ impl World {
             let k = 1.0 + tints[i] + edge - rubber;
             self.light.shade(Color::new(base.r * k, base.g * k, base.b * k, 1.0), Vec3::Y)
         };
-        for i in 0..n {
-            let j = (i + 1) % n;
-            let cuts = |idx: usize| [-half, -half + 0.8, line[idx] - 1.4, line[idx], line[idx] + 1.4, half - 0.8, half];
-            let (ci, cj) = (cuts(i), cuts(j));
-            for k in 0..6 {
-                b.quad_colors(
-                    [to3(track.lateral(i, ci[k]), 0.0), to3(track.lateral(j, cj[k]), 0.0), to3(track.lateral(j, cj[k + 1]), 0.0), to3(track.lateral(i, ci[k + 1]), 0.0)],
-                    [shade_at(i, ci[k]), shade_at(j, cj[k]), shade_at(j, cj[k + 1]), shade_at(i, ci[k + 1])],
-                );
-            }
-            // a repair patch now and then
-            if rng.next() < 0.05 {
-                let d = rng.range(-half + 1.0, half - 3.5);
-                let k = if rng.next() < 0.5 { 0.86 } else { 1.07 };
-                let c = self.light.shade(Color::new(base.r * k, base.g * k, base.b * k, 1.0), Vec3::Y);
-                b.quad([to3(track.lateral(i, d), 0.004), to3(track.lateral(j, d), 0.004), to3(track.lateral(j, d + 2.5), 0.004), to3(track.lateral(i, d + 2.5), 0.004)], c);
-            }
-        }
+        // a point d metres left of the centre at index i, y above the road
+        let at = |i: usize, d: f32, y: f32| {
+            let p = track.lateral(i, d);
+            vec3(p.x, track.height[i % n] + y, p.y)
+        };
+        let up = |p: Vec2, i: usize, y: f32| vec3(p.x, track.height[i % n] + y, p.y);
+        let loose = map.road.loose > 0.5;
+        let mut start = 0;
+        while start < n {
+            let end = (start + ROAD_CHUNK).min(n);
+            let mut b = Batch::capture(self.light);
+            for i in start..end {
+                let j = (i + 1) % n;
+                let cuts = |idx: usize| [-half, -half + 0.8, line[idx] - 1.4, line[idx], line[idx] + 1.4, half - 0.8, half];
+                let (ci, cj) = (cuts(i), cuts(j));
+                for k in 0..6 {
+                    b.quad_colors(
+                        [at(i, ci[k], 0.0), at(j, cj[k], 0.0), at(j, cj[k + 1], 0.0), at(i, ci[k + 1], 0.0)],
+                        [shade_at(i, ci[k]), shade_at(j, cj[k]), shade_at(j, cj[k + 1]), shade_at(i, ci[k + 1])],
+                    );
+                }
+                // a repair patch now and then
+                if rng.next() < 0.05 {
+                    let d = rng.range(-half + 1.0, half - 3.5);
+                    let k = if rng.next() < 0.5 { 0.86 } else { 1.07 };
+                    let c = self.light.shade(Color::new(base.r * k, base.g * k, base.b * k, 1.0), Vec3::Y);
+                    b.quad([at(i, d, 0.004), at(j, d, 0.004), at(j, d + 2.5, 0.004), at(i, d + 2.5, 0.004)], c);
+                }
+                // on hills: verges from the road edge down into the ditch
+                if relief {
+                    for sd in [1.0f32, -1.0] {
+                        let ground = |idx: usize, d: f32| {
+                            let p = track.lateral(idx, sd * d);
+                            let tp = TrackPos { index: idx, t: 0.0, offset: sd * d, dist: d };
+                            (vec3(p.x, track.ground_height(p, &tp) - 0.02, p.y), self.light.shade(tone(p.x, p.y), Vec3::Y))
+                        };
+                        let v = [ground(i, half), ground(j, half), ground(j, half + 7.0), ground(i, half + 7.0)];
+                        b.quad_colors(v.map(|(p, _)| p), v.map(|(_, c)| c));
+                    }
+                }
 
-        // edges: kerbs (circuit: in the corners, a white line elsewhere; canyon:
-        // berms all along) or painted lines (mountain road)
-        for i in 0..n {
-            let j = (i + 1) % n;
-            if map.barriers {
-                let white = rgb((235, 235, 235));
-                for side in [1.0f32, -1.0] {
-                    let e = |idx: usize, d: f32| track.lateral(idx, side * (track.width * 0.5 - d));
-                    b.lit_quad([to3(e(i, 0.3), 0.01), to3(e(j, 0.3), 0.01), to3(e(j, 0.5), 0.01), to3(e(i, 0.5), 0.01)], white);
+                // edges: kerbs (circuit: in the corners, a white line elsewhere;
+                // dirt: berms all along) or painted lines (mountain road)
+                if map.barriers {
+                    let white = rgb((235, 235, 235));
+                    for sd in [1.0f32, -1.0] {
+                        let e = |idx: usize, d: f32| at(idx, sd * (half - d), 0.01);
+                        b.lit_quad([e(i, 0.3), e(j, 0.3), e(j, 0.5), e(i, 0.5)], white);
+                    }
+                    // dashed centre line
+                    if i % 4 < 2 {
+                        b.lit_quad([at(i, -0.1, 0.01), at(j, -0.1, 0.01), at(j, 0.1, 0.01), at(i, 0.1, 0.01)], rgb((240, 210, 60)));
+                    }
+                } else if loose || track.bend_at(i, 3).abs() > 0.07 {
+                    let c = if i % 2 == 0 { map.kerb.0 } else { map.kerb.1 };
+                    let w = if loose { 2.2 } else { 1.3 };
+                    for left in [true, false] {
+                        let e = |idx: usize, d: f32| up(if left { track.left_edge(idx, d) } else { track.right_edge(idx, d) }, idx, 0.012);
+                        b.lit_quad([e(i, 0.0), e(j, 0.0), e(j, w), e(i, w)], rgb(c));
+                    }
+                } else {
+                    let white = rgb((228, 228, 228));
+                    for left in [true, false] {
+                        let e = |idx: usize, d: f32| up(if left { track.left_edge(idx, d) } else { track.right_edge(idx, d) }, idx, 0.01);
+                        b.lit_quad([e(i, -0.35), e(j, -0.35), e(j, -0.15), e(i, -0.15)], white);
+                    }
                 }
-                // dashed centre line
-                if i % 4 < 2 {
-                    let c = |idx: usize, d: f32| track.lateral(idx, d);
-                    b.lit_quad([to3(c(i, -0.1), 0.01), to3(c(j, -0.1), 0.01), to3(c(j, 0.1), 0.01), to3(c(i, 0.1), 0.01)], rgb((240, 210, 60)));
-                }
-            } else if map.scenery == Scenery::Desert || track.bend_at(i, 3).abs() > 0.07 {
-                let c = if i % 2 == 0 { map.kerb.0 } else { map.kerb.1 };
-                let w = if map.scenery == Scenery::Desert { 2.2 } else { 1.3 };
-                for left in [true, false] {
-                    let e = |idx: usize, d: f32| if left { track.left_edge(idx, d) } else { track.right_edge(idx, d) };
-                    b.lit_quad([to3(e(i, 0.0), 0.012), to3(e(j, 0.0), 0.012), to3(e(j, w), 0.012), to3(e(i, w), 0.012)], rgb(c));
-                }
-            } else {
-                let white = rgb((228, 228, 228));
-                for left in [true, false] {
-                    let e = |idx: usize, d: f32| if left { track.left_edge(idx, d) } else { track.right_edge(idx, d) };
-                    b.lit_quad([to3(e(i, -0.35), 0.01), to3(e(j, -0.35), 0.01), to3(e(j, -0.15), 0.01), to3(e(i, -0.15), 0.01)], white);
+
+                // guard rails: posts every 2 segments, a double rail between
+                if map.barriers {
+                    let steel = rgb((175, 180, 188));
+                    for sd in [1.0f32, -1.0] {
+                        let off = sd * (half + RAIL_GAP);
+                        for (y0, y1) in [(0.45, 0.62), (0.68, 0.8)] {
+                            let (a0, c0, a1, c1) = (at(i, off, y0), at(j, off, y0), at(i, off, y1), at(j, off, y1));
+                            b.lit_quad([a0, c0, c1, a1], steel);
+                            b.lit_quad([c0, a0, a1, c1], steel);
+                        }
+                        if i % 2 == 0 {
+                            let m = Mat4::from_translation(at(i, off + sd * 0.12, 0.0));
+                            b.cube(&m, vec3(0.0, 0.42, 0.0), vec3(0.14, 0.84, 0.14), rgb((90, 92, 98)), false);
+                        }
+                    }
                 }
             }
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for i in start..=end {
+                for d in [-half - 8.0, half + 8.0] {
+                    let p = at(i, d, 0.0);
+                    lo = lo.min(p);
+                    hi = hi.max(p + Vec3::Y);
+                }
+            }
+            chunks.push(Chunk { center: (lo + hi) * 0.5, radius: (hi - lo).length() * 0.5, meshes: b.into_meshes() });
+            start = end;
         }
+        self.chunks = chunks;
 
+        let mut b = Batch::capture(self.light);
         // chequered start line
         let (c0, n0, d0) = (track.center[0], track.normal[0], track.dir[0]);
         let cols = (track.width / 1.0).round() as usize;
@@ -183,7 +308,7 @@ impl World {
             for col in 0..cols {
                 let p = c0 + n0 * (-track.width * 0.5 + col as f32 * cw) + d0 * (row as f32 * 0.9 - 0.9);
                 let c = if (row + col) % 2 == 0 { WHITE } else { Color::new(0.08, 0.08, 0.08, 1.0) };
-                b.lit_quad([to3(p, 0.02), to3(p + n0 * cw, 0.02), to3(p + n0 * cw + d0 * 0.9, 0.02), to3(p + d0 * 0.9, 0.02)], c);
+                b.lit_quad([up(p, 0, 0.02), up(p + n0 * cw, 0, 0.02), up(p + n0 * cw + d0 * 0.9, 0, 0.02), up(p + d0 * 0.9, 0, 0.02)], c);
             }
         }
         // grid boxes behind the line
@@ -193,27 +318,7 @@ impl World {
             let d = track.dir[idx];
             let nm = track.normal[idx];
             let line = Color::new(0.9, 0.9, 0.9, 1.0);
-            b.lit_quad([to3(p + d * 2.6 - nm * 1.3, 0.015), to3(p + d * 2.6 + nm * 1.3, 0.015), to3(p + d * 2.3 + nm * 1.3, 0.015), to3(p + d * 2.3 - nm * 1.3, 0.015)], line);
-        }
-
-        // guard rails: posts every 2 segments, a double rail between
-        if map.barriers {
-            let steel = rgb((175, 180, 188));
-            for side in [1.0f32, -1.0] {
-                let off = side * (track.width * 0.5 + RAIL_GAP);
-                for i in 0..n {
-                    let j = (i + 1) % n;
-                    let (a, c) = (track.lateral(i, off), track.lateral(j, off));
-                    for (y0, y1) in [(0.45, 0.62), (0.68, 0.8)] {
-                        b.lit_quad([to3(a, y0), to3(c, y0), to3(c, y1), to3(a, y1)], steel);
-                        b.lit_quad([to3(c, y0), to3(a, y0), to3(a, y1), to3(c, y1)], steel);
-                    }
-                    if i % 2 == 0 {
-                        let m = Mat4::from_translation(to3(track.lateral(i, off + side * 0.12), 0.0));
-                        b.cube(&m, vec3(0.0, 0.42, 0.0), vec3(0.14, 0.84, 0.14), rgb((90, 92, 98)), false);
-                    }
-                }
-            }
+            b.lit_quad([up(p + d * 2.6 - nm * 1.3, idx, 0.015), up(p + d * 2.6 + nm * 1.3, idx, 0.015), up(p + d * 2.3 + nm * 1.3, idx, 0.015), up(p + d * 2.3 - nm * 1.3, idx, 0.015)], line);
         }
 
         // light pools under the lamps (night)
@@ -221,13 +326,12 @@ impl World {
             if p.kind == PropKind::Lamp {
                 let dir = vec2(p.yaw.sin(), p.yaw.cos());
                 let head = p.pos + dir * 2.2;
-                self.lamps.push(to3(head, 8.1));
+                self.lamps.push(to3(head, p.y + 8.1));
                 if map.night {
-                    b.disc(to3(head, 0.03), 11.0, 18, Color::new(1.0, 0.85, 0.55, 0.32), Color::new(1.0, 0.85, 0.55, 0.0));
+                    b.disc(to3(head, p.y + 0.03), 11.0, 18, Color::new(1.0, 0.85, 0.55, 0.32), Color::new(1.0, 0.85, 0.55, 0.0));
                 }
             }
         }
-
 
         // stars
         if map.night {
@@ -254,10 +358,15 @@ impl World {
         self.far_meshes = far.into_meshes();
         for ((cx, cz), list) in by_cell {
             let mut cb = Batch::capture(self.light);
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
             for k in list {
-                draw_prop(&mut cb, &self.props[k], map);
+                let p = &self.props[k];
+                lo = lo.min(p.y);
+                hi = hi.max(p.y + 30.0);
+                draw_prop(&mut cb, p, map);
             }
-            self.cells.push((vec2((cx as f32 + 0.5) * CELL, (cz as f32 + 0.5) * CELL), cb.into_meshes()));
+            let center = vec3((cx as f32 + 0.5) * CELL, (lo + hi) * 0.5, (cz as f32 + 0.5) * CELL);
+            self.cells.push(Chunk { center, radius: vec3(CELL, hi - lo, CELL).length() * 0.5 + 10.0, meshes: cb.into_meshes() });
         }
     }
 
@@ -307,21 +416,29 @@ impl World {
         b.flush();
     }
 
-    /// Everything that does not move, in the fog (left on for the cars).
+    /// Everything that does not move, in the fog (left on for the cars): the
+    /// chunks out of view or past the fog are skipped.
     /// Call with the 3D camera set and the batch flushed.
-    pub fn draw_static(&self, glows: &mut Billboards, cam: Vec3) {
+    pub fn draw_static(&self, glows: &mut Billboards, camera: &Camera3D) {
+        let cam = camera.position;
         fog_on(&self.fog(), cam);
         for m in self.static_meshes.iter().chain(&self.far_meshes) {
             draw_mesh(m);
         }
-        let reach = self.view * 1.25 + CELL * 0.71;
-        for (c, meshes) in &self.cells {
-            if c.distance_squared(vec2(cam.x, cam.z)) < reach * reach {
-                for m in meshes {
+        let aspect = screen_width() / screen_height().max(1.0);
+        let half_fov = ((camera.fovy * 0.5).tan() * aspect).atan() + VIEW_MARGIN;
+        let look = camera.target - cam;
+        let reach = self.view * 1.25;
+        let mut shown = 0;
+        for c in self.chunks.iter().chain(&self.cells) {
+            if in_view(cam, look, half_fov, c.center, c.radius, reach) {
+                shown += 1;
+                for m in &c.meshes {
                     draw_mesh(m);
                 }
             }
         }
+        self.drawn.set((shown, self.chunks.len() + self.cells.len()));
         if self.map.night {
             for (p, s) in &self.stars {
                 glows.push(*p + vec3(cam.x, 0.0, cam.z), *s, Color::new(1.0, 1.0, 1.0, 0.8));
@@ -342,7 +459,7 @@ impl World {
     /// Start gantry with five red lights; `lights_on` 0..=5, `green` after the start.
     pub fn draw_gantry(&self, b: &mut Batch, lights_on: usize, green: bool) {
         let t = &self.track;
-        let m = Mat4::from_translation(to3(t.center[0], 0.0)) * Mat4::from_rotation_y(t.heading_at(0));
+        let m = Mat4::from_translation(to3(t.center[0], t.height[0])) * Mat4::from_rotation_y(t.heading_at(0));
         let half = t.width * 0.5 + 2.0;
         let frame = rgb((55, 56, 62));
         for side in [-1.0f32, 1.0] {
@@ -363,7 +480,7 @@ impl World {
         // checkpoint banners: thin arches at every sector, faint
         for cp in 1..CHECKPOINTS {
             let i = t.checkpoint_index(cp);
-            let m = Mat4::from_translation(to3(t.center[i], 0.0)) * Mat4::from_rotation_y(t.heading_at(i));
+            let m = Mat4::from_translation(to3(t.center[i], t.height[i])) * Mat4::from_rotation_y(t.heading_at(i));
             let c = if self.map.night { Color::new(0.3, 0.6, 1.0, 1.0) } else { rgb((230, 230, 235)) };
             for side in [-1.0f32, 1.0] {
                 b.cube(&m, vec3(side * half, 2.5, 0.0), vec3(0.3, 5.0, 0.3), c, self.map.night);
@@ -403,7 +520,7 @@ pub fn grid_slot(track: &Track, slot: usize) -> (usize, f32) {
 }
 
 fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
-    let m = Mat4::from_translation(to3(p.pos, 0.0)) * Mat4::from_rotation_y(p.yaw);
+    let m = Mat4::from_translation(to3(p.pos, p.y)) * Mat4::from_rotation_y(p.yaw);
     let s = p.scale;
     let t = p.tint;
     let wood = Color::new(0.38 * t, 0.26 * t, 0.16 * t, 1.0);
@@ -601,7 +718,7 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
         }
         PropKind::Pole => {
             let wood_p = Color::new(0.33 * t, 0.24 * t, 0.16 * t, 1.0);
-            b.cylinder(&Mat4::from_translation(to3(p.pos, 0.0)), Vec3::ZERO, 0.14, 0.11, 8.0, 6, wood_p, false);
+            b.cylinder(&Mat4::from_translation(to3(p.pos, p.y)), Vec3::ZERO, 0.14, 0.11, 8.0, 6, wood_p, false);
             b.cube(&m, vec3(0.0, 7.6, 0.0), vec3(1.6, 0.12, 0.12), wood_p, false);
             if s > 0.0 {
                 // two sagging wires to the next pole
@@ -842,26 +959,24 @@ fn draw_wheel(b: &mut Batch, m: &Mat4, hub: &Mat4, r: f32, ww: f32, outer: f32, 
 
 pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, paint_index: usize, pose: &CarPose, night: bool) {
     let model = spec.model;
-    let base = Mat4::from_translation(to3(pose.pos, 0.0)) * Mat4::from_rotation_y(pose.heading);
+    // the car stands on the ground and leans with it; local x is left, z forward
+    let base = Mat4::from_translation(to3(pose.pos, pose.y)) * Mat4::from_rotation_y(pose.heading) * Mat4::from_rotation_x(pose.ground_pitch) * Mat4::from_rotation_z(pose.ground_roll);
     let f = vec2(pose.heading.sin(), pose.heading.cos());
-    let l = vec2(pose.heading.cos(), -pose.heading.sin());
     let half_len = model.half_length() + 0.1;
     let half_w = model.half_width() + 0.14;
+    let local = |x: f32, y: f32, z: f32| base.transform_point3(vec3(x, y, z));
 
     // contact shadow
-    let p = pose.pos;
-    b.quad(
-        [to3(p + f * half_len + l * half_w, 0.04), to3(p + f * half_len - l * half_w, 0.04), to3(p - f * half_len - l * half_w, 0.04), to3(p - f * half_len + l * half_w, 0.04)],
-        Color::new(0.0, 0.0, 0.0, 0.38),
-    );
+    b.quad([local(half_w, 0.04, half_len), local(-half_w, 0.04, half_len), local(-half_w, 0.04, -half_len), local(half_w, 0.04, -half_len)], Color::new(0.0, 0.0, 0.0, 0.38));
 
     // headlight beams on the road
     if night {
         for side in [-1.0f32, 1.0] {
-            let o = p + f * half_len + l * side * 0.6;
-            let a = o + f * 26.0 + l * side * 3.0 + l * 5.5;
-            let c = o + f * 26.0 + l * side * 3.0 - l * 5.5;
-            b.tri_colors([to3(o, 0.035), to3(a, 0.035), to3(c, 0.035)], [Color::new(1.0, 0.95, 0.8, 0.30), Color::new(1.0, 0.95, 0.8, 0.0), Color::new(1.0, 0.95, 0.8, 0.0)]);
+            let x = side * 3.6;
+            b.tri_colors(
+                [local(side * 0.6, 0.035, half_len), local(x + 5.5, 0.035, half_len + 26.0), local(x - 5.5, 0.035, half_len + 26.0)],
+                [Color::new(1.0, 0.95, 0.8, 0.30), Color::new(1.0, 0.95, 0.8, 0.0), Color::new(1.0, 0.95, 0.8, 0.0)],
+            );
         }
     }
 

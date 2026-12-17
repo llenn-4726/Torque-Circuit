@@ -16,7 +16,7 @@ mod tests {
     use crate::race::{race_prize, sample_remote, tests::circle_snaps, RaceOptions, Weather, COUNTDOWN, INTERP_DELAY, LINE_WIDTH, MAX_EXTRAPOLATION, PHYSICS_DT, PRIZES, ROLLING_BACK, ROLLING_SPEED, SECTORS, WEATHERS};
     use crate::referee::{GRID_SLACK, MAX_STRIKES, SLACK, SPEED_MARGIN};
     use crate::replay::{GHOST_VERSION, MAX_RECORDING, SAMPLE_EVERY};
-    use crate::track::{generate_props, track_key, Layout, Track, CHECKPOINTS, SEGMENTS, WIDTH_FACTORS};
+    use crate::track::{generate_props, track_key, Layout, Track, CHECKPOINTS, WIDTH_FACTORS};
     use crate::world::{grid_slot, RAIL_GAP};
 
     fn f(v: f32) -> String {
@@ -43,7 +43,7 @@ mod tests {
     fn lines() -> Vec<String> {
         let mut out = vec![
             format!("net version={VERSION} port={PORT} max_players={MAX_PLAYERS}"),
-            format!("race countdown={} physics_dt={} checkpoints={CHECKPOINTS} segments={SEGMENTS} rail_gap={}", f(COUNTDOWN), f(PHYSICS_DT), f(RAIL_GAP)),
+            format!("race countdown={} physics_dt={} checkpoints={CHECKPOINTS} rail_gap={}", f(COUNTDOWN), f(PHYSICS_DT), f(RAIL_GAP)),
             format!("profile start_money={START_MONEY}"),
             format!("prizes {}", PRIZES.map(|p| p.to_string()).join(" ")),
             format!("ai brake_plan={} corner_margin={} loose_doubt={}", f(BRAKE_PLAN), f(CORNER_MARGIN), f(LOOSE_DOUBT)),
@@ -154,7 +154,18 @@ mod tests {
             out.push(format!("map {mi} {} width={} barriers={} night={} road {} off {}", m.name, f(m.width), m.barriers, m.night, surface(&m.road), surface(&m.off_road)));
             out.push(format!("map {mi} shape base={} harmonics {} stretch={}", f(s.base), h.join(" "), f(s.stretch_x)));
             let track = Track::new(&m.shape, m.width);
-            out.push(format!("map {mi} length={:.1} checkpoints {}", track.length, (0..CHECKPOINTS).map(|c| track.checkpoint_index(c).to_string()).collect::<Vec<_>>().join(" ")));
+            out.push(format!("map {mi} length={:.0} checkpoints {}", track.length, (0..CHECKPOINTS).map(|c| track.checkpoint_index(c).to_string()).collect::<Vec<_>>().join(" ")));
+            let steepest = (0..track.len()).map(|i| track.grade(i).abs()).fold(0.0, f32::max);
+            let heights: Vec<String> = (0..8).map(|k| format!("{:.2}", track.height[k * track.len() / 8])).collect();
+            out.push(format!("map {mi} profile segments={} relief={} scale={} heights {} steepest={:.4}", s.segments, f(s.relief), f(s.relief_scale), heights.join(" "), steepest));
+            for (k, off) in [(7, 2.0f32), (3, 25.0), (5, 80.0)] {
+                // between two centre points, so that both ports find the same segment
+                let i = k * track.len() / 8;
+                let p = (track.lateral(i, off) + track.lateral(i + 1, off)) * 0.5;
+                let tp = track.locate(p);
+                let g = track.slope(p, &tp);
+                out.push(format!("map {mi} ground at {i}+{off} height={:.3} slope {:.4} {:.4}", track.ground_height(p, &tp), g.x, g.y));
+            }
             for slot in 0..MAX_PLAYERS {
                 let (idx, lane) = grid_slot(&track, slot);
                 let p = track.lateral(idx, lane);
@@ -168,7 +179,7 @@ mod tests {
                 let (idx, lane) = grid_slot(&t, 5);
                 let p = t.lateral(idx, lane);
                 out.push(format!(
-                    "layout {mi}{code} length={:.1} width={:.2} tightest={:.1} checkpoints {} grid5 {:.2} {:.2} line {}",
+                    "layout {mi}{code} length={:.0} width={:.2} tightest={:.1} checkpoints {} grid5 {:.2} {:.2} line {}",
                     t.length, t.width, t.tightest_radius(), (0..CHECKPOINTS).map(|c| t.checkpoint_index(c).to_string()).collect::<Vec<_>>().join(" "), p.x, p.y, samples.join(" ")
                 ));
             }
@@ -177,12 +188,14 @@ mod tests {
                 let props = generate_props(m, &track, density);
                 let mut kinds = [0usize; 32];
                 let mut sum = 0i64;
+                let mut heights = 0i64;
                 for p in &props {
                     kinds[p.kind as usize] += 1;
                     sum += p.pos.x.round() as i64 + 3 * p.pos.y.round() as i64;
+                    heights += p.y.round() as i64;
                 }
                 let used: Vec<String> = kinds.iter().enumerate().filter(|(_, n)| **n > 0).map(|(k, n)| format!("{k}:{n}")).collect();
-                out.push(format!("props {mi} density={} count={} kinds {} sum={sum}", f(density), props.len(), used.join(" ")));
+                out.push(format!("props {mi} density={} count={} kinds {} sum={sum} heights={heights}", f(density), props.len(), used.join(" ")));
             }
         }
         out
@@ -192,7 +205,7 @@ mod tests {
     /// parity.sh compares these with a tolerance.
     fn laps() -> Vec<String> {
         let mut out = Vec::new();
-        for mi in 0..3 {
+        for mi in 0..maps().len() {
             for ci in 0..3 {
                 let mut runs = vec![("player".to_string(), 0.95, 0)];
                 runs.extend(DIFFICULTIES.iter().map(|&(n, s, l, _)| (n.to_string(), s, l)));
@@ -206,8 +219,9 @@ mod tests {
         for (mi, m) in maps().iter().enumerate() {
             for code in ["ra", "n", "w"] {
                 let t = Track::for_map(m, Layout::from_code(code));
-                let lap = lap_time(&t, m.road, m.off_road, &build_tuned(&specs()[mi], &[0; PART_COUNT], 0, Handling::default()), 0.93, 0.0).0;
-                out.push(format!("layout {mi}{code} car {mi} {lap:.2}"));
+                let ci = mi % specs().len();
+                let lap = lap_time(&t, m.road, m.off_road, &build_tuned(&specs()[ci], &[0; PART_COUNT], 0, Handling::default()), 0.93, 0.0).0;
+                out.push(format!("layout {mi}{code} car {ci} {lap:.2}"));
             }
             let t = Track::new(&m.shape, m.width);
             for tune in 1..TUNES.len() {

@@ -51,7 +51,7 @@ public sealed class Referee
     /// <summary>`players` in grid order, as in the start message (player 0, the host, is not checked).</summary>
     public Referee(int map, Layout layout, int laps, IReadOnlyList<PlayerInfo> players)
     {
-        var m = Maps.All[Math.Min(map, 2)];
+        var m = Maps.All[Math.Min(map, Maps.Count - 1)];
         track = Track.ForMap(m, layout);
         this.laps = laps;
         for (int slot = 0; slot < players.Count; slot++)

@@ -312,7 +312,7 @@ public abstract class Net
     /// <summary>2: the host referees positions and finish times.
     /// 3: pings, timeouts, and the sender's clock in each state.
     /// 4: race options (layout, weather, collisions) in the lobby and start messages.</summary>
-    public const uint Version = 4;
+    public const uint Version = 5;
     /// <summary>UDP port where hosts answer "who is there?" on the local network.</summary>
     public const int DiscoveryPort = 47821;
     /// <summary>A player silent this long (seconds) is shown to the host as not answering.</summary>
@@ -759,8 +759,8 @@ public sealed class Client : Net
                     closed = true;
                     events.Add(new NetEvent.Rejected(r.Reason));
                     return events;
-                case Msg.Lobby l: events.Add(new NetEvent.Lobby(l.Players, l.Map, l.Laps, l.Opts)); break;
-                case Msg.Start s: events.Add(new NetEvent.Start(s.Players, s.Map, s.Laps, s.Opts)); break;
+                case Msg.Lobby l: events.Add(new NetEvent.Lobby(l.Players, Math.Clamp(l.Map, 0, Maps.Count - 1), l.Laps, l.Opts)); break;
+                case Msg.Start s: events.Add(new NetEvent.Start(s.Players, Math.Clamp(s.Map, 0, Maps.Count - 1), s.Laps, s.Opts)); break;
                 case Msg.State s: events.Add(new NetEvent.State(s)); break;
                 case Msg.Finish f: events.Add(new NetEvent.Finish(f.Id, f.Time)); break;
                 case Msg.Bye b: events.Add(new NetEvent.Left(b.Id)); break;
@@ -877,7 +877,7 @@ public sealed class Finder : IDisposable
                 byte[] data = sock.Receive(ref from);
                 if (Beacon.Decode(data) is not Beacon.Game g) continue;
                 string addr = $"{from.Address}:{g.Port}";
-                var game = new LanGame(addr, Profile.CleanName(g.Name), g.Players, Math.Clamp(g.Map, 0, 2), g.Racing, g.Version, now);
+                var game = new LanGame(addr, Profile.CleanName(g.Name), g.Players, Math.Clamp(g.Map, 0, Maps.Count - 1), g.Racing, g.Version, now);
                 int k = Games.FindIndex(x => x.Addr == addr);
                 if (k >= 0) Games[k] = game; else Games.Add(game);
             }

@@ -183,7 +183,7 @@ public sealed class Hud
             if (e.WrongWay) TextCenter("SENS INVERSE", w * 0.5f, h * 0.6f, 46f * s, Red);
             else if (e.OffRoad && e.Car.Speed > 3f && !race.World.Map.Barriers) TextCenter("HORS PISTE", w * 0.5f, h * 0.6f, 36f * s, Gold);
             Text($"Échap : menu   {race.KeyHints.camera} : caméra ({Race.CameraNames[race.CamMode]})   {race.KeyHints.respawn} : replacer", 18f * s, h - 16f * s, 16f * s, WithAlpha(Color.White, 0.55f));
-            if (showFps) TextRight($"{GetFPS()} i/s", w - 18f * s, h - 290f * s, 18f * s, WithAlpha(Color.White, 0.6f));
+            if (showFps) TextRight($"{GetFPS()} i/s · {race.World.Drawn.shown}/{race.World.Drawn.all} blocs", w - 18f * s, h - 290f * s, 18f * s, WithAlpha(Color.White, 0.6f));
             return;
         }
 
@@ -292,7 +292,7 @@ public sealed class Hud
         }
 
         Text($"Échap : pause   {race.KeyHints.camera} : caméra ({Race.CameraNames[race.CamMode]})   {race.KeyHints.respawn} : replacer", 18f * s, h - 16f * s, 16f * s, WithAlpha(Color.White, 0.55f));
-        if (showFps) TextRight($"{GetFPS()} i/s", w - 18f * s, h - 290f * s, 18f * s, WithAlpha(Color.White, 0.6f));
+        if (showFps) TextRight($"{GetFPS()} i/s · {race.World.Drawn.shown}/{race.World.Drawn.all} blocs", w - 18f * s, h - 290f * s, 18f * s, WithAlpha(Color.White, 0.6f));
     }
 
     /// <summary>Map seen from above, matching the world (x to the right, z down the screen flipped).</summary>

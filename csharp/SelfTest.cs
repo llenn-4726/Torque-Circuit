@@ -179,7 +179,7 @@ public static class SelfTest
             {
                 var layout = Layout.FromCode(code);
                 var track = Track.ForMap(m, layout);
-                var (time, off, done) = AiDriver.LapTime(track, m.Road, m.OffRoad, Cars.BuildTuned(Cars.Specs[mi], Levels(0), 0, new Handling()), 0.93f, 0f);
+                var (time, off, done) = AiDriver.LapTime(track, m.Road, m.OffRoad, Cars.BuildTuned(Cars.Specs[mi % Cars.Specs.Length], Levels(0), 0, new Handling()), 0.93f, 0f);
                 Console.WriteLine($"  map {mi} {m.Name,-18} {layout.Label(),-24}: lap {F(time),5} s, off road {F(off),4} s, {F(track.Length / 1000f, "0.00")} km");
                 if (!done || off > time * 0.05f) bad.Add($"{m.Name} / {layout.Label()}: {F(time)} s, {F(off)} s off");
             }
@@ -277,7 +277,7 @@ public static class SelfTest
         var o = new List<string>
         {
             $"net version={Net.Version} port={Net.Port} max_players={Net.MaxPlayers}",
-            $"race countdown={P4(Race.Countdown)} physics_dt={P4(Race.PhysicsDt)} checkpoints={Track.Checkpoints} segments={Track.Segments} rail_gap={P4(World.RailGap)}",
+            $"race countdown={P4(Race.Countdown)} physics_dt={P4(Race.PhysicsDt)} checkpoints={Track.Checkpoints} rail_gap={P4(World.RailGap)}",
             $"profile start_money={Profile.StartMoney}",
             $"prizes {string.Join(" ", Race.Prizes)}",
             $"ai brake_plan={P4(AiDriver.BrakePlan)} corner_margin={P4(AiDriver.CornerMargin)} loose_doubt={P4(AiDriver.LooseDoubt)}",
@@ -377,7 +377,20 @@ public static class SelfTest
             o.Add($"map {mi} {m.Name} width={P4(m.Width)} barriers={(m.Barriers ? "true" : "false")} night={(m.Night ? "true" : "false")} road {Surf(m.Road)} off {Surf(m.OffRoad)}");
             o.Add($"map {mi} shape base={P4(sh.Base)} harmonics {h} stretch={P4(sh.StretchX)}");
             var track = new Track(m.Shape, m.Width);
-            o.Add($"map {mi} length={((double)track.Length).ToString("0.0", CultureInfo.InvariantCulture)} checkpoints {string.Join(" ", Enumerable.Range(0, Track.Checkpoints).Select(track.CheckpointIndex))}");
+            o.Add($"map {mi} length={((double)track.Length).ToString("0", CultureInfo.InvariantCulture)} checkpoints {string.Join(" ", Enumerable.Range(0, Track.Checkpoints).Select(track.CheckpointIndex))}");
+            float steepest = 0f;
+            for (int i = 0; i < track.Len; i++) steepest = MathF.Max(steepest, MathF.Abs(track.Grade(i)));
+            var heightsAt = Enumerable.Range(0, 8).Select(k => P2(track.Height[k * track.Len / 8]));
+            o.Add($"map {mi} profile segments={sh.Segments} relief={P4(sh.Relief)} scale={P4(sh.ReliefScale)} heights {string.Join(" ", heightsAt)} steepest={P4(steepest)}");
+            foreach (var (k, off) in new[] { (7, 2f), (3, 25f), (5, 80f) })
+            {
+                // between two centre points, so that both ports find the same segment
+                int i = k * track.Len / 8;
+                var p = (track.Lateral(i, off) + track.Lateral(i + 1, off)) * 0.5f;
+                var tp = track.Locate(p);
+                var g = track.Slope(p, tp);
+                o.Add($"map {mi} ground at {i}+{(double)off} height={P3(track.GroundHeight(p, tp))} slope {P4(g.X)} {P4(g.Y)}");
+            }
             for (int slot = 0; slot < Net.MaxPlayers; slot++)
             {
                 var (idx, lane) = World.GridSlot(track, slot);
@@ -391,26 +404,27 @@ public static class SelfTest
                 var samples = Enumerable.Range(0, 8).Select(k => P2(line[k * t.Len / 8]));
                 var (gi, gl) = World.GridSlot(t, 5);
                 var gp = t.Lateral(gi, gl);
-                o.Add($"layout {mi}{code} length={((double)t.Length).ToString("0.0", CultureInfo.InvariantCulture)} width={P2(t.Width)} tightest={((double)t.TightestRadius()).ToString("0.0", CultureInfo.InvariantCulture)} checkpoints {string.Join(" ", Enumerable.Range(0, Track.Checkpoints).Select(t.CheckpointIndex))} grid5 {P2(gp.X)} {P2(gp.Y)} line {string.Join(" ", samples)}");
+                o.Add($"layout {mi}{code} length={((double)t.Length).ToString("0", CultureInfo.InvariantCulture)} width={P2(t.Width)} tightest={((double)t.TightestRadius()).ToString("0.0", CultureInfo.InvariantCulture)} checkpoints {string.Join(" ", Enumerable.Range(0, Track.Checkpoints).Select(t.CheckpointIndex))} grid5 {P2(gp.X)} {P2(gp.Y)} line {string.Join(" ", samples)}");
             }
             // scenery: the same props in both ports (positions to the metre: the poles differ by an ulp)
             foreach (float density in new[] { 0.45f, 1f })
             {
                 var props = Scenery3.Generate(m, track, density);
                 var kinds = new int[32];
-                long sum = 0;
+                long sum = 0, heights = 0;
                 foreach (var p in props)
                 {
                     kinds[(int)p.Kind]++;
                     sum += (long)MathF.Round(p.Pos.X, MidpointRounding.AwayFromZero) + 3 * (long)MathF.Round(p.Pos.Y, MidpointRounding.AwayFromZero);
+                    heights += (long)MathF.Round(p.Y, MidpointRounding.AwayFromZero);
                 }
                 string used = string.Join(" ", kinds.Select((n, k) => (n, k)).Where(x => x.n > 0).Select(x => $"{x.k}:{x.n}"));
-                o.Add($"props {mi} density={P4(density)} count={props.Count} kinds {used} sum={sum}");
+                o.Add($"props {mi} density={P4(density)} count={props.Count} kinds {used} sum={sum} heights={heights}");
             }
         }
         foreach (var l in o) Console.WriteLine($"PARITY {l}");
         // AI lap times: compared with a tolerance by parity.sh (float maths differ by an ulp)
-        for (int mi = 0; mi < 3; mi++)
+        for (int mi = 0; mi < Maps.All.Length; mi++)
             for (int ci = 0; ci < 3; ci++)
             {
                 var runs = new List<(string label, float skill, int level)> { ("player", 0.95f, 0) };
@@ -425,8 +439,9 @@ public static class SelfTest
             foreach (string code in new[] { "ra", "n", "w" })
             {
                 var t = Track.ForMap(m, Layout.FromCode(code));
-                float lap = AiDriver.LapTime(t, m.Road, m.OffRoad, Cars.BuildTuned(Cars.Specs[mi], Levels(0), 0, new Handling()), 0.93f, 0f).time;
-                Console.WriteLine($"PARITYLAP layout {mi}{code} car {mi} {P2(lap)}");
+                int ci = mi % Cars.Specs.Length;
+                float lap = AiDriver.LapTime(t, m.Road, m.OffRoad, Cars.BuildTuned(Cars.Specs[ci], Levels(0), 0, new Handling()), 0.93f, 0f).time;
+                Console.WriteLine($"PARITYLAP layout {mi}{code} car {ci} {P2(lap)}");
             }
             var std = new Track(m.Shape, m.Width);
             for (int tune = 1; tune < Cars.Tunes.Length; tune++)
@@ -499,7 +514,7 @@ public static class SelfTest
     /// rolling start and no contact: everybody still finishes.</summary>
     static void EveryOption()
     {
-        for (int map = 0; map < 3; map++)
+        for (int map = 0; map < Maps.Count; map++)
         {
             var opts = new RaceOptions { Layout = new Layout(true, -1, true), Weather = 3, Rolling = true, Collisions = false };
             var setup = new RaceSetup { Map = map, Laps = 2, Mode = Mode.Race, Quality = 0, Opts = opts };
@@ -507,8 +522,9 @@ public static class SelfTest
             using var race = new Race(setup, gpu: false);
             // a rolling start: the cars are already moving when the lights go out
             Check(race.Entrants.All(e => e.Car.Speed > 1f), $"map {map}: rolling start");
+            float km = MathF.Max(race.World.Track.Length / 1000f, 1f);
             float t = 0f;
-            while (!race.AllFinished && t < 400f)
+            while (!race.AllFinished && t < 400f * km)
             {
                 race.Update(1f / 60f, new Input());
                 t += 1f / 60f;
@@ -603,14 +619,16 @@ public static class SelfTest
 
     static void SixCars()
     {
-        for (int map = 0; map < 3; map++)
+        for (int map = 0; map < Maps.Count; map++)
         {
             var setup = new RaceSetup { Map = map, Laps = 2, Mode = Mode.Race, Quality = 0 };
             for (int k = 0; k < 6; k++)
                 setup.Entrants.Add(AiEntrant($"IA {k}", k % 3, 0.86f + 0.025f * k, k % AiDriver.Styles.Length));
             using var race = new Race(setup, gpu: false);
+            // a long stage takes longer
+            float km = MathF.Max(race.World.Track.Length / 1000f, 1f);
             float t = 0f;
-            while (!race.AllFinished && t < 300f)
+            while (!race.AllFinished && t < 300f * km)
             {
                 race.Update(1f / 60f, new Input());
                 t += 1f / 60f;
@@ -618,11 +636,11 @@ public static class SelfTest
             var order = race.Standings();
             Console.WriteLine($"  map {map}: " + string.Join("  ", order.Select(i => $"{race.Entrants[i].Setup.Name}:{F(race.Entrants[i].FinishTime ?? -1f)}")));
             bool all = race.AllFinished;
-            Check(all, $"map {map}: every car finished in 300 s");
+            Check(all, $"map {map}: every car finished in {F(300f * km, "0")} s");
             if (all)
             {
                 float first = race.Entrants[order[0]].FinishTime!.Value, lastT = race.Entrants[order[^1]].FinishTime!.Value;
-                Check(lastT - first < 40f, $"map {map}: field within 40 s ({F(first)} .. {F(lastT)})");
+                Check(lastT - first < 40f * km, $"map {map}: field within {F(40f * km, "0")} s ({F(first)} .. {F(lastT)})");
             }
         }
     }

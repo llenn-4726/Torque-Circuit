@@ -11,7 +11,7 @@ use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Stats, MAX_
 use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
 use crate::hud::{ordinal, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
-use crate::maps::all_maps;
+use crate::maps::{all_maps, MAP_COUNT};
 use crate::net::{lan_ip, Client, Finder, Host, Msg, Net, NetEvent, NetOptions, PlayerInfo, PORT, SEND_EVERY};
 use crate::physics::Input;
 use crate::profile::{clean_name, Profile, Score, LOADOUTS, RESOLUTIONS};
@@ -99,7 +99,7 @@ struct SoloSetup {
     /// index in ASSISTS
     assists: usize,
     ghost: bool,
-    /// championship: 3 rounds (one per circuit) or 6 (and the reversed layouts)
+    /// championship: one round per circuit, or twice as many (and the reversed layouts)
     rounds: usize,
 }
 
@@ -358,7 +358,7 @@ impl App {
             paused: false,
             pause_menu: Menu::new(),
             in_settings: false,
-            solo: SoloSetup { kind: RACE, map: 0, trace: 0, width: 0, opponents: 5, difficulty: 1, duration: 2, rolling: false, collisions: true, weather: 0, assists: 0, ghost: true, rounds: 3 },
+            solo: SoloSetup { kind: RACE, map: 0, trace: 0, width: 0, opponents: 5, difficulty: 1, duration: 2, rolling: false, collisions: true, weather: 0, assists: 0, ghost: true, rounds: MAP_COUNT },
             champ: None,
             garage_car: car,
             garage_cursor: profile.garage[car].equipped,
@@ -697,7 +697,7 @@ impl App {
         let racing = kind == RACE || kind == CHAMPIONSHIP;
         let mut rows: Vec<(R, Row)> = vec![(R::Mode, Row::value("Mode", SOLO_MODES[kind]))];
         if kind == CHAMPIONSHIP {
-            rows.push((R::Rounds, Row::value("Manches", if self.solo.rounds == 6 { "6 (dont 3 inversées)" } else { "3 (un par circuit)" })));
+            rows.push((R::Rounds, Row::value("Manches", if self.solo.rounds > MAP_COUNT { format!("{} (dont {MAP_COUNT} inversées)", 2 * MAP_COUNT) } else { format!("{MAP_COUNT} (une par circuit)") })));
         } else {
             rows.push((R::Map, Row::value("Circuit", all_maps()[self.solo.map].name)));
             rows.push((R::Trace, Row::value("Tracé", TRACES[self.solo.trace].2)));
@@ -775,9 +775,9 @@ impl App {
         match (id, a) {
             (_, Action::Back) | (R::Back, Action::Activate) => self.go(Screen::Main),
             (R::Mode, _) => self.solo.kind = cyc(kind, SOLO_MODES.len()),
-            (R::Map, _) => self.solo.map = cyc(self.solo.map, 3),
+            (R::Map, _) => self.solo.map = cyc(self.solo.map, MAP_COUNT),
             (R::Trace, _) => self.solo.trace = cyc(self.solo.trace, TRACES.len()),
-            (R::Rounds, _) => self.solo.rounds = if self.solo.rounds == 3 { 6 } else { 3 },
+            (R::Rounds, _) => self.solo.rounds = if self.solo.rounds > MAP_COUNT { MAP_COUNT } else { 2 * MAP_COUNT },
             (R::Car, _) => {
                 self.profile.car = cyc(car, 3);
                 self.save();
@@ -1104,7 +1104,7 @@ impl App {
                 g.color = (g.color as i32 + d).rem_euclid(PAINTS.len() as i32) as usize;
                 self.save();
             }
-            (9, _) => self.garage_map = (self.garage_map as i32 + d).rem_euclid(3) as usize,
+            (9, _) => self.garage_map = (self.garage_map as i32 + d).rem_euclid(MAP_COUNT as i32) as usize,
             (10, Action::Activate) => {
                 if self.profile.car == car {
                     self.save();
@@ -1486,7 +1486,7 @@ impl App {
         ];
         for g in &games {
             let state = if g.racing { "course en cours" } else { "au salon" };
-            let label = format!("{} · {} · {}/6 · {state}", g.name, all_maps()[g.map.min(2)].name, g.players);
+            let label = format!("{} · {} · {}/6 · {state}", g.name, all_maps()[g.map.min(MAP_COUNT - 1)].name, g.players);
             rows.push(Row::button(label).disabled(g.racing || g.version != crate::net::VERSION));
         }
         rows.push(Row::button("Retour"));
@@ -1641,7 +1641,7 @@ impl App {
         }
         let o = &mut self.lobby_opts;
         match (i, a) {
-            (0, _) => self.lobby_map = (self.lobby_map as i32 + d).rem_euclid(3) as usize,
+            (0, _) => self.lobby_map = (self.lobby_map as i32 + d).rem_euclid(MAP_COUNT as i32) as usize,
             (1, _) => {
                 let k = (trace as i32 + d).rem_euclid(TRACES.len() as i32) as usize;
                 o.layout.reverse = TRACES[k].0;
@@ -2615,7 +2615,7 @@ impl App {
             2590 => {
                 self.solo.kind = CHAMPIONSHIP;
                 self.solo.opponents = 5;
-                self.solo.rounds = 6;
+                self.solo.rounds = 2 * MAP_COUNT;
                 self.solo.map = 0;
                 self.start_solo();
                 None
@@ -2638,7 +2638,24 @@ impl App {
                 None
             }
             3000 => Some("multi"),
-            3010 => Some("end"),
+            3010 => {
+                // the long stages, with the frames per second and the chunks drawn
+                self.profile.settings.show_fps = true;
+                self.solo = SoloSetup { kind: RACE, map: 3, trace: 0, width: 0, rolling: false, rounds: MAP_COUNT, ..self.solo };
+                self.start_solo();
+                None
+            }
+            3700 => Some("race-combes"),
+            3710 => {
+                self.solo.map = 4;
+                self.start_solo();
+                if let Some(r) = self.race.as_mut() {
+                    r.cam_mode = 1;
+                }
+                None
+            }
+            4400 => Some("race-snow"),
+            4410 => Some("end"),
             _ => None,
         }
     }
@@ -2647,16 +2664,16 @@ impl App {
 /// The rounds of a championship: each circuit once with the chosen layout,
 /// then (6 rounds) each circuit again the other way round.
 fn champ_rounds(count: usize, base: Layout) -> Vec<(usize, Layout)> {
-    let mut rounds: Vec<(usize, Layout)> = (0..3).map(|m| (m, base)).collect();
-    if count > 3 {
-        rounds.extend((0..3).map(|m| (m, Layout { reverse: !base.reverse, ..base })));
+    let mut rounds: Vec<(usize, Layout)> = (0..MAP_COUNT).map(|m| (m, base)).collect();
+    if count > MAP_COUNT {
+        rounds.extend((0..MAP_COUNT).map(|m| (m, Layout { reverse: !base.reverse, ..base })));
     }
     rounds
 }
 
 /// "1ra" -> (1, reversed with the alternative section).
 fn parse_track_key(tk: &str) -> (usize, Layout) {
-    let map = tk.chars().next().and_then(|c| c.to_digit(10)).map_or(0, |d| (d as usize).min(2));
+    let map = tk.chars().next().and_then(|c| c.to_digit(10)).map_or(0, |d| (d as usize).min(MAP_COUNT - 1));
     (map, Layout::from_code(tk.get(1..).unwrap_or("")))
 }
 

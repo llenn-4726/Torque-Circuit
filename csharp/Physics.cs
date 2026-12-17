@@ -93,6 +93,8 @@ public sealed class Car
     public bool Abs = true;
     /// <summary>a braked axle is locked this step (skid marks, screech)</summary>
     public bool Locked;
+    /// <summary>slope of the ground under the car (dh/dx, dh/dz), set by the race: gravity pulls down it</summary>
+    public Vector2 Slope;
 
     public Car(Vector2 pos, float heading, CarParams p)
     {
@@ -233,6 +235,9 @@ public sealed class Car
 
         Vector2 resist = -Vel * (Vel.Length() * p.Drag + p.Rolling * rolling);
         Vector2 force = fwd * fx + left * fy + resist;
+        // on a slope gravity pulls the car down it, unless it stands parked
+        bool parked = Throttle < 0.01f && Brake < 0.01f && Vel.Length() < 0.3f;
+        if (Slope != Vector2.Zero && !parked) force -= Slope * (9.81f * p.Mass);
 
         AccelLong = fx / p.Mass;
         AccelLat = fy / p.Mass;

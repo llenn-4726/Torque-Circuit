@@ -7,7 +7,6 @@ use macroquad::math::{vec2, Vec2};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
-pub const SEGMENTS: usize = 360;
 pub const CHECKPOINTS: usize = 8;
 
 /// Road width factor of a narrow (-1) and a wide (+1) layout.
@@ -94,6 +93,27 @@ pub struct Track {
     pub dir: Vec<Vec2>,
     pub width: f32,
     pub length: f32,
+    /// height of the road at each centre point (m)
+    pub height: Vec<f32>,
+    /// the hills around (see `relief_field`)
+    pub relief: f32,
+    pub relief_scale: f32,
+}
+
+/// 0 below `e0`, 1 above `e1`, smooth between.
+pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Rolling hills: height (m) of the open ground at (x, z), up to about
+/// `relief`, the hills about `scale` metres apart. 0 on a flat map.
+pub fn relief_field(x: f32, z: f32, relief: f32, scale: f32) -> f32 {
+    if relief == 0.0 {
+        return 0.0;
+    }
+    let (u, v) = (x / scale, z / scale);
+    relief * (0.5 * (u + 0.7).sin() * (v * 0.8 + 1.3).cos() + 0.3 * ((u * 0.6 + v) * 1.7 + 2.1).sin() + 0.2 * ((u - v * 0.7) * 2.9 + 0.4).sin())
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -120,9 +140,10 @@ impl Track {
     /// `alt`: (from, to, amplitude, half waves): a wavy section between the
     /// angles `from` and `to` (radians), faded in and out.
     fn build(shape: &Shape, width: f32, alt: Option<(f32, f32, f32, f32)>, reverse: bool) -> Track {
-        let mut center: Vec<Vec2> = (0..SEGMENTS)
+        let segments = shape.segments;
+        let mut center: Vec<Vec2> = (0..segments)
             .map(|i| {
-                let t = i as f32 / SEGMENTS as f32 * TAU;
+                let t = i as f32 / segments as f32 * TAU;
                 let mut r = shape.base + shape.harmonics.iter().map(|(a, f, p)| a * (f * t + p).sin()).sum::<f32>();
                 if let Some((t0, t1, amp, waves)) = alt {
                     if t > t0 && t < t1 {
@@ -147,8 +168,76 @@ impl Track {
             // left of direction d=(sin h, cos h) is (cos h, -sin h) = (d.y, -d.x)
             normal.push(vec2(d.y, -d.x));
         }
-        let length = (0..n).map(|i| center[i].distance(center[(i + 1) % n])).sum();
-        Track { center, normal, dir, width, length }
+        let length: f32 = (0..n).map(|i| center[i].distance(center[(i + 1) % n])).sum();
+        // the road follows the hills, smoothed over about 60 m so that it climbs
+        // and dips without steps
+        let mut height: Vec<f32> = center.iter().map(|c| relief_field(c.x, c.y, shape.relief, shape.relief_scale)).collect();
+        if shape.relief != 0.0 {
+            let r = ((30.0 / (length / n as f32)).round() as usize).max(1);
+            for _ in 0..3 {
+                let prev = height.clone();
+                for (i, h) in height.iter_mut().enumerate() {
+                    let mut sum = 0.0;
+                    for k in 0..=2 * r {
+                        sum += prev[(i + n + k - r) % n];
+                    }
+                    *h = sum / (2 * r + 1) as f32;
+                }
+            }
+        }
+        Track { center, normal, dir, width, length, height, relief: shape.relief, relief_scale: shape.relief_scale }
+    }
+
+    /// Height of the road at a located point.
+    pub fn road_height(&self, tp: &TrackPos) -> f32 {
+        let n = self.len();
+        let i = tp.index % n;
+        self.height[i] + (self.height[(i + 1) % n] - self.height[i]) * tp.t
+    }
+
+    /// Height of the ground at `p` (`tp`: p located on the track): the road's
+    /// height on it, a shallow ditch beside it, the rolling hills further away.
+    pub fn ground_height(&self, p: Vec2, tp: &TrackPos) -> f32 {
+        let road = self.road_height(tp);
+        let off = tp.dist - self.width * 0.5;
+        if self.relief == 0.0 || off <= 0.0 {
+            return road;
+        }
+        let low = road - 0.25 * smoothstep(0.0, 6.0, off);
+        low + (relief_field(p.x, p.y, self.relief, self.relief_scale) - low) * smoothstep(2.0, 40.0, off)
+    }
+
+    /// Height of the ground under a car and how it tilts the car:
+    /// (y, pitch, roll), pitch > 0 nose down, roll > 0 left side up.
+    pub fn tilt(&self, p: Vec2, heading: f32, tp: &TrackPos) -> (f32, f32, f32) {
+        let g = self.slope(p, tp);
+        let f = vec2(heading.sin(), heading.cos());
+        let l = vec2(heading.cos(), -heading.sin());
+        (self.ground_height(p, tp), -g.dot(f).atan(), g.dot(l).atan())
+    }
+
+    /// Slope of the ground at `p` as (dh/dx, dh/dz): gravity pulls a car down it.
+    pub fn slope(&self, p: Vec2, tp: &TrackPos) -> Vec2 {
+        if self.relief == 0.0 {
+            return Vec2::ZERO;
+        }
+        let n = self.len();
+        let (i, j) = (tp.index % n, (tp.index + 1) % n);
+        let road = self.dir[i] * ((self.height[j] - self.height[i]) / self.center[i].distance(self.center[j]).max(0.01));
+        let w = smoothstep(2.0, 40.0, tp.dist - self.width * 0.5);
+        if w <= 0.0 {
+            return road;
+        }
+        let f = |x: f32, z: f32| relief_field(x, z, self.relief, self.relief_scale);
+        let field = vec2(f(p.x + 0.5, p.y) - f(p.x - 0.5, p.y), f(p.x, p.y + 0.5) - f(p.x, p.y - 0.5));
+        road + (field - road) * w
+    }
+
+    /// Climb of the road at index i (m per m, < 0 downhill).
+    pub fn grade(&self, i: usize) -> f32 {
+        let n = self.len();
+        let (i, j) = (i % n, (i + 1) % n);
+        (self.height[j] - self.height[i]) / self.center[i].distance(self.center[j]).max(0.01)
     }
 
     pub fn len(&self) -> usize {
@@ -341,6 +430,8 @@ pub struct Prop {
     pub tint: f32,
     /// collision radius (0 = no collision)
     pub radius: f32,
+    /// height of its foot (m): the ground under it
+    pub y: f32,
 }
 
 /// Places the scenery of a map. `density` scales the number of small props (graphics quality).
@@ -349,14 +440,18 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
     let mut props = Vec::new();
     let n = track.len();
     let clear = track.width * 0.5 + 12.0;
+    // a long stage: scenery over its whole area, but only near the road
+    let long = Long::of(track);
     let scatter = |props: &mut Vec<Prop>, rng: &mut Rng, count: usize, kinds: &[(PropKind, f32)], area: f32| {
+        let (count, area) = long.map_or((count, area), |l| ((count as f32 * l.k) as usize, l.extent));
         let target = (count as f32 * density) as usize;
         let mut placed = 0;
         let mut tries = 0;
         while placed < target && tries < target * 20 {
             tries += 1;
             let pos = vec2(rng.range(-area * 1.25, area * 1.25), rng.range(-area, area));
-            if track.min_center_distance(pos) < clear {
+            let d = track.min_center_distance(pos);
+            if d < clear || long.is_some_and(|_| d > 190.0) {
                 continue;
             }
             let pick = rng.next();
@@ -375,7 +470,7 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
                 PropKind::Cactus => 0.5,
                 _ => 0.45,
             };
-            props.push(Prop { kind, pos, scale, yaw: rng.range(0.0, TAU), tint: rng.range(0.85, 1.15), radius });
+            props.push(Prop { kind, pos, scale, yaw: rng.range(0.0, TAU), tint: rng.range(0.85, 1.15), radius, y: 0.0 });
             placed += 1;
         }
     };
@@ -389,7 +484,7 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
             while i < n {
                 let p = if side > 0.0 { track.left_edge(i, 3.0) } else { track.right_edge(i, 3.0) };
                 let yaw = track.heading_at(i) + if side > 0.0 { -std::f32::consts::FRAC_PI_2 } else { std::f32::consts::FRAC_PI_2 };
-                props.push(Prop { kind: PropKind::Lamp, pos: p, scale: 1.0, yaw, tint: 1.0, radius: 0.35 });
+                props.push(Prop { kind: PropKind::Lamp, pos: p, scale: 1.0, yaw, tint: 1.0, radius: 0.35, y: 0.0 });
                 side = -side;
                 i += 9;
             }
@@ -402,13 +497,14 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
                 yaw: track.heading_at(6),
                 tint: 1.0,
                 radius: 0.0,
+                y: 0.0,
             });
         }
         Scenery::Mountain => {
             scatter(&mut props, &mut rng, 380, &[(PropKind::Pine, 0.8), (PropKind::Rock, 0.2)], 380.0);
             for k in 0..14 {
                 let a = k as f32 / 14.0 * TAU + rng.range(-0.15, 0.15);
-                let r = rng.range(650.0, 900.0);
+                let r = rng.range(650.0, 900.0) * long.map_or(1.0, |l| l.ring);
                 props.push(Prop {
                     kind: PropKind::Peak,
                     pos: vec2(a.cos() * r * 1.2, a.sin() * r),
@@ -416,6 +512,7 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
                     yaw: rng.range(0.0, TAU),
                     tint: rng.range(0.9, 1.1),
                     radius: 0.0,
+                    y: 0.0,
                 });
             }
         }
@@ -431,6 +528,7 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
                     yaw: rng.range(0.0, TAU),
                     tint: rng.range(0.9, 1.1),
                     radius: 0.0,
+                    y: 0.0,
                 });
             }
         }
@@ -445,14 +543,43 @@ pub fn generate_props(map: &MapSpec, track: &Track, density: f32) -> Vec<Prop> {
             let turn = track.turn_at(i);
             if turn.abs() > 0.07 {
                 let p = if turn < 0.0 { track.left_edge(i, 2.0) } else { track.right_edge(i, 2.0) };
-                props.push(Prop { kind: PropKind::Cone, pos: p, scale: 1.0, yaw: 0.0, tint: 1.0, radius: 0.0 });
+                props.push(Prop { kind: PropKind::Cone, pos: p, scale: 1.0, yaw: 0.0, tint: 1.0, radius: 0.0, y: 0.0 });
                 i += 5;
             } else {
                 i += 1;
             }
         }
     }
+    // on hills: each prop stands on the ground, trees and houses a little sunk in
+    if track.relief != 0.0 {
+        for p in &mut props {
+            let tp = track.locate(p.pos);
+            let sink = if matches!(p.kind, PropKind::Pine | PropKind::Tree | PropKind::Rock | PropKind::Chalet) { 0.4 } else { 0.0 };
+            p.y = track.ground_height(p.pos, &tp) - sink;
+        }
+    }
     props
+}
+
+/// A long stage (over 2 km): its scenery is spread over the whole area.
+#[derive(Clone, Copy)]
+struct Long {
+    /// length in km: more props
+    k: f32,
+    /// half size of the area (m, x is 1.25 times wider)
+    extent: f32,
+    /// mountains this much further out
+    ring: f32,
+}
+
+impl Long {
+    fn of(track: &Track) -> Option<Long> {
+        if track.length < 2000.0 {
+            return None;
+        }
+        let ext = track.center.iter().fold(0.0f32, |m, c| m.max(c.x.abs() / 1.25).max(c.y.abs())) + 150.0;
+        Some(Long { k: track.length / 1000.0, extent: ext, ring: (ext + 350.0) / 650.0 })
+    }
 }
 
 /// The extra scenery of each map, with its own random numbers (so the older
@@ -464,8 +591,9 @@ fn decor(map: &MapSpec, track: &Track, density: f32, props: &mut Vec<Prop>) {
     let n = track.len();
     let seg = track.length / n as f32;
     let half = track.width * 0.5;
-    let count = |c: usize| (c as f32 * density) as usize;
-    let prop = |kind: PropKind, pos: Vec2, scale: f32, yaw: f32, tint: f32, radius: f32| Prop { kind, pos, scale, yaw, tint, radius };
+    let long = Long::of(track);
+    let count = |c: usize| (c as f32 * density * long.map_or(1.0, |l| l.k)) as usize;
+    let prop = |kind: PropKind, pos: Vec2, scale: f32, yaw: f32, tint: f32, radius: f32| Prop { kind, pos, scale, yaw, tint, radius, y: 0.0 };
     // a point beside the road: d metres past the edge, on the outside of a turn (or the given side)
     let beside = |i: usize, left: bool, d: f32| if left { track.left_edge(i, d) } else { track.right_edge(i, d) };
     let corners = track.corners(0.08);
@@ -526,8 +654,8 @@ fn decor(map: &MapSpec, track: &Track, density: f32, props: &mut Vec<Prop>) {
                     props.push(prop(PropKind::Bush, pos, rng.range(0.7, 1.4), rng.range(0.0, TAU), rng.range(0.85, 1.15), 0.0));
                 }
             }
-            // wooden fences beside the gentle parts
-            let mut i = 0;
+            // wooden fences beside the gentle parts (flat roads only: they do not follow slopes)
+            let mut i = if track.relief != 0.0 { n } else { 0 };
             while i < n {
                 if track.bend_at(i, 3).abs() < 0.045 {
                     let j = (i + 3) % n;
@@ -542,7 +670,7 @@ fn decor(map: &MapSpec, track: &Track, density: f32, props: &mut Vec<Prop>) {
                 i += 4;
             }
             // chalets on the slopes
-            for _ in 0..7 {
+            for _ in 0..long.map_or(7, |l| (7.0 * l.k) as usize) {
                 let i = (rng.next() * n as f32) as usize % n;
                 let pos = beside(i, rng.next() < 0.5, rng.range(45.0, 95.0));
                 if track.min_center_distance(pos) > half + 35.0 {
@@ -619,8 +747,13 @@ mod tests {
                     min_r = min_r.min(a.distance(b) * b.distance(c) * c.distance(a) / (2.0 * area2));
                 }
             }
-            println!("{:18} tightest corner {:5.1} m, lap {:4.0} m, width {} m", m.name, min_r, t.length, m.width);
+            let steepest = (0..n).map(|i| t.grade(i).abs()).fold(0.0, f32::max);
+            let (low, high) = t.height.iter().fold((f32::MAX, f32::MIN), |(a, b), h| (a.min(*h), b.max(*h)));
+            let seg = t.length / n as f32;
+            println!("{:20} tightest corner {:5.1} m, lap {:4.0} m, width {} m, {seg:.2} m per point, climb {:.0} m, steepest {:.1} %", m.name, min_r, t.length, m.width, high - low, steepest * 100.0);
             assert!(min_r > m.width * 0.75, "{}: a corner folds the road mesh", m.name);
+            assert!(seg > 2.0 && seg < 4.5, "{}: {seg} m per point", m.name);
+            assert!(steepest < 0.14, "{}: a {:.0} % slope", m.name, steepest * 100.0);
         }
     }
 

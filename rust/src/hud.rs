@@ -106,7 +106,8 @@ impl Hud {
             }
             text(&format!("Échap : menu   {} : caméra ({})   {} : replacer", race.key_hints.0, crate::race::CAMERA_NAMES[race.cam_mode], race.key_hints.1), 18.0 * s, h - 16.0 * s, 16.0 * s, with_alpha(WHITE, 0.55));
             if show_fps {
-                text_right(&format!("{} i/s", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
+                let (shown, all) = race.world.drawn.get();
+            text_right(&format!("{} i/s · {shown}/{all} blocs", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
             }
             return;
         }
@@ -217,7 +218,8 @@ impl Hud {
 
         text(&format!("Échap : pause   {} : caméra ({})   {} : replacer", race.key_hints.0, crate::race::CAMERA_NAMES[race.cam_mode], race.key_hints.1), 18.0 * s, h - 16.0 * s, 16.0 * s, with_alpha(WHITE, 0.55));
         if show_fps {
-            text_right(&format!("{} i/s", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
+            let (shown, all) = race.world.drawn.get();
+            text_right(&format!("{} i/s · {shown}/{all} blocs", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
         }
     }
 

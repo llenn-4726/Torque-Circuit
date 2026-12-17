@@ -181,10 +181,12 @@ public sealed class AiDriver(float skill, float lane)
         var tp = track.Locate(car.Pos);
         int progress = 0, last = tp.Index;
         float time = 0f, off = 0f;
-        while (progress < n && time < 240f)
+        float limit = 240f * MathF.Max(track.Length / 1000f, 1f);
+        while (progress < n && time < limit)
         {
             var input = ai.Drive(track, car, tp, grip, [], dt * 4f);
             var surface = track.OnTrack(tp) ? road : offRoad;
+            car.Slope = track.Slope(car.Pos, tp);
             for (int k = 0; k < 4; k++) car.Step(input, surface, dt);
             time += dt * 4f;
             tp = track.LocateNear(car.Pos, tp.Index);
