@@ -153,6 +153,8 @@ pub struct Settings {
     pub rumble: f32,
     /// the race camera last chosen (`race::CAMERA_NAMES`)
     pub camera: usize,
+    /// the player changes gear with the shift keys
+    pub manual_gearbox: bool,
 }
 
 /// Window sizes offered in the settings.
@@ -184,13 +186,14 @@ impl Default for Settings {
             wheel_range: 0.5,
             rumble: 0.7,
             camera: 0,
+            manual_gearbox: false,
         }
     }
 }
 
 impl Settings {
     pub fn handling(&self) -> Handling {
-        Handling { steer_sensitivity: self.steer_sensitivity, assist: self.assist }
+        Handling { steer_sensitivity: self.steer_sensitivity, assist: self.assist, manual: self.manual_gearbox }
     }
 }
 

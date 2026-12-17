@@ -372,11 +372,13 @@ pub struct Handling {
     pub steer_sensitivity: f32,
     /// 0..1, counter-steer assist
     pub assist: f32,
+    /// the driver changes gear (else the gearbox is automatic)
+    pub manual: bool,
 }
 
 impl Default for Handling {
     fn default() -> Self {
-        Handling { steer_sensitivity: 0.5, assist: 0.75 }
+        Handling { steer_sensitivity: 0.5, assist: 0.75, manual: false }
     }
 }
 

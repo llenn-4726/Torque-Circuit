@@ -13,7 +13,7 @@ use macroquad::prelude::*;
 use std::collections::BTreeMap;
 
 /// Remappable actions: (id in the save file, label).
-pub const ACTIONS: [(&str, &str); 8] = [
+pub const ACTIONS: [(&str, &str); ACTION_COUNT] = [
     ("throttle", "Accélérer"),
     ("brake", "Freiner / reculer"),
     ("left", "Tourner à gauche"),
@@ -22,7 +22,10 @@ pub const ACTIONS: [(&str, &str); 8] = [
     ("camera", "Changer de caméra"),
     ("respawn", "Replacer la voiture"),
     ("pause", "Pause"),
+    ("shift_up", "Rapport supérieur (boîte manuelle)"),
+    ("shift_down", "Rapport inférieur (boîte manuelle)"),
 ];
+const ACTION_COUNT: usize = 10;
 const THROTTLE: usize = 0;
 const BRAKE: usize = 1;
 const LEFT: usize = 2;
@@ -31,9 +34,11 @@ const HANDBRAKE: usize = 4;
 const CAMERA: usize = 5;
 const RESPAWN: usize = 6;
 const PAUSE: usize = 7;
+const SHIFT_UP: usize = 8;
+const SHIFT_DOWN: usize = 9;
 /// Keys per action.
 pub const MAX_KEYS: usize = 3;
-const DEFAULT_KEYS: [&[&str]; 8] = [&["Z", "W", "Up"], &["S", "Down"], &["Q", "A", "Left"], &["D", "Right"], &["Space"], &["C"], &["R"], &["P"]];
+const DEFAULT_KEYS: [&[&str]; ACTION_COUNT] = [&["Z", "W", "Up"], &["S", "Down"], &["Q", "A", "Left"], &["D", "Right"], &["Space"], &["C"], &["R"], &["P"], &["E", "LeftShift"], &["X", "LeftControl"]];
 
 /// Keys that can be bound: (name in the save file, label, key). The names
 /// are stable; Échap and F11 are left out on purpose.
@@ -147,9 +152,9 @@ pub const PAD_BUTTONS: [(&str, &str, Button); 16] = [
 /// Buttons per action.
 pub const MAX_BUTTONS: usize = 2;
 /// Steering stays on the stick (or the wheel) unless buttons are bound to it.
-const DEFAULT_BUTTONS: [&[&str]; 8] = [&["RT"], &["LT"], &[], &[], &["South", "RB"], &["North"], &["Select"], &["Start"]];
+const DEFAULT_BUTTONS: [&[&str]; ACTION_COUNT] = [&["RT"], &["LT"], &[], &[], &["South", "RB"], &["North"], &["Select"], &["Start"], &["East"], &["West"]];
 
-fn defaults(table: &[&[&str]; 8]) -> BTreeMap<String, Vec<String>> {
+fn defaults(table: &[&[&str]; ACTION_COUNT]) -> BTreeMap<String, Vec<String>> {
     ACTIONS.iter().zip(table).map(|((id, _), names)| (id.to_string(), names.iter().map(|k| k.to_string()).collect())).collect()
 }
 
@@ -163,7 +168,7 @@ pub fn default_buttons() -> BTreeMap<String, Vec<String>> {
 
 /// Keeps known actions and names only, at most `max` each, no name used
 /// twice; a missing action gets its defaults.
-fn sanitize(binds: &mut BTreeMap<String, Vec<String>>, table: &[&[&str]; 8], known: impl Fn(&str) -> bool, max: usize) {
+fn sanitize(binds: &mut BTreeMap<String, Vec<String>>, table: &[&[&str]; ACTION_COUNT], known: impl Fn(&str) -> bool, max: usize) {
     let mut used: Vec<String> = Vec::new();
     let mut clean = BTreeMap::new();
     for (k, (id, _)) in ACTIONS.iter().enumerate() {
@@ -259,6 +264,8 @@ pub struct RaceKeys {
     pub pause: bool,
     pub camera: bool,
     pub respawn: bool,
+    /// +1 up a gear, -1 down, 0 none
+    pub shift: i32,
 }
 
 pub struct Controls {
@@ -402,7 +409,7 @@ impl Controls {
                 }
             }
         }
-        self.pad_keys = RaceKeys { pause: self.pad_hit(PAUSE), camera: self.pad_hit(CAMERA), respawn: self.pad_hit(RESPAWN) };
+        self.pad_keys = RaceKeys { pause: self.pad_hit(PAUSE), camera: self.pad_hit(CAMERA), respawn: self.pad_hit(RESPAWN), shift: self.pad_hit(SHIFT_UP) as i32 - self.pad_hit(SHIFT_DOWN) as i32 };
         let g = self.gilrs.as_mut().expect("checked above");
         self.pad_connected = false;
         if let Some((_, gp)) = g.gamepads().next() {
@@ -477,6 +484,7 @@ impl Controls {
             pause: k.pause || is_key_pressed(KeyCode::Escape) || self.pressed(PAUSE),
             camera: k.camera || self.pressed(CAMERA),
             respawn: k.respawn || self.pressed(RESPAWN),
+            shift: if k.shift != 0 { k.shift } else { self.pressed(SHIFT_UP) as i32 - self.pressed(SHIFT_DOWN) as i32 },
         }
     }
 

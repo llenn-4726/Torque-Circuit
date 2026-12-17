@@ -12,7 +12,7 @@ use crate::hud::{ordinal, ordinal_place, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
 use crate::maps::{all_maps, MAP_COUNT};
 use crate::net::{lan_ip, Client, Finder, Host, Msg, Net, NetEvent, NetOptions, PlayerInfo, PORT, SEND_EVERY};
-use crate::physics::Input;
+use crate::physics::{Input, Shift};
 use crate::profile::{clean_name, Profile, Score, LOADOUTS, RESOLUTIONS};
 use crate::race::{gear_and_rpm, race_prize, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceOptions, RaceSetup, WEATHERS};
 use crate::replay::{downloads_dir, import_from, list_replays, short_date, Ghost, ReplayEntry, ReplayFile, REPLAY_EXT};
@@ -1320,6 +1320,7 @@ impl App {
                 Row::value("Aide au contre-braquage", pct(st.assist)),
                 Row::value("Sensibilité du stick", pct(st.pad_sensitivity)),
                 Row::value("Zone morte manette", pct(st.deadzone)),
+                Row::value("Boîte de vitesses", if st.manual_gearbox { "Manuelle (touches Rapport + / −)" } else { "Automatique" }),
                 Row::button("Retour"),
             ],
             4 => vec![
@@ -1491,6 +1492,7 @@ impl App {
             (3, 1) => st.assist = (st.assist + df * 0.25).clamp(0.0, 1.0),
             (3, 2) => st.pad_sensitivity = (st.pad_sensitivity + df * 0.1).clamp(0.0, 1.0),
             (3, 3) => st.deadzone = (st.deadzone + df * 0.02).clamp(0.0, 0.4),
+            (3, 4) => st.manual_gearbox = !st.manual_gearbox,
             (KEYS_PAGE | PAD_PAGE, k) if k < ACTIONS.len() => {
                 // ←/→ (or a click on either side) moves between the slots
                 let slots = if page == PAD_PAGE { MAX_BUTTONS } else { MAX_KEYS };
@@ -2086,6 +2088,9 @@ impl App {
                 // the next race starts with the same camera (saved with the profile)
                 self.profile.settings.camera = race.cam_mode;
             }
+            if keys.shift != 0 && !self.paused {
+                race.shift(keys.shift);
+            }
             if keys.respawn && race.started() {
                 if let Some(p) = race.player {
                     race.respawn(p);
@@ -2114,6 +2119,24 @@ impl App {
             match ev {
                 RaceEvent::Light(_) => self.audio.play(Sfx::Beep { high: false }),
                 RaceEvent::Go => self.audio.play(Sfx::Beep { high: true }),
+                RaceEvent::Shift(s) => {
+                    let turbo = me.is_some_and(|p| {
+                        let e = &race.entrants[p];
+                        e.setup.levels[1] > 0 || all_specs()[e.setup.car].class.to_lowercase().contains("turbo")
+                    });
+                    let high = me.and_then(|p| race.entrants[p].car.gear_and_rpm()).is_some_and(|(_, r)| r > 0.55);
+                    match s {
+                        Shift::Up => {
+                            self.audio.play(Sfx::Clunk);
+                            if turbo && high {
+                                self.audio.play(Sfx::BlowOff);
+                            }
+                        }
+                        Shift::Down => self.audio.play(Sfx::Clunk),
+                        Shift::Refused => self.audio.play(Sfx::Grind),
+                    }
+                }
+                RaceEvent::Backfire(s) => self.audio.play(Sfx::Pop(s)),
                 RaceEvent::Hit(s) => {
                     self.audio.play(Sfx::Hit(s));
                     self.knock = self.knock.max(s);
@@ -2148,7 +2171,7 @@ impl App {
         // engine sound and vibration of the player's car
         if let Some(p) = race.player {
             let e = &race.entrants[p];
-            let (_, rpm) = gear_and_rpm(e.car.speed() * 3.6, e.top_kmh, e.car.wheelspin);
+            let rpm = e.car.gear_and_rpm().map_or_else(|| gear_and_rpm(e.car.speed() * 3.6, e.top_kmh, e.car.wheelspin).1, |(_, r)| r);
             let skid = (((e.car.rear_slide - 1.5) / 5.0).clamp(0.0, 1.0) + e.car.wheelspin.min(1.0) * 0.6).min(1.0);
             let skid = if e.off_road || race.world.map.road.loose > 0.5 { skid * 0.3 } else { skid };
             let idle = if race.started() { rpm } else { 0.15 + e.input.throttle * 0.3 };

@@ -1,6 +1,7 @@
 //! Procedural sound, no audio files: engine (harmonics + noise, pitch from
-//! the revs), tyre screech (band-passed noise), countdown beeps, impacts and
-//! menu clicks.
+//! the revs, the limiter's stutter), tyre screech (band-passed noise),
+//! countdown beeps, impacts (thump, crumpling metal, breaking glass), the
+//! gearbox (clunk, turbo blow-off, grinding), exhaust bangs and menu clicks.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -17,6 +18,14 @@ pub enum Sfx {
     Click,
     /// buying an upgrade, finishing a race
     Cash,
+    /// a gear going in
+    Clunk,
+    /// a turbo letting its pressure go on an upshift
+    BlowOff,
+    /// a downshift refused: the gears grind
+    Grind,
+    /// a bang in the exhaust, with its strength 0..1
+    Pop(f32),
 }
 
 /// f32 stored in an atomic, shared with the audio thread.
@@ -132,6 +141,8 @@ fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: cpal::
 struct Voice {
     kind: Sfx,
     t: f32,
+    /// 0..1, varies each sound a little
+    seed: f32,
 }
 
 /// The synthesizer; it has no state outside this struct.
@@ -154,6 +165,7 @@ pub struct Synth {
     bp: [f32; 4],
     bp_coef: [f32; 5],
     low: f32,
+    limiter: f32,
     voices: Vec<Voice>,
 }
 
@@ -182,6 +194,7 @@ impl Synth {
             bp: [0.0; 4],
             bp_coef,
             low: 0.0,
+            limiter: 0.0,
             voices: Vec::new(),
         }
     }
@@ -206,7 +219,8 @@ impl Synth {
 
     pub fn trigger(&mut self, s: Sfx) {
         if self.voices.len() < 16 {
-            self.voices.push(Voice { kind: s, t: 0.0 });
+            let seed = self.white() * 0.5 + 0.5;
+            self.voices.push(Voice { kind: s, t: 0.0, seed });
         }
     }
 
@@ -236,7 +250,12 @@ impl Synth {
         let n = self.white();
         let tone = p.sin() * 0.55 + (2.0 * p).sin() * 0.3 + (3.0 * p).sin() * 0.18 + (0.5 * p).sin() * 0.25;
         let rough = n * (0.10 + 0.25 * self.load);
-        let engine = ((tone + rough) * (1.2 + self.load * 1.3)).tanh() * (0.22 + 0.2 * self.load) * self.on;
+        let mut engine = ((tone + rough) * (1.2 + self.load * 1.3)).tanh() * (0.22 + 0.2 * self.load) * self.on;
+        // on the limiter the ignition cuts in and out
+        self.limiter = (self.limiter + dt * 17.0) % 1.0;
+        if self.target_rpm >= 0.985 && self.target_load > 0.5 && self.limiter > 0.55 {
+            engine *= 0.35;
+        }
 
         // screech: band-passed noise with a slow wobble
         let c = self.bp_coef;
@@ -249,9 +268,11 @@ impl Synth {
         let mut fx = 0.0;
         self.low += (n - self.low) * 0.08;
         let low = self.low;
+        let tau = std::f32::consts::TAU;
         for v in &mut self.voices {
             v.t += dt;
             let t = v.t;
+            let seed = v.seed;
             fx += match v.kind {
                 Sfx::Beep { high } => {
                     let f = if high { 1320.0 } else { 660.0 };
@@ -259,7 +280,37 @@ impl Synth {
                     let env = if t < len { (1.0 - t / len).powf(0.3) } else { 0.0 };
                     (std::f32::consts::TAU * f * t).sin() * 0.3 * env
                 }
-                Sfx::Hit(s) => low * 3.0 * s * (-t * 14.0).exp(),
+                Sfx::Hit(s) => {
+                    let mut out = low * 3.0 * s * (-t * 14.0).exp();
+                    if s > 0.3 {
+                        // crumpling metal: clashing partials, rough with noise
+                        let k = 1.0 + seed * 0.2;
+                        for (i, f) in [190.0f32, 287.0, 431.0, 612.0, 893.0].iter().enumerate() {
+                            out += (tau * f * k * t).sin() * (n * 0.5 + 0.5) * (-t * (9.0 + i as f32 * 3.0)).exp() * 0.12 * s;
+                        }
+                    }
+                    if s > 0.55 {
+                        // glass: little pings falling one after the other
+                        for i in 0..6 {
+                            let t0 = i as f32 * 0.03 * (1.0 + seed);
+                            if t > t0 {
+                                let f = 2600.0 + ((i as f32 * 1373.0 + seed * 900.0) % 3400.0);
+                                out += (tau * f * (t - t0)).sin() * (-(t - t0) * 38.0).exp() * 0.07 * s;
+                            }
+                        }
+                    }
+                    out
+                }
+                Sfx::Clunk => (tau * 95.0 * t).sin() * 0.3 * (-t * 55.0).exp() + n * 0.08 * (-t * 90.0).exp(),
+                Sfx::BlowOff => {
+                    let env = (t / 0.02).min(1.0) * (-t * 7.0).exp();
+                    (n - low) * 0.3 * env * (0.7 + 0.3 * (tau * 23.0 * t).sin())
+                }
+                Sfx::Grind => {
+                    let f = 900.0 + 400.0 * (tau * 31.0 * t).sin();
+                    (n * 0.5 + (tau * f * t).sin() * 0.5) * 0.22 * (-t * 6.0).exp() * if t < 0.35 { 1.0 } else { 0.0 }
+                }
+                Sfx::Pop(s) => (low * 4.0 + (tau * (60.0 + seed * 30.0) * t).sin() * 0.6) * s * 0.5 * (-t * 32.0).exp(),
                 Sfx::Click => (std::f32::consts::TAU * 1400.0 * t).sin() * 0.18 * (-t * 90.0).exp(),
                 Sfx::Cash => {
                     let f = if t < 0.08 { 1046.0 } else { 1568.0 };

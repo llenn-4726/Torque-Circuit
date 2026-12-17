@@ -51,6 +51,8 @@ pub struct CarModel {
     pub spare: Option<([f32; 3], f32)>,
     /// the wheel arches
     pub arch: Arch,
+    /// where the exhaust comes out (smoke, flames)
+    pub exhaust: &'static [[f32; 3]],
 }
 
 /// A wheel arch: the opening round the tyre and the lip round its edge.
@@ -184,6 +186,7 @@ pub const LYNX: CarModel = CarModel {
     lugs: false,
     spare: None,
     arch: Arch { gap: 0.04, lip: 0.025, out: 0.01, role: Role::Paint, flare: false },
+    exhaust: &[[0.3, 0.3, -2.25], [-0.3, 0.3, -2.25]],
 };
 
 // ================================================================== Bison V8: muscle car
@@ -260,6 +263,7 @@ pub const BISON: CarModel = CarModel {
     lugs: false,
     spare: None,
     arch: Arch { gap: 0.05, lip: 0.03, out: 0.012, role: Role::Paint, flare: false },
+    exhaust: &[[0.55, 0.28, -2.51], [-0.55, 0.28, -2.51]],
 };
 
 // ================================================================== Ridge 4x4: off-roader
@@ -311,6 +315,7 @@ fn ridge_dress(k: &mut Kit) {
     }
     k.part([0.95, 0.4, -0.3], [0.12, 0.05, 1.6], 0.015, Role::Dark, true);
     k.mirrors(0.75, 1.36, 0.94, Role::Dark);
+    k.rod([-0.6, 0.42, -2.12], [-0.6, 0.42, -2.32], 0.045, 0.045, 12, Role::Metal, true, false);
     k.laid(Proj::Front, &rrect(0.73, 0.85, 0.08, 0.022, 0.01), Role::Amber, 4, true);
     // a snorkel up the right pillar, a bar of lamps on the rack
     k.rod([-0.99, 0.9, 0.62], [-0.99, 1.72, 0.42], 0.045, 0.045, 12, Role::Dark, true, false);
@@ -345,6 +350,7 @@ pub const RIDGE: CarModel = CarModel {
     lugs: true,
     spare: Some(([0.0, 1.25, -2.36], 0.38)),
     arch: Arch { gap: 0.06, lip: 0.09, out: 0.04, role: Role::Dark, flare: true },
+    exhaust: &[[-0.6, 0.42, -2.33]],
 };
 
 // ================================================================== Vortex R4: turbo 4WD rally hatch
@@ -422,6 +428,7 @@ pub const VORTEX: CarModel = CarModel {
     lugs: false,
     spare: None,
     arch: Arch { gap: 0.05, lip: 0.07, out: 0.03, role: Role::Paint, flare: true },
+    exhaust: &[[0.48, 0.26, -2.15]],
 };
 
 // ================================================================== Aster B: mid-engine rally coupé
@@ -498,6 +505,7 @@ pub const ASTER: CarModel = CarModel {
     lugs: false,
     spare: None,
     arch: Arch { gap: 0.04, lip: 0.08, out: 0.035, role: Role::Paint, flare: true },
+    exhaust: &[[0.2, 0.3, -2.07], [-0.2, 0.3, -2.07]],
 };
 
 // ================================================================== Kestrel 1600: classic RWD rally saloon
@@ -573,4 +581,5 @@ pub const KESTREL: CarModel = CarModel {
     lugs: false,
     spare: None,
     arch: Arch { gap: 0.045, lip: 0.05, out: 0.02, role: Role::Paint, flare: true },
+    exhaust: &[[-0.45, 0.24, -2.15]],
 };

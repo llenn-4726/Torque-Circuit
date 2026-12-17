@@ -6,7 +6,7 @@ use crate::ai::{road_grip, wrap_angle, AiDriver};
 use crate::cars::{all_specs, build_tuned, Handling, Levels, Livery};
 use crate::gfx::{to3, with_alpha, Batch, Billboards};
 use crate::maps::all_maps;
-use crate::physics::{Car, Input, Surface};
+use crate::physics::{Car, Gearbox, Input, Shift, Surface};
 use crate::replay::{Frame, Ghost, LapRecorder, Recording, ReplayCar, ReplayFile, MAX_RECORDING, REPLAY_VERSION, SAMPLE_EVERY};
 use crate::track::{Layout, Rng, TrackPos, CHECKPOINTS};
 use crate::world::{body_matrix, draw_car, dust_color, grid_slot, CarPose, Cockpit, World, RAIL_GAP};
@@ -272,6 +272,7 @@ pub struct Entrant {
     pub ground: (f32, f32, f32),
     last_skid: [Option<Vec2>; 2],
     smoke_acc: f32,
+    exhaust_acc: f32,
     pub net: Option<NetState>,
     /// remote car: its last states, oldest first
     pub snaps: VecDeque<NetState>,
@@ -336,6 +337,10 @@ pub enum RaceEvent {
     Finish { entrant: usize, time: f32 },
     /// a hit, with its strength 0..1
     Hit(f32),
+    /// the player's gearbox: a gear went in, or would not
+    Shift(Shift),
+    /// a bang in the player's exhaust, with its strength 0..1
+    Backfire(f32),
 }
 
 pub struct Race {
@@ -413,6 +418,7 @@ impl Race {
             let mut car = Car::new(pos, world.track.heading_at(idx), params.clone());
             // the AI brakes like a driver with anti-lock brakes; the player only with the assist
             car.abs = e.driver != Driver::Player || setup.opts.abs;
+            car.gearbox = Some(Gearbox::new(gear_speed(&params), e.driver == Driver::Player && setup.handling.manual));
             if setup.opts.rolling {
                 car.vel = car.forward() * ROLLING_SPEED * 0.8;
             }
@@ -441,6 +447,7 @@ impl Race {
                 ground: world.track.tilt(pos, car_heading(&world, idx), &tp),
                 last_skid: [None, None],
                 smoke_acc: 0.0,
+                exhaust_acc: 0.0,
                 snaps: VecDeque::new(),
                 clock_offset: None,
                 net: if e.driver == Driver::Remote { Some(NetState { pos, heading: car_heading(&world, idx), progress: tp.index as f32 / world.track.len() as f32 - 1.0, ..Default::default() }) } else { None },
@@ -495,7 +502,7 @@ impl Race {
             accumulator: 0.0,
             particles: Vec::new(),
             skids: VecDeque::new(),
-            max_particles: [250, 500, 800][setup.quality.min(2)],
+            max_particles: [400, 900, 1500][setup.quality.min(2)],
             rng: Rng(0xBADC_0FFE),
             lights_shown: 0,
         }
@@ -557,6 +564,15 @@ impl Race {
         self.standings().iter().position(|&i| i == entrant).unwrap_or(0) + 1
     }
 
+    /// The player changes gear (manual gearbox): +1 up, -1 down.
+    pub fn shift(&mut self, dir: i32) {
+        if let Some(p) = self.player {
+            if dir != 0 && self.started() {
+                self.entrants[p].car.shift(dir);
+            }
+        }
+    }
+
     /// Puts a car back on the road at its last checkpoint.
     pub fn respawn(&mut self, i: usize) {
         let n = self.n();
@@ -565,8 +581,10 @@ impl Race {
         let pos = self.world.track.lateral(idx, e.ai.lane);
         let params = e.car.params.clone();
         let abs = e.car.abs;
+        let manual = e.car.gearbox.as_ref().is_some_and(|g| g.manual);
         e.car = Car::new(pos, self.world.track.heading_at(idx), params);
         e.car.abs = abs;
+        e.car.gearbox = Some(Gearbox::new(gear_speed(&e.car.params), manual));
         e.tp = self.world.track.locate(pos);
         e.last_skid = [None, None];
         e.stuck = 0.0;
@@ -1162,10 +1180,14 @@ impl Race {
             let dusty = e.off_road || loose_road;
             // spray behind the wheels on a wet road
             let spray = !dusty && self.weather.wet > 0.15 && speed > 8.0;
+            // a real drift (the car sideways and fast) fills the air
+            let drifting = !dusty && speed > 8.0 && e.car.slip_angle().abs() > 0.25 && slide > 0.3;
             let rate = if dusty {
                 (speed / 30.0).min(1.0) * 18.0 + intensity * 30.0
             } else if spray {
                 intensity * 45.0 + self.weather.wet * (speed / 25.0).min(1.0) * 14.0
+            } else if drifting {
+                intensity * 75.0
             } else {
                 intensity * 45.0
             };
@@ -1182,11 +1204,76 @@ impl Race {
                         pos: vec3(w.x + r.range(-0.25, 0.25), e.ground.0 + 0.3, w.y + r.range(-0.25, 0.25)),
                         vel: vec3(e.car.vel.x * 0.2 + r.range(-0.8, 0.8), r.range(0.4, 1.2), e.car.vel.y * 0.2 + r.range(-0.8, 0.8)),
                         age: 0.0,
-                        life: r.range(1.0, 2.0),
+                        life: if drifting { r.range(2.0, 3.4) } else { r.range(1.0, 2.0) },
                         size0: 0.5,
-                        size1: r.range(2.6, 4.0),
+                        size1: if drifting { r.range(3.8, 5.6) } else { r.range(2.6, 4.0) },
                         color,
                     });
+                }
+            }
+
+            // the exhaust: a light haze, thicker under load at low speed; bangs and flames off the throttle
+            let model = spec.model;
+            let fwd = e.car.forward();
+            let left = e.car.left();
+            let at = |t: &[f32; 3]| {
+                let q = e.car.pos + left * t[0] + fwd * t[2];
+                vec3(q.x, e.ground.0 + t[1], q.y)
+            };
+            let (rpm, crackle) = e.car.gearbox.as_ref().map_or((0.3, 0.0), |g| (g.rpm, g.crackle));
+            let load = e.car.throttle;
+            let puff = 5.0 + load * 22.0 * (1.0 - (speed / 30.0).min(1.0)) + rpm * 6.0;
+            e.exhaust_acc += puff * dt;
+            let back = vec3(-fwd.x, 0.0, -fwd.y);
+            while e.exhaust_acc >= 1.0 {
+                e.exhaust_acc -= 1.0;
+                for t in model.exhaust {
+                    if self.particles.len() >= self.max_particles {
+                        break;
+                    }
+                    let r = &mut self.rng;
+                    let shade = 0.55 - load * 0.2;
+                    self.particles.push(Particle {
+                        pos: at(t),
+                        vel: vec3(e.car.vel.x * 0.85, r.range(0.2, 0.6), e.car.vel.y * 0.85) + back * r.range(1.5, 3.0),
+                        age: 0.0,
+                        life: r.range(0.5, 1.1),
+                        size0: 0.12,
+                        size1: r.range(0.7, 1.1) + load * 0.5,
+                        color: Color::new(shade, shade, shade + 0.03, 0.10 + load * 0.16),
+                    });
+                }
+            }
+            let shifted = e.car.gearbox.as_mut().and_then(|g| g.shifted.take());
+            let mut bang = 0.0f32;
+            if crackle > 0.0 && self.rng.next() < dt * 9.0 {
+                bang = 0.4 + self.rng.next() * 0.5;
+            }
+            if shifted == Some(Shift::Up) && rpm > 0.75 && load > 0.5 && self.rng.next() < 0.5 {
+                bang = bang.max(0.5);
+            }
+            if bang > 0.0 {
+                for t in model.exhaust {
+                    for _ in 0..4 {
+                        let r = &mut self.rng;
+                        self.particles.push(Particle {
+                            pos: at(t) + back * r.range(0.0, 0.25),
+                            vel: vec3(e.car.vel.x, 0.0, e.car.vel.y) + back * r.range(3.0, 6.0) + vec3(r.range(-0.4, 0.4), r.range(0.0, 0.5), r.range(-0.4, 0.4)),
+                            age: 0.0,
+                            life: r.range(0.06, 0.14),
+                            size0: 0.35 * bang + 0.1,
+                            size1: 0.15,
+                            color: Color::new(1.0, r.range(0.45, 0.7), 0.15, 0.95),
+                        });
+                    }
+                }
+            }
+            if Some(i) == self.player {
+                if let Some(s) = shifted {
+                    self.events.push(RaceEvent::Shift(s));
+                }
+                if bang > 0.0 {
+                    self.events.push(RaceEvent::Backfire(bang));
                 }
             }
         }
@@ -1443,6 +1530,11 @@ impl Race {
 
 fn car_heading(world: &World, idx: usize) -> f32 {
     world.track.heading_at(idx)
+}
+
+/// Speed the gearbox is laid out for: what the power could reach against the drag alone.
+fn gear_speed(p: &crate::physics::CarParams) -> f32 {
+    (p.power / p.drag).cbrt()
 }
 
 /// Gear (1..6) and rev bar (0..1) shown on the speedometer.
