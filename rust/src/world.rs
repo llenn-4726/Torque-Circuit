@@ -92,6 +92,8 @@ pub struct CarPose {
     pub pitch: f32,
     pub wheel_spin: f32,
     pub braking: bool,
+    /// seen from the driver's seat: no cabin, an interior with the wheel and the arms
+    pub interior: bool,
 }
 
 impl World {
@@ -806,6 +808,8 @@ struct LoftStyle {
     stripes: Option<((f32, f32), Color)>,
     /// a band along the lower sides, from one fraction of their height to another
     band: Option<((f32, f32), Color)>,
+    /// no top between these two z (front, back): the cabin seen from inside
+    open: Option<(f32, f32)>,
 }
 
 /// Normal of a quad from its diagonals, turned to the side of `hint`.
@@ -874,7 +878,15 @@ fn loft(b: &mut Batch, m: &Mat4, st: &[Station], style: &LoftStyle) {
                 }
             }
         }
+        if let Some(u) = style.under {
+            let cu = lit(u, Vec3::NEG_Y);
+            b.quad([tp(p(k, 0, 1.0)), tp(p(k, 0, -1.0)), tp(p(k + 1, 0, -1.0)), tp(p(k + 1, 0, 1.0))], cu);
+        }
         // the top, in strips across when it carries stripes
+        let mid_z = (st[k].z + st[k + 1].z) * 0.5;
+        if style.open.is_some_and(|(front, back)| mid_z < front && mid_z > back) {
+            continue;
+        }
         let steep = (st[k + 1].y[2] - st[k].y[2]).abs() > (st[k].z - st[k + 1].z) * 0.35;
         let c = if steep { style.steep } else { style.flat };
         let (nf, nb) = (front(2), back(2));
@@ -909,10 +921,6 @@ fn loft(b: &mut Batch, m: &Mat4, st: &[Station], style: &LoftStyle) {
                 [tp(p(k, 2, 1.0)), tp(p(k, 2, -1.0)), tp(p(k + 1, 2, -1.0)), tp(p(k + 1, 2, 1.0))],
                 [lit(c, nf), lit(c, nf), lit(c, nb), lit(c, nb)],
             ),
-        }
-        if let Some(u) = style.under {
-            let cu = lit(u, Vec3::NEG_Y);
-            b.quad([tp(p(k, 0, 1.0)), tp(p(k, 0, -1.0)), tp(p(k + 1, 0, -1.0)), tp(p(k + 1, 0, 1.0))], cu);
         }
     }
     // the ends
@@ -1015,10 +1023,134 @@ impl RimStyle {
     }
 }
 
+/// The car on the ground, leaning with it.
+fn base_matrix(pose: &CarPose) -> Mat4 {
+    Mat4::from_translation(to3(pose.pos, pose.y)) * Mat4::from_rotation_y(pose.heading) * Mat4::from_rotation_x(pose.ground_pitch) * Mat4::from_rotation_z(pose.ground_roll)
+}
+
+/// The body's frame: the base, rolled and pitched around a pivot at axle height.
+pub fn body_matrix(spec: &CarSpec, pose: &CarPose) -> Mat4 {
+    let pivot = spec.wheel_radius + 0.15;
+    base_matrix(pose) * Mat4::from_translation(vec3(0.0, pivot, 0.0)) * Mat4::from_rotation_z(pose.roll) * Mat4::from_rotation_x(pose.pitch) * Mat4::from_translation(vec3(0.0, -pivot, 0.0))
+}
+
+/// The driver's cockpit, in car space: eyes, steering wheel centre, seat side.
+pub struct Cockpit {
+    pub eye: Vec3,
+    pub wheel: Vec3,
+    /// windscreen: bottom and top corners (z, y, half width)
+    screen: [(f32, f32, f32); 2],
+    /// height of the window sills, half width of the cabin there
+    sill: (f32, f32),
+}
+
+impl Cockpit {
+    pub fn of(spec: &CarSpec) -> Cockpit {
+        let m = spec.model;
+        let (c0, c1) = (m.cabin[0], m.cabin[1]);
+        let roof = m.cabin.iter().map(|s| s.y[2]).fold(0.0, f32::max);
+        // left-hand drive: the seat on the left (+x)
+        let seat = (c1.w[1] * 0.46).max(0.3);
+        let eye = vec3(seat, roof - 0.2, c1.z - 0.55);
+        let wheel = vec3(seat, eye.y - 0.4, eye.z + 0.62);
+        Cockpit { eye, wheel, screen: [(c0.z, c0.y[2], c0.w[2]), (c1.z, c1.y[2], c1.w[2])], sill: (c1.y[0], c1.w[0]) }
+    }
+}
+
+/// A rod from `a` to `c` (a tube of the cage, a pillar, an arm), square in section.
+fn limb(b: &mut Batch, m: &Mat4, a: Vec3, c: Vec3, thick: f32, col: Color) {
+    let d = c - a;
+    let len = d.length();
+    if len < 1e-4 {
+        return;
+    }
+    let z = d / len;
+    let up = if z.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let x = up.cross(z).normalize();
+    let y = z.cross(x);
+    let frame = *m * Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), ((a + c) * 0.5).extend(1.0));
+    b.cube(&frame, Vec3::ZERO, vec3(thick, thick, len), col, false);
+}
+
+/// Steering wheel turns per radian of front wheel angle.
+const WHEEL_RATIO: f32 = 5.0;
+
+/// The inside of the cabin as the driver sees it: dashboard, pillars, roof,
+/// a roll cage, the steering wheel turning with the front wheels, and the
+/// driver's arms and gloves on it.
+fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, pal: &Palette, steer: f32) {
+    let k = Cockpit::of(spec);
+    let [(z0, y0, w0), (z1, y1, w1)] = k.screen;
+    let (ys, ws) = k.sill;
+    let trim = Color::new(0.13, 0.13, 0.15, 1.0);
+    let dash_c = Color::new(0.2, 0.2, 0.22, 1.0);
+    let cage = Color::new(0.62, 0.64, 0.68, 1.0);
+    // dashboard under the windscreen, a binnacle and two dials before the driver
+    let dz = z0 - 0.04;
+    b.cube(body, vec3(0.0, y0 - 0.12, dz - 0.25), vec3(2.0 * w0, 0.3, 0.5), dash_c, false);
+    b.cube(body, vec3(k.wheel.x, y0 + 0.07, dz - 0.42), vec3(0.42, 0.1, 0.18), Color::new(0.05, 0.05, 0.06, 1.0), false);
+    for dx in [-0.09f32, 0.09] {
+        b.cube(body, vec3(k.wheel.x + dx, y0 + 0.07, dz - 0.512), vec3(0.1, 0.07, 0.004), Color::new(0.2, 0.21, 0.23, 1.0), true);
+        b.cube(body, vec3(k.wheel.x + dx + 0.02, y0 + 0.08, dz - 0.515), vec3(0.04, 0.006, 0.004), Color::new(1.0, 0.45, 0.1, 1.0), true);
+    }
+    // pillars, header, roof lining, window sills, inner mirror
+    for side in [1.0f32, -1.0] {
+        limb(b, body, vec3(side * w0, y0, z0), vec3(side * w1, y1, z1), 0.08, trim);
+        limb(b, body, vec3(side * (ws - 0.02), ys, z0), vec3(side * (ws - 0.02), ys, k.eye.z - 0.9), 0.07, trim);
+        // the cage: a bar along each pillar and a door bar
+        limb(b, body, vec3(side * (w0 - 0.07), y0 - 0.05, z0 - 0.1), vec3(side * (w1 - 0.06), y1 - 0.06, z1 - 0.06), 0.045, cage);
+        limb(b, body, vec3(side * (ws - 0.1), ys - 0.25, z0 - 0.2), vec3(side * (ws - 0.1), ys - 0.02, k.eye.z - 0.6), 0.045, cage);
+    }
+    limb(b, body, vec3(w1, y1, z1), vec3(-w1, y1, z1), 0.06, trim);
+    limb(b, body, vec3(w1 - 0.06, y1 - 0.04, z1 - 0.1), vec3(-(w1 - 0.06), y1 - 0.04, z1 - 0.1), 0.04, cage);
+    let lining = Color::new(0.22, 0.22, 0.24, 1.0);
+    let roof = |x: f32, z: f32| body.transform_point3(vec3(x, y1 - 0.01, z));
+    b.quad([roof(w1, z1), roof(-w1, z1), roof(-w1, z1 - 1.6), roof(w1, z1 - 1.6)], b.light.shade(lining, body.transform_vector3(Vec3::NEG_Y).normalize()));
+    b.cube(body, vec3(0.0, y1 - 0.08, z1 - 0.05), vec3(0.2, 0.055, 0.02), Color::new(0.05, 0.05, 0.06, 1.0), false);
+    b.cube(body, vec3(0.0, y1 - 0.08, z1 - 0.062), vec3(0.18, 0.04, 0.004), Color::new(0.45, 0.5, 0.58, 1.0), true);
+    // steering wheel, tilted back to the driver; it turns with the front wheels
+    let tilt = 0.5;
+    let wheel_frame = |angle: f32| *body * Mat4::from_translation(k.wheel) * Mat4::from_rotation_x(-tilt) * Mat4::from_rotation_z(angle);
+    let turn = -steer * WHEEL_RATIO;
+    let wm = wheel_frame(turn);
+    let r = 0.17;
+    let grip = Color::new(0.06, 0.06, 0.07, 1.0);
+    let n = 22;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * TAU;
+        let seg = wm * Mat4::from_rotation_z(a) * Mat4::from_translation(vec3(r, 0.0, 0.0));
+        b.cube(&seg, Vec3::ZERO, vec3(0.032, TAU * r / n as f32 * 1.15, 0.036), grip, false);
+    }
+    for a in [0.0f32, PI, -FRAC_PI_2] {
+        let spoke = wm * Mat4::from_rotation_z(a) * Mat4::from_translation(vec3(r * 0.5, 0.0, 0.0));
+        b.cube(&spoke, Vec3::ZERO, vec3(r, 0.04, 0.02), Color::new(0.3, 0.3, 0.33, 1.0), false);
+    }
+    b.cube(&wm, vec3(0.0, 0.0, 0.01), vec3(0.09, 0.09, 0.04), Color::new(0.1, 0.1, 0.11, 1.0), false);
+    // the yellow mark at the top shows where straight ahead is
+    b.cube(&wm, vec3(0.0, r, -0.005), vec3(0.03, 0.04, 0.04), Color::new(1.0, 0.8, 0.1, 1.0), false);
+    // steering column into the dashboard
+    let col_end = vec3(k.wheel.x, y0 - 0.1, dz - 0.35);
+    limb(b, body, k.wheel + vec3(0.0, -0.02, 0.03), col_end, 0.06, dash_c);
+    // arms: hands at ten to two, following the wheel up to a quarter turn
+    let hands = wheel_frame(turn.clamp(-1.5, 1.5));
+    let suit = Color::new(0.15 + pal.body.r * 0.45, 0.15 + pal.body.g * 0.45, 0.15 + pal.body.b * 0.45, 1.0);
+    let glove = Color::new(0.08, 0.08, 0.09, 1.0);
+    for side in [1.0f32, -1.0] {
+        let a = FRAC_PI_2 + side * 1.0;
+        let hand_l = vec3(r * a.cos(), r * a.sin(), -0.03);
+        let hand = body.inverse().transform_point3(hands.transform_point3(hand_l));
+        let shoulder = k.eye + vec3(side * 0.2, -0.3, -0.15);
+        let elbow = (shoulder + hand) * 0.5 + vec3(side * 0.1, -0.12, 0.0);
+        limb(b, body, shoulder, elbow, 0.09, suit);
+        limb(b, body, elbow, hand, 0.07, suit);
+        b.cube(&(hands * Mat4::from_translation(hand_l)), Vec3::ZERO, vec3(0.07, 0.09, 0.07), glove, false);
+    }
+}
+
 pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, paint_index: usize, livery: &Livery, pose: &CarPose, night: bool) {
     let model = spec.model;
     // the car stands on the ground and leans with it; local x is left, z forward
-    let base = Mat4::from_translation(to3(pose.pos, pose.y)) * Mat4::from_rotation_y(pose.heading) * Mat4::from_rotation_x(pose.ground_pitch) * Mat4::from_rotation_z(pose.ground_roll);
+    let base = base_matrix(pose);
     let f = vec2(pose.heading.sin(), pose.heading.cos());
     let half_len = model.half_length() + 0.1;
     let half_w = model.half_width() + 0.14;
@@ -1057,8 +1189,7 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, p
     }
 
     // body, rolled and pitched around a pivot at axle height
-    let pivot = r + 0.15;
-    let body = base * Mat4::from_translation(vec3(0.0, pivot, 0.0)) * Mat4::from_rotation_z(pose.roll) * Mat4::from_rotation_x(pose.pitch) * Mat4::from_translation(vec3(0.0, -pivot, 0.0));
+    let body = body_matrix(spec, pose);
     let paint_c = colour(Role::Paint);
     let glass = colour(Role::Glass);
     let dark = colour(Role::Dark);
@@ -1069,6 +1200,7 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, p
     let second = colour(Role::Stripe);
     let own = model.stripes.map(|s| (s, second));
     let wide = Some((model.stripes.map_or((0.1, 0.28), |s| s), second));
+    let open = pose.interior.then(|| (model.cabin[0].z + 0.05, model.cabin[model.cabin.len() - 1].z));
     let (stripes, roof, band) = match livery.design {
         1 => (None, paint_c, None),
         2 => (wide, paint_c, None),
@@ -1076,19 +1208,25 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, p
         4 => (wide, second, Some(((0.38, 0.68), second))),
         _ => (own, paint_c, None),
     };
-    loft(b, &body, model.body, &LoftStyle { lower: paint_c, upper: paint_c, flat: paint_c, steep: paint_c, cap: Some(paint_c), under: Some(dark), stripes, band });
+    loft(b, &body, model.body, &LoftStyle { lower: paint_c, upper: paint_c, flat: paint_c, steep: paint_c, cap: Some(paint_c), under: Some(dark), stripes, band, open });
     let roof_stripes = if livery.design >= 3 { None } else { stripes };
-    loft(b, &body, model.cabin, &LoftStyle { lower: glass, upper: roof, flat: roof, steep: glass, cap: Some(glass), under: None, stripes: roof_stripes, band: None });
+    if pose.interior {
+        draw_interior(b, &body, spec, &pal, pose.steer);
+    } else {
+        loft(b, &body, model.cabin, &LoftStyle { lower: glass, upper: roof, flat: roof, steep: glass, cap: Some(glass), under: None, stripes: roof_stripes, band: None, open: None });
+    }
     let seam = Color::new(0.04, 0.04, 0.05, 1.0);
     for &z in model.seams {
         side_band(b, &body, &model.body_at(z), 0, 1, 0.006, 0.004, seam);
     }
     let pillar_c = if model.pillar == Role::Paint { roof } else { colour(model.pillar) };
     let pillar = b.light.shade(pillar_c, body.transform_vector3(Vec3::Y).normalize());
-    for &z in model.pillars {
+    // from the driver's seat, no cabin and nothing on the roof
+    let roof_line = model.cabin[0].y[2] + 0.25;
+    for &z in model.pillars.iter().filter(|_| !pose.interior) {
         side_band(b, &body, &model.cabin_at(z), 0, 1, 0.05, 0.006, pillar);
     }
-    for mb in model.details {
+    for mb in model.details.iter().filter(|d| !pose.interior || d.center[1] < roof_line) {
         let (c, glow) = role_color(mb.role, &pal, pose.braking, night);
         b.cube(&body, Vec3::from(mb.center), Vec3::from(mb.size), c, glow);
     }

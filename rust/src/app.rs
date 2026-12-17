@@ -2020,6 +2020,7 @@ impl App {
 
     fn begin(&mut self, mut race: Race, record_key: String) {
         race.fov = self.profile.settings.fov;
+        race.cam_mode = self.profile.settings.camera;
         race.world.view = crate::world::VIEW_DISTANCES[self.profile.settings.view_distance.min(2)];
         let first = |id: &str| self.profile.settings.keys.get(id).and_then(|l| l.first()).map_or("—", |n| key_label(n)).to_string();
         race.key_hints = (first("camera"), first("respawn"));
@@ -2052,6 +2053,8 @@ impl App {
         if !self.paused && self.prompt.is_none() {
             if keys.camera {
                 race.cam_mode = (race.cam_mode + 1) % crate::race::CAMERA_NAMES.len();
+                // the next race starts with the same camera (saved with the profile)
+                self.profile.settings.camera = race.cam_mode;
             }
             if keys.respawn && race.started() {
                 if let Some(p) = race.player {
@@ -2773,7 +2776,28 @@ impl App {
                 None
             }
             4400 => Some("race-snow"),
-            4410 => Some("end"),
+            4410 => {
+                // from the driver's seat, on the mountain road
+                self.profile.car = 4;
+                self.solo.map = 1;
+                self.start_solo();
+                if let Some(r) = self.race.as_mut() {
+                    r.cam_mode = crate::race::COCKPIT;
+                }
+                None
+            }
+            5710 => Some("cockpit"),
+            5720 => {
+                self.profile.car = 5;
+                self.solo.map = 4;
+                self.start_solo();
+                if let Some(r) = self.race.as_mut() {
+                    r.cam_mode = crate::race::COCKPIT;
+                }
+                None
+            }
+            7020 => Some("cockpit-snow"),
+            7030 => Some("end"),
             _ => None,
         }
     }

@@ -9,7 +9,7 @@ use crate::maps::all_maps;
 use crate::physics::{Car, Input, Surface};
 use crate::replay::{Frame, Ghost, LapRecorder, Recording, MAX_RECORDING, SAMPLE_EVERY};
 use crate::track::{Layout, Rng, TrackPos, CHECKPOINTS};
-use crate::world::{draw_car, dust_color, grid_slot, CarPose, World, RAIL_GAP};
+use crate::world::{body_matrix, draw_car, dust_color, grid_slot, CarPose, Cockpit, World, RAIL_GAP};
 use macroquad::prelude::*;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -17,7 +17,9 @@ use std::f32::consts::TAU;
 pub const PHYSICS_DT: f32 = 1.0 / 240.0;
 /// Countdown length before the lights go out (s).
 pub const COUNTDOWN: f32 = 4.0;
-pub const CAMERA_NAMES: [&str; 3] = ["Poursuite", "Poursuite loin", "Capot"];
+pub const CAMERA_NAMES: [&str; 4] = ["Poursuite", "Poursuite loin", "Capot", "Cockpit"];
+/// The camera in the driver's seat.
+pub const COCKPIT: usize = 3;
 /// Prize money by finishing position (race against the AI or online).
 pub const PRIZES: [u32; 6] = [1500, 1000, 700, 450, 300, 200];
 
@@ -305,6 +307,7 @@ impl Entrant {
             pitch: self.pitch,
             wheel_spin: self.wheel_spin,
             braking: self.input.brake > 0.1 || self.input.handbrake,
+            interior: false,
         }
     }
 
@@ -1149,12 +1152,25 @@ impl Race {
         let fov = self.fov + (speed * 3.6 * 0.05).min(14.0);
         let tall = all_specs()[e.setup.car].model.deck();
         let mode = if self.player.is_none() { 1 } else { self.cam_mode };
+        let mut up = Vec3::Y;
+        let mut near = 0.3;
         let (position, target) = match mode {
             0 => (car - back * 7.5 + Vec3::Y * (2.3 + tall), car + back * 3.0 + Vec3::Y * 1.0),
             1 => (car - back * 12.0 + Vec3::Y * (4.0 + tall), car + back * 3.0 + Vec3::Y * 1.2),
+            COCKPIT => {
+                // the driver's eyes move with the body: it rolls, pitches and climbs with the car
+                let spec = &all_specs()[e.setup.car];
+                let body = body_matrix(spec, &e.pose());
+                let eye = Cockpit::of(spec).eye;
+                up = body.transform_vector3(Vec3::Y).normalize();
+                near = 0.05;
+                (body.transform_point3(eye), body.transform_point3(eye + vec3(0.0, -0.9, 10.0)))
+            }
             _ => (car + fwd * 0.4 + Vec3::Y * (tall + 0.35), car + fwd * 10.0 + Vec3::Y * (tall * 0.8)),
         };
-        self.camera = Camera3D { position, target, up: Vec3::Y, fovy: fov.to_radians(), z_near: 0.3, z_far: 3000.0, ..Default::default() };
+        // a wider view from the seat, where the cabin frames the road
+        let fov = if mode == COCKPIT { fov + 8.0 } else { fov };
+        self.camera = Camera3D { position, target, up, fovy: fov.to_radians(), z_near: near, z_far: 3000.0, ..Default::default() };
     }
 
     // ---------------------------------------------------------------- network
@@ -1239,11 +1255,13 @@ impl Race {
         self.world.draw_gantry(b, lit, green);
         let night = self.world.map.night;
         let cam = self.camera.position;
-        for e in &self.entrants {
+        let inside = if self.player.is_some() && self.cam_mode == COCKPIT { Some(self.focus()) } else { None };
+        for (i, e) in self.entrants.iter().enumerate() {
             if e.car.pos.distance_squared(vec2(cam.x, cam.z)) > 700.0 * 700.0 {
                 continue;
             }
-            draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.setup.livery, &e.pose(), night);
+            let pose = CarPose { interior: inside == Some(i), ..e.pose() };
+            draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.setup.livery, &pose, night);
         }
         // braking hint: a band across the road where braking must start
         if self.opts.markers && self.replay.is_none() {

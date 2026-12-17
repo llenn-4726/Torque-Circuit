@@ -151,6 +151,8 @@ pub struct Settings {
     pub wheel_range: f32,
     /// vibration / force feedback strength (0..1)
     pub rumble: f32,
+    /// the race camera last chosen (`race::CAMERA_NAMES`)
+    pub camera: usize,
 }
 
 /// Window sizes offered in the settings.
@@ -181,6 +183,7 @@ impl Default for Settings {
             pedals_inverted: false,
             wheel_range: 0.5,
             rumble: 0.7,
+            camera: 0,
         }
     }
 }
@@ -392,6 +395,7 @@ impl Profile {
         s.brake_axis = s.brake_axis.min(axes - 1);
         s.wheel_range = if s.wheel_range.is_finite() { s.wheel_range.clamp(0.2, 1.0) } else { 0.5 };
         s.rumble = if s.rumble.is_finite() { s.rumble.clamp(0.0, 1.0) } else { 0.7 };
+        s.camera = s.camera.min(crate::race::CAMERA_NAMES.len() - 1);
         self.name = clean_name(&self.name);
     }
 
