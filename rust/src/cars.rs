@@ -7,22 +7,31 @@ use macroquad::math::{vec2, vec3, Vec2, Vec3};
 pub const PART_COUNT: usize = 5;
 pub const MAX_LEVEL: usize = 3;
 pub const PART_NAMES: [&str; PART_COUNT] = ["Moteur", "Turbo / Transmission", "Pneus", "Freins", "Suspensions"];
+/// What each part gives, and what it costs besides the money.
 pub const PART_EFFECTS: [&str; PART_COUNT] = [
-    "+ vitesse de pointe",
-    "+ accélération",
-    "+ adhérence",
-    "- distance de freinage",
-    "+ stabilité en virage",
+    "+ vitesse de pointe   ·   - plus lourd (+20 kg par niveau)",
+    "+ accélération   ·   - plus lourd (+10 kg), patine plus facilement",
+    "+ adhérence sur le bitume   ·   - un peu de vitesse et de motricité sur la terre",
+    "- distance de freinage   ·   - un peu plus lourd (+6 kg)",
+    "+ stabilité en virage sur le bitume   ·   - moins à l'aise sur la terre",
 ];
 /// Price of levels 1, 2 and 3 of each part.
 pub const PART_PRICES: [[u32; MAX_LEVEL]; PART_COUNT] = [
     // priced by what level 3 saves per lap (balance_report in ai.rs):
-    // tyres about 2.4 s, suspension 0.9 s, engine 0.6 s, turbo 0.4 s, brakes 0.3 s
-    [500, 1200, 2600],
-    [400, 1000, 2200],
-    [700, 1600, 3400],
-    [300, 700, 1600],
-    [500, 1200, 2600],
+    // tyres the most, then suspension, engine, turbo, brakes; 17 800 $ for a full car
+    [500, 1100, 2200],
+    [400, 900, 1800],
+    [700, 1400, 2800],
+    [300, 600, 1300],
+    [500, 1100, 2200],
+];
+
+/// Chassis preparations, one per loadout: 0 is neutral.
+pub const TUNES: [&str; 3] = ["Polyvalent", "Asphalte", "Terre"];
+pub const TUNE_EFFECTS: [&str; 3] = [
+    "Réglage d'origine, bon partout",
+    "Plus bas et plus ferme : + adhérence sur le bitume, - sur la terre et l'herbe",
+    "Plus haut et plus souple : + motricité sur la terre, - adhérence sur le bitume",
 ];
 
 /// Body colours offered in the garage (RGB).
@@ -448,25 +457,56 @@ impl Default for Handling {
     }
 }
 
-/// Physics parameters of a car with its upgrades and the player's settings.
+/// Physics parameters of a car with its upgrades (neutral preparation) and the player's settings.
 pub fn build_params(spec: &CarSpec, levels: &Levels, handling: Handling) -> CarParams {
+    build_tuned(spec, levels, 0, handling)
+}
+
+/// Physics parameters with a chassis preparation (`TUNES`). Each part has a
+/// price besides the money: weight, top speed, or ease on loose ground.
+pub fn build_tuned(spec: &CarSpec, levels: &Levels, tune: usize, handling: Handling) -> CarParams {
     let mut p = spec.base.clone();
     let l = |i: usize| levels[i] as f32;
-    // engine: top speed
+    // engine: top speed, but a heavier car
     p.power *= 1.0 + 0.12 * l(0);
-    // turbo / transmission: acceleration (low-speed pull and mid-range power)
+    p.mass += 20.0 * l(0);
+    // turbo / transmission: acceleration (low-speed pull and mid-range power), a little weight
     p.max_drive *= 1.0 + 0.12 * l(1);
     p.power *= 1.0 + 0.04 * l(1);
-    // tyres: grip
+    p.mass += 10.0 * l(1);
+    // tyres: grip on paved roads; softer compounds roll harder and clog on dirt
     p.mu_front *= 1.0 + 0.05 * l(2);
     p.mu_rear *= 1.0 + 0.05 * l(2);
+    p.rolling *= 1.0 + 0.06 * l(2);
+    p.offroad -= 0.04 * l(2);
     // brakes
     p.brake_force *= 1.0 + 0.15 * l(3);
-    // suspension: less weight transfer, a little more grip in corners, more yaw stability
+    p.mass += 6.0 * l(3);
+    // suspension: less weight transfer, a little more grip in corners, more yaw
+    // stability; stiffer, so less at ease on loose ground
     p.cg_height *= 1.0 - 0.12 * l(4);
     p.mu_front *= 1.0 + 0.015 * l(4);
     p.mu_rear *= 1.0 + 0.02 * l(4);
     p.inertia *= 1.0 + 0.04 * l(4);
+    p.offroad -= 0.03 * l(4);
+    // chassis preparation
+    match tune {
+        1 => {
+            p.mu_front *= 1.03;
+            p.mu_rear *= 1.03;
+            p.cg_height *= 0.95;
+            p.offroad *= 0.5;
+        }
+        2 => {
+            p.offroad += 0.35;
+            p.mu_front *= 0.96;
+            p.mu_rear *= 0.96;
+            p.cg_height *= 1.08;
+            p.rolling *= 1.05;
+        }
+        _ => {}
+    }
+    p.offroad = p.offroad.clamp(0.0, 1.0);
     // settings: progressive steering (sensitivity 1 = sharp at speed) and assist
     p.steer_falloff *= 1.6 - 1.2 * handling.steer_sensitivity;
     p.counter_steer_assist = handling.assist;

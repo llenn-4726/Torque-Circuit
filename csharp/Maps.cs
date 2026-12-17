@@ -16,6 +16,8 @@ public sealed class MapSpec
 {
     public required string Name, Subtitle, Description;
     public required Shape Shape;
+    /// <summary>the alternative section: (from, to) angles on the shape (rad), amplitude (m), half waves</summary>
+    public (float t0, float t1, float amp, float waves) Alt;
     public float Width;
     public Surface Road, OffRoad;
     /// <summary>guard rails along both edges instead of a run-off area</summary>
@@ -37,6 +39,7 @@ public static class Maps
             Subtitle = "Asphalte · nuit",
             Description = "Un circuit rapide éclairé par des lampadaires. Bonne adhérence, herbe glissante.",
             Shape = new Shape(135f, [(38f, 2f, 0f), (24f, 3f, 0.5f + MathF.PI / 2f), (10f, 5f, 1.3f)], 1.25f),
+            Alt = (1.2f, 2.2f, 14f, 2f),
             Width = 16f,
             Road = Surface.Asphalt,
             OffRoad = Surface.Grass,
@@ -57,6 +60,7 @@ public static class Maps
             Subtitle = "Route de montagne · rails",
             Description = "Une route étroite et sinueuse entre les sapins, bordée de rails de sécurité.",
             Shape = new Shape(150f, [(30f, 3f, 0.2f), (16f, 5f, 1.1f), (6f, 8f, 0.4f)], 1.1f),
+            Alt = (3.4f, 4.4f, 8f, 2f),
             Width = 11f,
             Road = new Surface(0.97f, 1f, 0f),
             OffRoad = new Surface(0.60f, 12f, 1f),
@@ -77,6 +81,7 @@ public static class Maps
             Subtitle = "Désert · piste en terre",
             Description = "Une large piste de terre dans le désert. Ça glisse partout : le 4x4 est roi.",
             Shape = new Shape(175f, [(55f, 2f, 0.3f), (22f, 4f, 1.9f), (9f, 6f, 0.7f)], 1.35f),
+            Alt = (2.5f, 3.8f, 20f, 3f),
             Width = 20f,
             Road = new Surface(0.80f, 3f, 1f),
             OffRoad = new Surface(0.55f, 20f, 1f),

@@ -9,8 +9,9 @@
 //   hello   {name, car, color, version}        client -> host
 //   welcome {id}                               host -> client
 //   reject  {reason}                           host -> client
-//   lobby   {players: [{id,name,car,color}], map, laps}
-//   start   {players, map, laps}               host -> all
+//   lobby   {players: [{id,name,car,color}], map, laps, opts}
+//   start   {players, map, laps, opts}         host -> all
+//           opts: {layout: {reverse, width, alt}, weather, collisions}
 //   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
 //   finish  {id, time}                         host -> all (official; ignored from clients)
 //   bye     {id}
@@ -19,6 +20,10 @@
 // "ts" is the sender's race clock: the receiver plays remote cars a little
 // in the past, between two known states (see Race.cs, SampleRemote). The
 // pings measure the round trip and notice a peer that went silent.
+//
+// LAN search over UDP (port DiscoveryPort), JSON tagged by "t" as well:
+//   find {version}                              player -> broadcast
+//   game {name, port, players, map, racing, version}   host -> player
 
 using System.Collections.Concurrent;
 using System.Net;
@@ -33,14 +38,62 @@ namespace TorqueCircuit;
 
 public sealed record PlayerInfo(byte Id, string Name, int Car, int Color);
 
+/// <summary>What the host chose besides the circuit and the laps. Weather: index in Race.Weathers.</summary>
+public record struct NetOptions(Layout Layout, int Weather, bool Collisions)
+{
+    public NetOptions() : this(new Layout(), 0, true) { }
+
+    public readonly void Write(Utf8JsonWriter w)
+    {
+        w.WriteStartObject("opts");
+        w.WriteStartObject("layout");
+        w.WriteBoolean("reverse", Layout.Reverse); w.WriteNumber("width", Layout.Width); w.WriteBoolean("alt", Layout.Alt);
+        w.WriteEndObject();
+        w.WriteNumber("weather", Weather); w.WriteBoolean("collisions", Collisions);
+        w.WriteEndObject();
+    }
+
+    /// <summary>Like serde's defaults: a missing object or field keeps its default.</summary>
+    public static NetOptions Read(JsonElement parent)
+    {
+        var o = new NetOptions();
+        if (!parent.TryGetProperty("opts", out var e) || e.ValueKind != JsonValueKind.Object) return o;
+        if (e.TryGetProperty("layout", out var l) && l.ValueKind == JsonValueKind.Object)
+        {
+            var lay = new Layout();
+            if (l.TryGetProperty("reverse", out var r)) lay.Reverse = r.GetBoolean();
+            if (l.TryGetProperty("width", out var wd)) lay.Width = wd.GetInt32();
+            if (l.TryGetProperty("alt", out var a)) lay.Alt = a.GetBoolean();
+            o.Layout = lay;
+        }
+        if (e.TryGetProperty("weather", out var we)) o.Weather = we.GetInt32();
+        if (e.TryGetProperty("collisions", out var c)) o.Collisions = c.GetBoolean();
+        return o;
+    }
+
+    public readonly string ToJson()
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            Write(w);
+            w.WriteEndObject();
+        }
+        string text = Encoding.UTF8.GetString(ms.ToArray());
+        // just the options object, as serde prints NetOptions alone
+        return text["{\"opts\":".Length..^1];
+    }
+}
+
 /// <summary>A network message (one JSON text frame).</summary>
 public abstract record Msg
 {
     public sealed record Hello(string Name, int Car, int Color, uint Version) : Msg;
     public sealed record Welcome(byte Id) : Msg;
     public sealed record Reject(string Reason) : Msg;
-    public sealed record Lobby(List<PlayerInfo> Players, int Map, int Laps) : Msg;
-    public sealed record Start(List<PlayerInfo> Players, int Map, int Laps) : Msg;
+    public sealed record Lobby(List<PlayerInfo> Players, int Map, int Laps, NetOptions Opts) : Msg;
+    public sealed record Start(List<PlayerInfo> Players, int Map, int Laps, NetOptions Opts) : Msg;
     public sealed record State(byte Id, float X, float Z, float H, float Vx, float Vz, float Yaw, float Steer, float Cp, bool Brake, float Slide, float Ts) : Msg;
     public sealed record Finish(byte Id, float Time) : Msg;
     public sealed record Bye(byte Id) : Msg;
@@ -62,8 +115,8 @@ public abstract record Msg
                     break;
                 case Welcome m: w.WriteString("t", "welcome"); w.WriteNumber("id", m.Id); break;
                 case Reject m: w.WriteString("t", "reject"); w.WriteString("reason", m.Reason); break;
-                case Lobby m: w.WriteString("t", "lobby"); WritePlayers(w, m.Players); w.WriteNumber("map", m.Map); w.WriteNumber("laps", m.Laps); break;
-                case Start m: w.WriteString("t", "start"); WritePlayers(w, m.Players); w.WriteNumber("map", m.Map); w.WriteNumber("laps", m.Laps); break;
+                case Lobby m: w.WriteString("t", "lobby"); WritePlayers(w, m.Players); w.WriteNumber("map", m.Map); w.WriteNumber("laps", m.Laps); m.Opts.Write(w); break;
+                case Start m: w.WriteString("t", "start"); WritePlayers(w, m.Players); w.WriteNumber("map", m.Map); w.WriteNumber("laps", m.Laps); m.Opts.Write(w); break;
                 case State m:
                     w.WriteString("t", "state"); w.WriteNumber("id", m.Id);
                     F(w, "x", m.X); F(w, "z", m.Z); F(w, "h", m.H); F(w, "vx", m.Vx); F(w, "vz", m.Vz);
@@ -112,8 +165,8 @@ public abstract record Msg
                 "hello" => new Hello(Str("name"), Int("car"), Int("color"), o.GetProperty("version").GetUInt32()),
                 "welcome" => new Welcome(Id()),
                 "reject" => new Reject(Str("reason")),
-                "lobby" => new Lobby(Pl(), Int("map"), Int("laps")),
-                "start" => new Start(Pl(), Int("map"), Int("laps")),
+                "lobby" => new Lobby(Pl(), Int("map"), Int("laps"), NetOptions.Read(o)),
+                "start" => new Start(Pl(), Int("map"), Int("laps"), NetOptions.Read(o)),
                 "state" => new State(Id(), Fl("x"), Fl("z"), Fl("h"), Fl("vx"), Fl("vz"), Fl("yaw"), Fl("steer"), Fl("cp"), o.GetProperty("brake").GetBoolean(), Fl("slide"),
                     // "ts" may be missing, like serde's default
                     o.TryGetProperty("ts", out var ts) ? ts.GetSingle() : 0f),
@@ -135,8 +188,8 @@ public abstract record Msg
 public abstract record NetEvent
 {
     public sealed record Joined(byte Id) : NetEvent;
-    public sealed record Lobby(List<PlayerInfo> Players, int Map, int Laps) : NetEvent;
-    public sealed record Start(List<PlayerInfo> Players, int Map, int Laps) : NetEvent;
+    public sealed record Lobby(List<PlayerInfo> Players, int Map, int Laps, NetOptions Opts) : NetEvent;
+    public sealed record Start(List<PlayerInfo> Players, int Map, int Laps, NetOptions Opts) : NetEvent;
     public sealed record State(Msg.State Msg) : NetEvent;
     public sealed record Finish(byte Id, float Time) : NetEvent;
     public sealed record Left(byte Id) : NetEvent;
@@ -257,8 +310,13 @@ public abstract class Net
 {
     public const int Port = 47820;
     /// <summary>2: the host referees positions and finish times.
-    /// 3: pings, timeouts, and the sender's clock in each state.</summary>
-    public const uint Version = 3;
+    /// 3: pings, timeouts, and the sender's clock in each state.
+    /// 4: race options (layout, weather, collisions) in the lobby and start messages.</summary>
+    public const uint Version = 4;
+    /// <summary>UDP port where hosts answer "who is there?" on the local network.</summary>
+    public const int DiscoveryPort = 47821;
+    /// <summary>A player silent this long (seconds) is shown to the host as not answering.</summary>
+    public const float SilentAfter = 2f;
     public const int MaxPlayers = 6;
     /// <summary>Seconds between two pings, each way.</summary>
     public const float PingEvery = 1f;
@@ -324,8 +382,12 @@ public sealed class Host : Net
     readonly TcpListener listener;
     byte nextId = 1;
     public int Map, Laps;
+    public NetOptions Opts = new();
     public bool Racing;
     Referee? referee;
+    /// <summary>answers the LAN search (null when another host on this computer has the port)</summary>
+    readonly UdpClient? beacon;
+    readonly int port;
     readonly System.Diagnostics.Stopwatch raceStart = new();
     readonly System.Diagnostics.Stopwatch epoch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -335,6 +397,7 @@ public sealed class Host : Net
         Me = me with { Id = 0 };
         Map = map;
         Laps = laps;
+        this.port = port;
         try
         {
             listener = new TcpListener(IPAddress.Any, port);
@@ -345,6 +408,52 @@ public sealed class Host : Net
             throw new InvalidOperationException($"port {port} : {e.Message}");
         }
         _ = Task.Run(AcceptLoop);
+        try
+        {
+            var b = new UdpClient(AddressFamily.InterNetwork);
+            b.Client.Bind(new IPEndPoint(IPAddress.Any, DiscoveryPort));
+            beacon = b;
+        }
+        catch (SocketException) { beacon = null; }
+    }
+
+    /// <summary>Players that have not been heard from for a while: (id, seconds).</summary>
+    public List<(byte id, float quiet)> Silent()
+    {
+        float now = (float)epoch.Elapsed.TotalSeconds;
+        return peers.Where(p => p.Alive && p.Info is not null && now - p.Heard > SilentAfter).Select(p => (p.Info!.Id, now - p.Heard)).ToList();
+    }
+
+    /// <summary>Sends a player away (the host chose to go on without them).</summary>
+    public List<NetEvent> Kick(byte id)
+    {
+        var events = new List<NetEvent>();
+        if (peers.Find(p => p.Alive && p.Info?.Id == id) is { } peer)
+        {
+            peer.Pipe.Send(new Msg.Reject("ne répondait plus").Encode());
+            DropPeer(peer, events);
+        }
+        peers.RemoveAll(p => !p.Alive);
+        return events;
+    }
+
+    /// <summary>Answers the "who is there?" of players looking for a game.</summary>
+    void AnswerSearch()
+    {
+        if (beacon is null) return;
+        try
+        {
+            while (beacon.Available > 0)
+            {
+                var from = new IPEndPoint(IPAddress.Any, 0);
+                byte[] data = beacon.Receive(ref from);
+                if (Beacon.Decode(data) is not Beacon.Find) continue;
+                var game = new Beacon.Game(Me.Name, port, Players().Count, Map, Racing, Version);
+                byte[] text = Encoding.UTF8.GetBytes(game.Encode());
+                beacon.Send(text, text.Length, from);
+            }
+        }
+        catch (SocketException) { }
     }
 
     async Task AcceptLoop()
@@ -421,15 +530,15 @@ public sealed class Host : Net
             if (p.Alive && p.Info is { } info && info.Id != except) p.Pipe.Send(text);
     }
 
-    public void SendLobby() => Broadcast(new Msg.Lobby(Players(), Map, Laps), null);
+    public void SendLobby() => Broadcast(new Msg.Lobby(Players(), Map, Laps, Opts), null);
 
     public void StartRace()
     {
         Racing = true;
         var players = Players();
-        referee = new Referee(Map, Laps, players);
+        referee = new Referee(Map, Opts.Layout, Laps, players);
         raceStart.Restart();
-        Broadcast(new Msg.Start(players, Map, Laps), null);
+        Broadcast(new Msg.Start(players, Map, Laps, Opts), null);
     }
 
     /// <summary>Back to the lobby after a race: new players may join again.</summary>
@@ -456,6 +565,7 @@ public sealed class Host : Net
     {
         var events = new List<NetEvent>();
         float now = (float)epoch.Elapsed.TotalSeconds;
+        AnswerSearch();
         while (newPeers.TryDequeue(out var pipe)) peers.Add(new Peer(pipe, now));
         bool lobbyChanged = false;
         foreach (var peer in peers)
@@ -551,7 +661,7 @@ public sealed class Host : Net
         }
         peers.RemoveAll(p => !p.Alive);
         if (lobbyChanged && !Racing) SendLobby();
-        if (lobbyChanged) events.Add(new NetEvent.Lobby(Players(), Map, Laps));
+        if (lobbyChanged) events.Add(new NetEvent.Lobby(Players(), Map, Laps, Opts));
         return events;
     }
 
@@ -562,6 +672,7 @@ public sealed class Host : Net
         foreach (var p in peers) p.Pipe.Close();
         peers.Clear();
         listener.Stop();
+        beacon?.Dispose();
     }
 }
 
@@ -648,8 +759,8 @@ public sealed class Client : Net
                     closed = true;
                     events.Add(new NetEvent.Rejected(r.Reason));
                     return events;
-                case Msg.Lobby l: events.Add(new NetEvent.Lobby(l.Players, l.Map, l.Laps)); break;
-                case Msg.Start s: events.Add(new NetEvent.Start(s.Players, s.Map, s.Laps)); break;
+                case Msg.Lobby l: events.Add(new NetEvent.Lobby(l.Players, l.Map, l.Laps, l.Opts)); break;
+                case Msg.Start s: events.Add(new NetEvent.Start(s.Players, s.Map, s.Laps, s.Opts)); break;
                 case Msg.State s: events.Add(new NetEvent.State(s)); break;
                 case Msg.Finish f: events.Add(new NetEvent.Finish(f.Id, f.Time)); break;
                 case Msg.Bye b: events.Add(new NetEvent.Left(b.Id)); break;
@@ -674,4 +785,109 @@ public sealed class Client : Net
     public override void Send(Msg m) => pipe.Send(m.Encode());
 
     public override void Close() => pipe.Close();
+}
+
+/// <summary>The LAN search, over UDP (JSON tagged by "t" like the game messages).</summary>
+public abstract record Beacon
+{
+    /// <summary>a player looking for games</summary>
+    public sealed record Find(uint Version) : Beacon;
+    /// <summary>a host's answer</summary>
+    public sealed record Game(string Name, int Port, int Players, int Map, bool Racing, uint Version) : Beacon;
+
+    public string Encode()
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            w.WriteStartObject();
+            switch (this)
+            {
+                case Find f: w.WriteString("t", "find"); w.WriteNumber("version", f.Version); break;
+                case Game g:
+                    w.WriteString("t", "game"); w.WriteString("name", g.Name); w.WriteNumber("port", g.Port); w.WriteNumber("players", g.Players);
+                    w.WriteNumber("map", g.Map); w.WriteBoolean("racing", g.Racing); w.WriteNumber("version", g.Version);
+                    break;
+            }
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    public static Beacon? Decode(byte[] data)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var o = doc.RootElement;
+            return o.GetProperty("t").GetString() switch
+            {
+                "find" => new Find(o.GetProperty("version").GetUInt32()),
+                "game" => new Game(o.GetProperty("name").GetString() ?? "", o.GetProperty("port").GetInt32(), o.GetProperty("players").GetInt32(),
+                    o.GetProperty("map").GetInt32(), o.GetProperty("racing").GetBoolean(), o.GetProperty("version").GetUInt32()),
+                _ => null,
+            };
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or FormatException or InvalidOperationException) { return null; }
+    }
+}
+
+/// <summary>A game found on the local network. Addr: address to join ("192.168.1.20:47820").</summary>
+public sealed record LanGame(string Addr, string Name, int Players, int Map, bool Racing, uint Version, float Seen);
+
+/// <summary>Looks for games on the local network: asks every second, keeps the answers
+/// heard in the last 4 seconds.</summary>
+public sealed class Finder : IDisposable
+{
+    readonly UdpClient? sock;
+    float? asked;
+    public List<LanGame> Games = [];
+    readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    /// <summary>where to ask: the broadcast address, and this computer</summary>
+    static readonly IPEndPoint[] Targets = [new(IPAddress.Broadcast, Net.DiscoveryPort), new(IPAddress.Loopback, Net.DiscoveryPort)];
+
+    public Finder()
+    {
+        try
+        {
+            sock = new UdpClient(new IPEndPoint(IPAddress.Any, 0)) { EnableBroadcast = true };
+        }
+        catch (SocketException) { sock = null; }
+    }
+
+    public void Poll()
+    {
+        if (sock is null) return;
+        float now = (float)clock.Elapsed.TotalSeconds;
+        try
+        {
+            if (asked is not float t || now - t >= 1f)
+            {
+                asked = now;
+                byte[] text = Encoding.UTF8.GetBytes(new Beacon.Find(Net.Version).Encode());
+                foreach (var target in Targets)
+                {
+                    try { sock.Send(text, text.Length, target); }
+                    catch (SocketException) { }
+                }
+            }
+            while (sock.Available > 0)
+            {
+                var from = new IPEndPoint(IPAddress.Any, 0);
+                byte[] data = sock.Receive(ref from);
+                if (Beacon.Decode(data) is not Beacon.Game g) continue;
+                string addr = $"{from.Address}:{g.Port}";
+                var game = new LanGame(addr, Profile.CleanName(g.Name), g.Players, Math.Clamp(g.Map, 0, 2), g.Racing, g.Version, now);
+                int k = Games.FindIndex(x => x.Addr == addr);
+                if (k >= 0) Games[k] = game; else Games.Add(game);
+            }
+        }
+        catch (SocketException) { }
+        // the same game may answer on loopback and on the LAN address: keep one
+        Games.RemoveAll(g => now - g.Seen >= 4f);
+        var seen = new HashSet<(string, string, int)>();
+        Games = Games.Where(g => seen.Add((g.Name, g.Addr[(g.Addr.LastIndexOf(':') + 1)..], g.Players))).ToList();
+    }
+
+    public void Dispose() => sock?.Dispose();
 }

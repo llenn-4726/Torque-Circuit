@@ -167,6 +167,53 @@ public sealed class Controls
         return null;
     }
 
+    /// <summary>Raw axes a steering wheel and its pedals may use: raylib's gamepad axes, in the
+    /// order of the Rust port's list.</summary>
+    public static readonly (string label, GamepadAxis axis)[] Axes =
+    [
+        ("Axe 1 (stick gauche X)", GamepadAxis.LeftX),
+        ("Axe 2 (stick gauche Y)", GamepadAxis.LeftY),
+        ("Axe 3 (stick droit X)", GamepadAxis.RightX),
+        ("Axe 4 (stick droit Y)", GamepadAxis.RightY),
+        ("Axe 5 (gâchette gauche)", GamepadAxis.LeftTrigger),
+        ("Axe 6 (gâchette droite)", GamepadAxis.RightTrigger),
+    ];
+
+    /// <summary>A pedal from its raw axis (-1..1): 0 at rest, 1 pressed.</summary>
+    public static float Pedal(float v, bool inverted)
+    {
+        float p = inverted ? (1f - v) * 0.5f : (v + 1f) * 0.5f;
+        return p < 0.03f ? 0f : MathF.Min(p, 1f);
+    }
+
+    /// <summary>Steering from a wheel's raw axis (-1..1 over its whole travel): full lock at range of it.</summary>
+    public static float WheelSteer(float v, float range) => MathF.Abs(v) < 0.01f ? 0f : Math.Clamp(v / MathF.Max(range, 0.05f), -1f, 1f);
+
+    /// <summary>raw values of Axes (shown in the settings, to set up a wheel)</summary>
+    public readonly float[] AxisValues = new float[6];
+    (float strong, float weak) rumbleNow;
+
+    /// <summary>Vibration, 0..1 for each motor (the strong one for knocks and rough
+    /// ground, the weak one for the tyres); sent only when it changes.</summary>
+    public void SetRumble(float strong, float weak)
+    {
+        if (!PadConnected) return;
+        strong = Math.Clamp(strong, 0f, 1f);
+        weak = Math.Clamp(weak, 0f, 1f);
+        bool changed = MathF.Abs(strong - rumbleNow.strong) > 0.02f || MathF.Abs(weak - rumbleNow.weak) > 0.02f
+            || (strong == 0f && rumbleNow.strong != 0f) || (weak == 0f && rumbleNow.weak != 0f);
+        // raylib plays a vibration for a while: renew it before it runs out
+        rumbleAge += GetFrameTime();
+        if (!changed && (rumbleAge < 0.2f || (strong == 0f && weak == 0f))) return;
+        rumbleAge = 0f;
+        rumbleNow = (strong, weak);
+        SetGamepadVibration(0, strong, weak, 0.3f);
+    }
+
+    float rumbleAge;
+
+    public bool HasRumble => PadConnected;
+
     /// <summary>Gamepad stick response: 0.5 is linear, lower is softer near the centre, higher sharper.</summary>
     public static float StickCurve(float x, float sensitivity)
     {
@@ -197,9 +244,10 @@ public sealed class Controls
     // raylib reports a trigger as 0 (half-pressed) until it is first moved: ignore it until then
     bool rtSeen, ltSeen;
 
-    /// <summary>Reads the gamepad; call once at the start of each frame.</summary>
-    public void Poll(float deadzone, float sensitivity)
+    /// <summary>Reads the gamepad (or wheel); call once at the start of each frame.</summary>
+    public void Poll(Settings st)
     {
+        float deadzone = st.Deadzone, sensitivity = st.PadSensitivity;
         padNav = default;
         padKeys = default;
         PadConnected = IsGamepadAvailable(0);
@@ -222,14 +270,25 @@ public sealed class Controls
         float x = GetGamepadAxisMovement(0, GamepadAxis.LeftX);
         // raylib's stick Y grows downward
         float y = -GetGamepadAxisMovement(0, GamepadAxis.LeftY);
-        float pastDeadzone = MathF.Abs(x) < deadzone ? 0f : (MathF.Abs(x) - deadzone) / (1f - deadzone) * MathF.Sign(x);
-        padSteer = StickCurve(pastDeadzone, sensitivity);
+        for (int k = 0; k < Axes.Length; k++) AxisValues[k] = GetGamepadAxisMovement(0, Axes[k].axis);
         float rt = GetGamepadAxisMovement(0, GamepadAxis.RightTrigger);
         float lt = GetGamepadAxisMovement(0, GamepadAxis.LeftTrigger);
         rtSeen |= rt < -0.5f;
         ltSeen |= lt < -0.5f;
-        padThrottle = rtSeen ? Math.Clamp((rt + 1f) * 0.5f, 0f, 1f) : 0f;
-        padBrake = ltSeen ? Math.Clamp((lt + 1f) * 0.5f, 0f, 1f) : 0f;
+        if (st.Wheel)
+        {
+            // a wheel: raw axes, no curve; full lock at a share of the wheel's travel
+            padSteer = WheelSteer(AxisValues[Math.Clamp(st.WheelAxis, 0, 5)], st.WheelRange);
+            padThrottle = Pedal(AxisValues[Math.Clamp(st.ThrottleAxis, 0, 5)], st.PedalsInverted);
+            padBrake = Pedal(AxisValues[Math.Clamp(st.BrakeAxis, 0, 5)], st.PedalsInverted);
+        }
+        else
+        {
+            float pastDeadzone = MathF.Abs(x) < deadzone ? 0f : (MathF.Abs(x) - deadzone) / (1f - deadzone) * MathF.Sign(x);
+            padSteer = StickCurve(pastDeadzone, sensitivity);
+            padThrottle = rtSeen ? Math.Clamp((rt + 1f) * 0.5f, 0f, 1f) : 0f;
+            padBrake = ltSeen ? Math.Clamp((lt + 1f) * 0.5f, 0f, 1f) : 0f;
+        }
         padHandbrake = IsGamepadButtonDown(0, GamepadButton.RightFaceDown) || IsGamepadButtonDown(0, GamepadButton.RightTrigger1);
         // the stick also moves through menus, one step per push
         int sx = x > 0.6f ? 1 : x < -0.6f ? -1 : 0;

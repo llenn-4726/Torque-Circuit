@@ -5,6 +5,8 @@
 //! Port twin: ../csharp/Controls.cs.
 
 use crate::physics::Input;
+use crate::profile::Settings;
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, Gilrs};
 use macroquad::prelude::*;
 use std::collections::BTreeMap;
@@ -160,6 +162,28 @@ pub fn pressed_key_name() -> Option<&'static str> {
     KEYS.iter().find(|(_, _, k)| is_key_pressed(*k)).map(|(n, _, _)| *n)
 }
 
+/// Raw axes a steering wheel and its pedals may use, in the order of the C#
+/// port (raylib's gamepad axes): (label, gilrs axis).
+pub const AXES: [(&str, Axis); 6] = [
+    ("Axe 1 (stick gauche X)", Axis::LeftStickX),
+    ("Axe 2 (stick gauche Y)", Axis::LeftStickY),
+    ("Axe 3 (stick droit X)", Axis::RightStickX),
+    ("Axe 4 (stick droit Y)", Axis::RightStickY),
+    ("Axe 5 (gâchette gauche)", Axis::LeftZ),
+    ("Axe 6 (gâchette droite)", Axis::RightZ),
+];
+
+/// A pedal from its raw axis (-1..1): 0 at rest, 1 pressed.
+pub fn pedal(v: f32, inverted: bool) -> f32 {
+    let p = if inverted { (1.0 - v) * 0.5 } else { (v + 1.0) * 0.5 };
+    if p < 0.03 { 0.0 } else { p.min(1.0) }
+}
+
+/// Steering from a wheel's raw axis (-1..1 over its whole travel): full lock at `range` of it.
+pub fn wheel_steer(v: f32, range: f32) -> f32 {
+    if v.abs() < 0.01 { 0.0 } else { (v / range.max(0.05)).clamp(-1.0, 1.0) }
+}
+
 /// Gamepad stick response: 0.5 is linear, lower is softer near the centre, higher sharper.
 pub fn stick_curve(x: f32, sensitivity: f32) -> f32 {
     let exponent = 2f32.powf((0.5 - sensitivity.clamp(0.0, 1.0)) * 2.0);
@@ -197,6 +221,25 @@ pub struct Controls {
     pad_handbrake: bool,
     /// keys of each action, in the order of `ACTIONS`
     binds: Vec<Vec<KeyCode>>,
+    /// raw values of `AXES` (shown in the settings, to set up a wheel)
+    pub axes: [f32; 6],
+    /// vibration: a strong (low) and a weak (high) motor, made once a pad that has them is seen
+    rumble: Option<(Effect, Effect)>,
+    rumble_tried: bool,
+    rumble_now: (f32, f32),
+}
+
+/// One endless vibration effect, silent until its gain is raised.
+fn effect(g: &mut Gilrs, ids: &[gilrs::GamepadId], kind: BaseEffectType) -> Option<Effect> {
+    let e = EffectBuilder::new()
+        .add_effect(BaseEffect { kind, scheduling: Replay { play_for: Ticks::from_ms(100), ..Default::default() }, envelope: Default::default() })
+        .gamepads(ids)
+        .repeat(Repeat::Infinitely)
+        .finish(g)
+        .ok()?;
+    e.set_gain(0.0).ok()?;
+    e.play().ok()?;
+    Some(e)
 }
 
 impl Controls {
@@ -212,6 +255,10 @@ impl Controls {
             pad_brake: 0.0,
             pad_handbrake: false,
             binds: Vec::new(),
+            axes: [0.0; 6],
+            rumble: None,
+            rumble_tried: false,
+            rumble_now: (0.0, 0.0),
         };
         c.set_bindings(&default_keys());
         c
@@ -230,12 +277,45 @@ impl Controls {
         self.binds[action].iter().any(|k| is_key_pressed(*k))
     }
 
-    /// Reads the gamepad; call once at the start of each frame.
-    pub fn poll(&mut self, deadzone: f32, sensitivity: f32) {
+    /// Vibration, 0..1 for each motor (the strong one for knocks and rough
+    /// ground, the weak one for the tyres); sent only when it changes.
+    pub fn set_rumble(&mut self, strong: f32, weak: f32) {
+        let Some((s, w)) = &self.rumble else { return };
+        let (strong, weak) = (strong.clamp(0.0, 1.0), weak.clamp(0.0, 1.0));
+        if (strong - self.rumble_now.0).abs() > 0.02 || (strong == 0.0 && self.rumble_now.0 != 0.0) {
+            let _ = s.set_gain(strong);
+            self.rumble_now.0 = strong;
+        }
+        if (weak - self.rumble_now.1).abs() > 0.02 || (weak == 0.0 && self.rumble_now.1 != 0.0) {
+            let _ = w.set_gain(weak);
+            self.rumble_now.1 = weak;
+        }
+    }
+
+    pub fn has_rumble(&self) -> bool {
+        self.rumble.is_some()
+    }
+
+    /// Reads the gamepad (or wheel); call once at the start of each frame.
+    pub fn poll(&mut self, st: &Settings) {
+        let (deadzone, sensitivity) = (st.deadzone, st.pad_sensitivity);
         self.pad_nav = Nav::default();
         self.pad_keys = RaceKeys::default();
         let Some(g) = self.gilrs.as_mut() else { return };
+        if !self.rumble_tried {
+            let ids: Vec<_> = g.gamepads().filter(|(_, gp)| gp.is_ff_supported()).map(|(id, _)| id).collect();
+            if !ids.is_empty() {
+                self.rumble_tried = true;
+                if let (Some(s), Some(w)) = (effect(g, &ids, BaseEffectType::Strong { magnitude: 60_000 }), effect(g, &ids, BaseEffectType::Weak { magnitude: 60_000 })) {
+                    self.rumble = Some((s, w));
+                }
+            }
+        }
         while let Some(ev) = g.next_event() {
+            if matches!(ev.event, EventType::Connected) {
+                // a pad plugged in later may vibrate
+                self.rumble_tried = self.rumble.is_some();
+            }
             if let EventType::ButtonPressed(button, _) = ev.event {
                 match button {
                     Button::DPadUp => self.pad_nav.up = true,
@@ -257,12 +337,22 @@ impl Controls {
         self.pad_connected = false;
         if let Some((_, gp)) = g.gamepads().next() {
             self.pad_connected = true;
+            for (k, (_, a)) in AXES.iter().enumerate() {
+                self.axes[k] = gp.value(*a);
+            }
             let x = gp.value(Axis::LeftStickX);
             let y = gp.value(Axis::LeftStickY);
-            let past_deadzone = if x.abs() < deadzone { 0.0 } else { (x.abs() - deadzone) / (1.0 - deadzone) * x.signum() };
-            self.pad_steer = stick_curve(past_deadzone, sensitivity);
-            self.pad_throttle = gp.button_data(Button::RightTrigger2).map_or(0.0, |d| d.value());
-            self.pad_brake = gp.button_data(Button::LeftTrigger2).map_or(0.0, |d| d.value());
+            if st.wheel {
+                // a wheel: raw axes, no curve; full lock at a share of the wheel's travel
+                self.pad_steer = wheel_steer(self.axes[st.wheel_axis.min(5)], st.wheel_range);
+                self.pad_throttle = pedal(self.axes[st.throttle_axis.min(5)], st.pedals_inverted);
+                self.pad_brake = pedal(self.axes[st.brake_axis.min(5)], st.pedals_inverted);
+            } else {
+                let past_deadzone = if x.abs() < deadzone { 0.0 } else { (x.abs() - deadzone) / (1.0 - deadzone) * x.signum() };
+                self.pad_steer = stick_curve(past_deadzone, sensitivity);
+                self.pad_throttle = gp.button_data(Button::RightTrigger2).map_or(0.0, |d| d.value());
+                self.pad_brake = gp.button_data(Button::LeftTrigger2).map_or(0.0, |d| d.value());
+            }
             self.pad_handbrake = gp.is_pressed(Button::South) || gp.is_pressed(Button::RightTrigger);
             // the stick also moves through menus, one step per push
             let sx = if x > 0.6 { 1 } else if x < -0.6 { -1 } else { 0 };
@@ -348,5 +438,12 @@ mod tests {
         assert!((stick_curve(0.5, 0.5) - 0.5).abs() < 1e-6);
         assert!(stick_curve(0.5, 0.0) < 0.3 && stick_curve(0.5, 1.0) > 0.7);
         assert!((stick_curve(-1.0, 0.0) + 1.0).abs() < 1e-6);
+        // wheel and pedals: rest is 0, a pedal may read the other way round
+        assert_eq!(pedal(-1.0, false), 0.0);
+        assert_eq!(pedal(1.0, false), 1.0);
+        assert_eq!(pedal(1.0, true), 0.0);
+        assert!((pedal(0.0, true) - 0.5).abs() < 1e-6);
+        assert!((wheel_steer(0.25, 0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(wheel_steer(-0.9, 0.5), -1.0);
     }
 }

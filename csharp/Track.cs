@@ -17,6 +17,58 @@ public struct TrackPos
     public float Dist;
 }
 
+/// <summary>A variant of a circuit: driven the other way, narrower or wider, with its
+/// alternative section (a chicane where the map defines one).</summary>
+public struct Layout : IEquatable<Layout>
+{
+    /// <summary>Road width factor of a narrow (-1), normal and wide (+1) layout.</summary>
+    public static readonly float[] WidthFactors = [0.85f, 1f, 1.2f];
+
+    public bool Reverse { get; set; }
+    /// <summary>-1 narrow, 0 normal, +1 wide</summary>
+    public int Width { get; set; }
+    public bool Alt { get; set; }
+
+    public Layout(bool reverse, int width, bool alt) { Reverse = reverse; Width = width; Alt = alt; }
+
+    /// <summary>Short code for record keys: "" for the standard layout, else letters.</summary>
+    public readonly string Code()
+    {
+        string c = Reverse ? "r" : "";
+        if (Width < 0) c += "n"; else if (Width > 0) c += "w";
+        if (Alt) c += "a";
+        return c;
+    }
+
+    public static Layout FromCode(string code) =>
+        new(code.Contains('r'), code.Contains('n') ? -1 : code.Contains('w') ? 1 : 0, code.Contains('a'));
+
+    public readonly float WidthFactor => WidthFactors[Math.Clamp(Width, -1, 1) + 1];
+
+    /// <summary>"Inversé · étroit · variante", or "Tracé normal".</summary>
+    public readonly string Label()
+    {
+        var parts = new List<string>();
+        if (Reverse) parts.Add("inversé");
+        if (Width < 0) parts.Add("étroit"); else if (Width > 0) parts.Add("large");
+        if (Alt) parts.Add("variante");
+        if (parts.Count == 0) return "Tracé normal";
+        string t = string.Join(" · ", parts);
+        return char.ToUpperInvariant(t[0]) + t[1..];
+    }
+
+    public void Sanitize() => Width = Math.Clamp(Width, -1, 1);
+
+    /// <summary>Key of a circuit and its layout, for records and leaderboards: "1", "1ra"...</summary>
+    public static string TrackKey(int map, Layout layout) => $"{map}{layout.Code()}";
+
+    public readonly bool Equals(Layout o) => Reverse == o.Reverse && Width == o.Width && Alt == o.Alt;
+    public override readonly bool Equals(object? o) => o is Layout l && Equals(l);
+    public override readonly int GetHashCode() => HashCode.Combine(Reverse, Width, Alt);
+    public static bool operator ==(Layout a, Layout b) => a.Equals(b);
+    public static bool operator !=(Layout a, Layout b) => !a.Equals(b);
+}
+
 public sealed class Track
 {
     public const int Segments = 360;
@@ -25,7 +77,16 @@ public sealed class Track
     public readonly Vector2[] Center, Normal, Dir;
     public readonly float Width, Length;
 
-    public Track(Shape shape, float width)
+    /// <summary>The standard layout of a shape.</summary>
+    public Track(Shape shape, float width) : this(shape, width, null, false) { }
+
+    /// <summary>A map in one of its layouts.</summary>
+    public static Track ForMap(MapSpec map, Layout layout) =>
+        new(map.Shape, map.Width * layout.WidthFactor, layout.Alt ? map.Alt : null, layout.Reverse);
+
+    /// <summary>alt: (from, to, amplitude, half waves): a wavy section between the
+    /// angles from and to (radians), faded in and out.</summary>
+    Track(Shape shape, float width, (float t0, float t1, float amp, float waves)? alt, bool reverse)
     {
         int n = Segments;
         Center = new Vector2[n];
@@ -34,7 +95,21 @@ public sealed class Track
             float t = i / (float)n * MathF.Tau;
             float r = shape.Base;
             foreach (var (a, f, p) in shape.Harmonics) r += a * MathF.Sin(f * t + p);
+            if (alt is { } a2 && t > a2.t0 && t < a2.t1)
+            {
+                var (t0, t1, amp, waves) = a2;
+                float u = (t - t0) / (t1 - t0);
+                float sn = MathF.Sin(MathF.PI * u);
+                r += amp * (sn * sn) * MathF.Sin(waves * MathF.PI * u);
+            }
             Center[i] = new Vector2(r * MathF.Cos(t) * shape.StretchX, r * MathF.Sin(t));
+        }
+        if (reverse)
+        {
+            // the other way round; index 0 (the start line) stays where it is
+            var old = Center;
+            Center = new Vector2[n];
+            for (int i = 0; i < n; i++) Center[i] = old[(n - i) % n];
         }
         Dir = new Vector2[n];
         Normal = new Vector2[n];
@@ -126,6 +201,23 @@ public sealed class Track
         float sum = 0f;
         for (int k = 0; k <= 2 * half; k++) sum += TurnAt((i + n + k - half) % n);
         return sum / (2 * half + 1);
+    }
+
+    /// <summary>Radius (m) of the tightest corner, from the smoothed bend.</summary>
+    public float TightestRadius()
+    {
+        float seg = Length / Len, best = float.MaxValue;
+        for (int i = 0; i < Len; i++) best = MathF.Min(best, 2f * seg / MathF.Max(MathF.Abs(BendAt(i, 3)), 1e-4f));
+        return best;
+    }
+
+    /// <summary>Offset of the racing line (m, + = left) at each index: toward the inside of the corners.</summary>
+    public float[] RacingLine()
+    {
+        float half = Width * 0.5f;
+        var line = new float[Len];
+        for (int i = 0; i < Len; i++) line[i] = Math.Clamp(-BendAt(i, 10) * 70f, -(half - 2.4f), half - 2.4f);
+        return line;
     }
 
     /// <summary>The corners: (apex index, turn there), where the bend goes past threshold.</summary>

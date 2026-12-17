@@ -167,6 +167,8 @@ pub struct Batch {
     mesh: Mesh,
     pub light: Light,
     captured: Option<Vec<Mesh>>,
+    /// alpha multiplier for what is drawn (ghost cars)
+    pub fade: f32,
 }
 
 impl Batch {
@@ -175,6 +177,7 @@ impl Batch {
             mesh: Mesh { vertices: Vec::with_capacity(MAX_VERTS), indices: Vec::with_capacity(MAX_INDICES), texture: None },
             light,
             captured: None,
+            fade: 1.0,
         }
     }
 
@@ -221,6 +224,7 @@ impl Batch {
             self.flush();
         }
         let base = self.mesh.vertices.len() as u16;
+        let c = with_alpha(c, c.a * self.fade);
         for v in p {
             self.mesh.vertices.push(Vertex::new2(v, Vec2::ZERO, c));
         }
@@ -234,7 +238,7 @@ impl Batch {
         }
         let base = self.mesh.vertices.len() as u16;
         for k in 0..4 {
-            self.mesh.vertices.push(Vertex::new2(p[k], Vec2::ZERO, c[k]));
+            self.mesh.vertices.push(Vertex::new2(p[k], Vec2::ZERO, with_alpha(c[k], c[k].a * self.fade)));
         }
         self.mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -244,6 +248,7 @@ impl Batch {
             self.flush();
         }
         let base = self.mesh.vertices.len() as u16;
+        let c = with_alpha(c, c.a * self.fade);
         for v in p {
             self.mesh.vertices.push(Vertex::new2(v, Vec2::ZERO, c));
         }
@@ -325,7 +330,7 @@ impl Batch {
         }
         let base = self.mesh.vertices.len() as u16;
         for k in 0..3 {
-            self.mesh.vertices.push(Vertex::new2(p[k], Vec2::ZERO, c[k]));
+            self.mesh.vertices.push(Vertex::new2(p[k], Vec2::ZERO, with_alpha(c[k], c[k].a * self.fade)));
         }
         self.mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
     }

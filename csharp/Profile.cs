@@ -1,20 +1,82 @@
-// The player's save: money, garage (upgrades bought and fitted, paint),
-// settings and lap records. JSON file shared with the Rust port.
+// The player's save: money, garage (upgrades bought, loadouts, paint),
+// settings, lap records and leaderboards. JSON file shared with the Rust port.
+// Older files are migrated on load (see Migrate).
 // Port twin: ../rust/src/profile.rs.
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace TorqueCircuit;
+
+/// <summary>A saved setup of a car: which levels are fitted, and the chassis preparation.</summary>
+public sealed class Loadout
+{
+    public string Name { get; set; } = Cars.Tunes[0];
+    public int[] Equipped { get; set; } = new int[Cars.PartCount];
+    /// <summary>index in Cars.Tunes</summary>
+    public int Tune { get; set; }
+
+    /// <summary>The three loadouts of a new car: neutral, road, dirt.</summary>
+    public static List<Loadout> Defaults(int[] equipped) =>
+        new[] { "Polyvalent", "Route", "Terre" }.Select((n, k) => new Loadout { Name = n, Equipped = (int[])equipped.Clone(), Tune = k }).ToList();
+}
 
 public sealed class CarSave
 {
     /// <summary>highest level bought, per part (0..3)</summary>
     public int[] Levels { get; set; } = new int[Cars.PartCount];
-    /// <summary>level fitted, per part (0..Levels[i])</summary>
+    /// <summary>level fitted, per part (0..Levels[i]): the active loadout's, kept in step</summary>
     public int[] Equipped { get; set; } = new int[Cars.PartCount];
     public int Color { get; set; }
+    /// <summary>missing in a version 1 save: made from Equipped by Sanitize</summary>
+    public List<Loadout> Loadouts { get; set; } = [];
+    /// <summary>index of the loadout in use</summary>
+    public int Active { get; set; }
+
+    public int Tune() => Active >= 0 && Active < Loadouts.Count ? Loadouts[Active].Tune : 0;
+
+    /// <summary>Fits equipped in the active loadout.</summary>
+    public void SetEquipped(int[] equipped)
+    {
+        Equipped = (int[])equipped.Clone();
+        if (Active >= 0 && Active < Loadouts.Count) Loadouts[Active].Equipped = (int[])equipped.Clone();
+    }
+
+    /// <summary>Switches to loadout k.</summary>
+    public void Select(int k)
+    {
+        Active = Math.Clamp(k, 0, Math.Max(Loadouts.Count - 1, 0));
+        if (Active < Loadouts.Count) Equipped = (int[])Loadouts[Active].Equipped.Clone();
+    }
+}
+
+/// <summary>One line of a leaderboard.</summary>
+public sealed class Score
+{
+    public string Name { get; set; } = "";
+    public int Car { get; set; }
+    public int[] Levels { get; set; } = new int[Cars.PartCount];
+    public int Tune { get; set; }
+    /// <summary>finishing position (1 in a time trial)</summary>
+    public int Position { get; set; }
+    /// <summary>race time (s); the session time in a time trial</summary>
+    public float Total { get; set; }
+    /// <summary>best lap (s)</summary>
+    public float Best { get; set; }
+    /// <summary>seconds since 1970</summary>
+    public long Date { get; set; }
+}
+
+/// <summary>The best results of one circuit layout and race configuration.</summary>
+public sealed class Board
+{
+    /// <summary>what the configuration is, for the screen ("Course · 3 tours · Normal · 5 IA")</summary>
+    public string Label { get; set; } = "";
+    /// <summary>ranked by best lap instead of position and time</summary>
+    public bool ByLap { get; set; }
+    public List<Score> Scores { get; set; } = [];
 }
 
 public sealed class Settings
@@ -42,6 +104,18 @@ public sealed class Settings
     public float PadSensitivity { get; set; } = 0.5f;
     /// <summary>keyboard: action id -> key names (see Controls.Actions)</summary>
     public SortedDictionary<string, List<string>> Keys { get; set; } = Controls.DefaultKeys();
+    /// <summary>a steering wheel (or any pad) read on raw axes instead of the stick and triggers</summary>
+    public bool Wheel { get; set; }
+    /// <summary>axis indices (see Controls.Axes) of the wheel and the pedals</summary>
+    public int WheelAxis { get; set; }
+    public int ThrottleAxis { get; set; } = 5;
+    public int BrakeAxis { get; set; } = 4;
+    /// <summary>pedals that read +1 at rest and -1 pressed</summary>
+    public bool PedalsInverted { get; set; }
+    /// <summary>share of the wheel's travel that gives full lock (0.2..1)</summary>
+    public float WheelRange { get; set; } = 0.5f;
+    /// <summary>vibration / force feedback strength (0..1)</summary>
+    public float Rumble { get; set; } = 0.7f;
 
     /// <summary>Window sizes offered in the settings.</summary>
     public static readonly (int w, int h)[] Resolutions = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
@@ -51,17 +125,25 @@ public sealed class Settings
 
 public sealed class Profile
 {
-    public const int StartMoney = 1500;
+    public const int StartMoney = 2000;
+    /// <summary>1: first release. 2: loadouts, records by layout, car and parts, leaderboards.</summary>
+    public const int ProfileVersion = 2;
+    /// <summary>Scores kept per leaderboard.</summary>
+    public const int LeaderboardSize = 10;
+    /// <summary>Loadouts per car.</summary>
+    public const int Loadouts = 3;
 
-    public int Version { get; set; } = 1;
+    public int Version { get; set; } = ProfileVersion;
     public string Name { get; set; } = "Pilote";
     public int Money { get; set; } = StartMoney;
     /// <summary>car chosen in the garage</summary>
     public int Car { get; set; }
     public List<CarSave> Garage { get; set; } = Cars.Specs.Select(s => new CarSave { Color = s.DefaultPaint }).ToList();
     public Settings Settings { get; set; } = new();
-    /// <summary>best lap per "map-car", in seconds</summary>
+    /// <summary>best lap per "track-car-levels-tune" (see RecordKey), in seconds</summary>
     public SortedDictionary<string, float> Records { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>best results per "track|configuration"</summary>
+    public SortedDictionary<string, Board> Leaderboards { get; set; } = new(StringComparer.Ordinal);
     /// <summary>last address typed to join an online game</summary>
     public string LastHost { get; set; } = "127.0.0.1";
 
@@ -186,7 +268,35 @@ public sealed class Profile
         catch (Exception) { return null; }
     }
 
-    public static Profile? FromJson(string text) => JsonSerializer.Deserialize<Profile>(text, Json);
+    /// <summary>Reads a save of any version: older files are migrated first.</summary>
+    public static Profile? FromJson(string text)
+    {
+        var node = JsonNode.Parse(text) ?? throw new JsonException("empty profile");
+        Migrate(node);
+        return node.Deserialize<Profile>(Json);
+    }
+
+    /// <summary>Brings an older save up to ProfileVersion, in place:
+    /// - 1 to 2: lap records were "map-car"; they keep their time under
+    ///   "map-car-?????-?" (parts unknown), shown in the leaderboards only.
+    ///   Loadouts are made from the fitted parts by Sanitize.</summary>
+    public static void Migrate(JsonNode node)
+    {
+        if (node is not JsonObject obj) return;
+        int version = obj["version"] is JsonValue v && v.TryGetValue(out int n) ? n : 1;
+        if (version < 2 && obj["records"] is JsonObject records)
+        {
+            var old = records.ToList();
+            records.Clear();
+            foreach (var (k, t) in old)
+            {
+                var parts = k.Split('-');
+                bool plain = parts.Length == 2 && parts.All(p => p.Length > 0 && p.All(char.IsAsciiDigit));
+                records[plain ? $"{k}-?????-?" : k] = t?.DeepClone();
+            }
+        }
+        obj["version"] = ProfileVersion;
+    }
     public string ToJson() => JsonSerializer.Serialize(this, Json);
 
     /// <summary>Writes the save; null when done, else why it failed.</summary>
@@ -235,6 +345,38 @@ public sealed class Profile
                 c.Equipped[i] = Math.Clamp(c.Equipped[i], 0, c.Levels[i]);
             }
             c.Color = ((c.Color % Cars.Paints.Length) + Cars.Paints.Length) % Cars.Paints.Length;
+            c.Loadouts ??= [];
+            c.Loadouts.RemoveAll(l => l is null);
+            if (c.Loadouts.Count == 0) c.Loadouts = Loadout.Defaults(c.Equipped);
+            if (c.Loadouts.Count > Loadouts) c.Loadouts.RemoveRange(Loadouts, c.Loadouts.Count - Loadouts);
+            while (c.Loadouts.Count < Loadouts) c.Loadouts.Add(Loadout.Defaults(c.Equipped)[c.Loadouts.Count]);
+            foreach (var l in c.Loadouts)
+            {
+                l.Equipped = Fit(l.Equipped);
+                for (int i = 0; i < Cars.PartCount; i++) l.Equipped[i] = Math.Clamp(l.Equipped[i], 0, c.Levels[i]);
+                l.Tune = Math.Clamp(l.Tune, 0, Cars.Tunes.Length - 1);
+                l.Name = CleanName(l.Name);
+            }
+            c.Active = Math.Clamp(c.Active, 0, Loadouts - 1);
+            c.Equipped = (int[])c.Loadouts[c.Active].Equipped.Clone();
+        }
+        Version = ProfileVersion;
+        Records ??= new(StringComparer.Ordinal);
+        foreach (var k in Records.Where(r => !float.IsFinite(r.Value) || r.Value <= 0f).Select(r => r.Key).ToList()) Records.Remove(k);
+        Leaderboards ??= new(StringComparer.Ordinal);
+        foreach (var b in Leaderboards.Values)
+        {
+            b.Label ??= "";
+            b.Scores ??= [];
+            b.Scores.RemoveAll(sc => sc is null || !float.IsFinite(sc.Total) || !float.IsFinite(sc.Best));
+            if (b.Scores.Count > LeaderboardSize) b.Scores.RemoveRange(LeaderboardSize, b.Scores.Count - LeaderboardSize);
+            foreach (var sc in b.Scores)
+            {
+                sc.Car = Math.Clamp(sc.Car, 0, 2);
+                sc.Tune = Math.Clamp(sc.Tune, 0, Cars.Tunes.Length - 1);
+                sc.Levels = Fit(sc.Levels);
+                sc.Name ??= "";
+            }
         }
         Car = Math.Clamp(Car, 0, 2);
         Money = Math.Max(Money, 0);
@@ -251,7 +393,12 @@ public sealed class Profile
         s.ViewDistance = Math.Clamp(s.ViewDistance, 0, 2);
         s.PadSensitivity = float.IsFinite(s.PadSensitivity) ? Math.Clamp(s.PadSensitivity, 0f, 1f) : 0.5f;
         s.Keys = Controls.SanitizeKeys(s.Keys);
-        Records ??= new(StringComparer.Ordinal);
+        int axes = Controls.Axes.Length;
+        s.WheelAxis = Math.Clamp(s.WheelAxis, 0, axes - 1);
+        s.ThrottleAxis = Math.Clamp(s.ThrottleAxis, 0, axes - 1);
+        s.BrakeAxis = Math.Clamp(s.BrakeAxis, 0, axes - 1);
+        s.WheelRange = float.IsFinite(s.WheelRange) ? Math.Clamp(s.WheelRange, 0.2f, 1f) : 0.5f;
+        s.Rumble = float.IsFinite(s.Rumble) ? Math.Clamp(s.Rumble, 0f, 1f) : 0.7f;
         LastHost ??= "127.0.0.1";
         Name = CleanName(Name);
     }
@@ -263,18 +410,48 @@ public sealed class Profile
         return r;
     }
 
-    public static string RecordKey(int map, int car) => $"{map}-{car}";
+    /// <summary>Key of a lap record: circuit layout (Layout.TrackKey), car, fitted levels and preparation.</summary>
+    public static string RecordKey(string track, int car, int[] levels, int tune) =>
+        $"{track}-{car}-{string.Concat(levels.Select(v => (char)('0' + Math.Min(v, 9))))}-{tune}";
 
-    public float? Record(int map, int car) => Records.TryGetValue(RecordKey(map, car), out float t) ? t : null;
+    public float? Record(string key) => Records.TryGetValue(key, out float t) ? t : null;
 
     /// <summary>Stores a lap time; true when it beats the old record.</summary>
-    public bool OfferRecord(int map, int car, float time)
+    public bool OfferRecord(string key, float time)
     {
-        string key = RecordKey(map, car);
         if (Records.TryGetValue(key, out float b) && time >= b) return false;
         Records[key] = time;
         return true;
     }
+
+    /// <summary>The best lap on a circuit layout with a car, whatever the parts.</summary>
+    public float? BestRecord(string track, int car)
+    {
+        string prefix = $"{track}-{car}-";
+        float? best = null;
+        foreach (var (k, t) in Records)
+            if (k.StartsWith(prefix, StringComparison.Ordinal)) best = best is { } b ? MathF.Min(b, t) : t;
+        return best;
+    }
+
+    /// <summary>Puts a result in its leaderboard; returns its rank (1 = best) if it made the list.</summary>
+    public int? OfferScore(string key, string label, bool byLap, Score score)
+    {
+        if (!Leaderboards.TryGetValue(key, out var board)) Leaderboards[key] = board = new Board();
+        board.Label = label;
+        board.ByLap = byLap;
+        board.Scores.Add(score);
+        // a stable sort, as in the Rust port
+        var sorted = byLap
+            ? board.Scores.OrderBy(sc => sc.Best).ToList()
+            : board.Scores.OrderBy(sc => sc.Position).ThenBy(sc => sc.Total).ToList();
+        board.Scores = sorted.Take(LeaderboardSize).ToList();
+        int k = board.Scores.IndexOf(score);
+        return k < 0 ? null : k + 1;
+    }
+
+    /// <summary>Folder of the ghost laps, next to the save.</summary>
+    public static string? GhostDir() => Path() is { } p ? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(p)!, "ghosts") : null;
 
     /// <summary>Player names: printable, at most 16 characters, never empty.</summary>
     public static string CleanName(string? name)

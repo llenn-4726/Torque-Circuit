@@ -19,6 +19,7 @@ mod physics;
 mod profile;
 mod race;
 mod referee;
+mod replay;
 mod parity;
 mod track;
 mod ui;

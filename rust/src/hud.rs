@@ -1,10 +1,11 @@
-//! Race HUD: position, laps and times, standings, minimap, speedometer,
-//! countdown and short messages.
+//! Race HUD: position, laps and times, sectors and live gap to the best lap,
+//! standings, braking hint, weather, minimap, speedometer, countdown and
+//! short messages.
 //! Port twin: ../csharp/Hud.cs.
 
 use crate::cars::{all_specs, paint};
 use crate::gfx::{fmt_time, panel, text, text_center, text_right, with_alpha};
-use crate::race::{gear_and_rpm, Driver, Mode, Race, RaceEvent};
+use crate::race::{gear_and_rpm, Driver, Mode, Race, RaceEvent, SECTORS, WEATHERS};
 use crate::world::map_accent;
 use macroquad::prelude::*;
 use std::f32::consts::PI;
@@ -12,6 +13,8 @@ use std::f32::consts::PI;
 const GOLD: Color = Color::new(1.0, 0.82, 0.25, 1.0);
 const GREEN: Color = Color::new(0.4, 1.0, 0.55, 1.0);
 const RED: Color = Color::new(1.0, 0.3, 0.25, 1.0);
+/// Best sector of the session.
+const PURPLE: Color = Color::new(0.78, 0.45, 1.0, 1.0);
 
 struct Popup {
     text: String,
@@ -91,7 +94,11 @@ impl Hud {
         if race.mode == Mode::Training {
             self.draw_training(race, me, accent, s, pw);
             self.draw_minimap(race, w - 250.0 * s, 16.0 * s, 234.0 * s);
+            self.draw_weather(race, w - 250.0 * s, 262.0 * s, 234.0 * s);
             self.draw_speedometer(race, w - 160.0 * s, h - 150.0 * s, 125.0 * s);
+            if race.opts.markers {
+                self.draw_corner_hint(race, w * 0.5, h - 130.0 * s, s);
+            }
             if e.wrong_way {
                 text_center("SENS INVERSE", w * 0.5, h * 0.6, 46.0 * s, RED);
             } else if e.off_road && e.car.speed() > 3.0 && !race.world.map.barriers {
@@ -114,11 +121,19 @@ impl Hud {
             text(&ordinal(pos), x, 72.0 * s, 56.0 * s, if pos == 1 { GOLD } else { WHITE });
             text(&format!("/ {}", race.entrants.len()), x + 95.0 * s, 70.0 * s, 26.0 * s, LIGHTGRAY);
         }
-        let lap = (e.laps_done + 1).min(race.laps);
-        text_right(&format!("TOUR {lap}/{}", race.laps), 16.0 * s + pw - 14.0 * s, 50.0 * s, 24.0 * s, WHITE);
+        let timed = race.opts.minutes > 0;
+        let lap_label = if timed { format!("TOUR {}", e.laps_done + 1) } else { format!("TOUR {}/{}", (e.laps_done + 1).min(race.laps), race.laps) };
+        text_right(&lap_label, 16.0 * s + pw - 14.0 * s, 50.0 * s, 24.0 * s, WHITE);
         let now = if race.clock < 0.0 { 0.0 } else if let Some(t) = e.finish_time { t - e.lap_start.min(t) } else { race.clock - e.lap_start };
+        // a timed race shows the time left, then "last lap" once the flag is out
+        let clock_row = if timed && e.finish_time.is_none() {
+            let left = race.opts.minutes as f32 * 60.0 - race.clock.max(0.0);
+            if left > 0.0 { ("RESTE", fmt_time(left), WHITE) } else { ("DERNIER TOUR", "--".into(), GOLD) }
+        } else {
+            ("TEMPS", fmt_time(if let Some(t) = e.finish_time { t } else { race.clock.max(0.0) }), WHITE)
+        };
         let rows = [
-            ("TEMPS", fmt_time(if let Some(t) = e.finish_time { t } else { race.clock.max(0.0) }), WHITE),
+            clock_row,
             ("TOUR", fmt_time(now), WHITE),
             ("MEILLEUR", e.best_lap.map_or("-:--.---".into(), fmt_time), GREEN),
             ("RECORD", record.map_or("-:--.---".into(), fmt_time), Color::new(1.0, 0.55, 0.9, 1.0)),
@@ -159,7 +174,12 @@ impl Hud {
         }
 
         self.draw_minimap(race, w - 250.0 * s, 16.0 * s, 234.0 * s);
+        self.draw_weather(race, w - 250.0 * s, 262.0 * s, 234.0 * s);
         self.draw_speedometer(race, w - 160.0 * s, h - 150.0 * s, 125.0 * s);
+        self.draw_sectors(race, w * 0.5, 16.0 * s, s);
+        if race.opts.markers && e.finish_time.is_none() && race.started() {
+            self.draw_corner_hint(race, w * 0.5, h - 130.0 * s, s);
+        }
 
         // --- countdown and GO
         if race.clock < 0.0 {
@@ -199,6 +219,90 @@ impl Hud {
         if show_fps {
             text_right(&format!("{} i/s", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
         }
+    }
+
+    /// Sector times of the lap in progress (or the last one), coloured against
+    /// the reference lap, and the live gap to it.
+    fn draw_sectors(&self, race: &Race, cx: f32, y: f32, s: f32) {
+        let Some(me) = race.player else { return };
+        let e = &race.entrants[me];
+        if !e.started {
+            return;
+        }
+        let reference = race.reference();
+        let ghost = reference.map(|g| race.ghost_sectors(g));
+        // just after the line the new lap has no sector yet: show the last lap's
+        let fresh = race.sectors.iter().all(|t| t.is_none());
+        let shown = if fresh || e.finish_time.is_some() { race.last_sectors } else { race.sectors };
+        let bw = 118.0 * s;
+        let x0 = cx - bw * SECTORS as f32 * 0.5;
+        panel(x0, y, bw * SECTORS as f32, 52.0 * s, 0.5);
+        for k in 0..SECTORS {
+            let x = x0 + bw * k as f32;
+            text(&format!("S{}", k + 1), x + 10.0 * s, y + 20.0 * s, 15.0 * s, with_alpha(WHITE, 0.6));
+            let Some(t) = shown[k] else {
+                text_right("--.---", x + bw - 10.0 * s, y + 42.0 * s, 20.0 * s, with_alpha(WHITE, 0.4));
+                continue;
+            };
+            let best = race.best_sectors[k].is_some_and(|b| (b - t).abs() < 1e-4);
+            let col = match ghost.and_then(|g| g[k]) {
+                _ if best && !fresh => PURPLE,
+                Some(g) if t <= g => GREEN,
+                Some(_) => GOLD,
+                None => WHITE,
+            };
+            let col = if fresh { with_alpha(col, 0.55) } else { col };
+            text_right(&format!("{t:.3}"), x + bw - 10.0 * s, y + 42.0 * s, 20.0 * s, col);
+        }
+        if let (Some(d), Some(g)) = (race.live_delta(), reference) {
+            let col = if d <= 0.0 { GREEN } else { RED };
+            let what = if race.record_ghost.as_ref().is_some_and(|r| std::ptr::eq(r, g)) { "record" } else { "meilleur tour" };
+            text_center(&format!("{}{:.2}", if d <= 0.0 { "−" } else { "+" }, d.abs()), cx, y + 92.0 * s, 34.0 * s, col);
+            text_center(&format!("écart au {what}"), cx, y + 112.0 * s, 15.0 * s, with_alpha(WHITE, 0.6));
+        }
+    }
+
+    /// Next corner: distance, advised speed, and "FREINEZ" when it is time.
+    fn draw_corner_hint(&self, race: &Race, cx: f32, y: f32, s: f32) {
+        let Some(c) = race.corner_hint() else { return };
+        let Some(me) = race.player else { return };
+        let kmh = race.entrants[me].car.speed() * 3.6;
+        if c.dist > 260.0 || c.dist < 0.0 {
+            return;
+        }
+        let pw = 300.0 * s;
+        panel(cx - pw * 0.5, y, pw, 62.0 * s, 0.5);
+        let arrow = if c.left { "◀" } else { "▶" };
+        text_center(&format!("{arrow}  {:.0} m  ·  {:.0} km/h", c.dist, c.kmh), cx, y + 26.0 * s, 22.0 * s, WHITE);
+        let (msg, col) = if kmh > c.kmh + 5.0 && c.brake_in <= 0.0 {
+            ("FREINEZ", RED)
+        } else if kmh > c.kmh + 5.0 && c.brake_in < 40.0 {
+            ("freinage dans", GOLD)
+        } else {
+            ("", WHITE)
+        };
+        if msg == "freinage dans" {
+            text_center(&format!("{msg} {:.0} m", c.brake_in), cx, y + 52.0 * s, 20.0 * s, col);
+        } else if !msg.is_empty() {
+            text_center(msg, cx, y + 52.0 * s, 24.0 * s, col);
+        }
+    }
+
+    /// Weather and how much grip the road has now, under the minimap.
+    fn draw_weather(&self, race: &Race, x: f32, y: f32, w: f32) {
+        let wt = &race.weather;
+        if wt.kind == 0 {
+            return;
+        }
+        let s = (screen_height() / 900.0).clamp(0.7, 1.6);
+        panel(x, y, w, 70.0 * s, 0.5);
+        let loose = race.world.map.road.loose > 0.5;
+        let state = if wt.rain > 0.05 { "pluie" } else if wt.wet > 0.5 { "piste mouillée" } else if wt.wet > 0.1 { "piste humide" } else { "piste sèche" };
+        text(&format!("{} · {state}", WEATHERS[wt.kind.min(WEATHERS.len() - 1)]), x + 12.0 * s, y + 21.0 * s, 16.0 * s, WHITE);
+        let line = wt.grip(true, loose);
+        let off = wt.grip(false, loose);
+        text(&format!("Adhérence trajectoire : {:.0} %", line * 100.0), x + 12.0 * s, y + 42.0 * s, 14.0 * s, with_alpha(WHITE, 0.7));
+        text(&format!("Adhérence ailleurs : {:.0} %", off * 100.0), x + 12.0 * s, y + 61.0 * s, 14.0 * s, with_alpha(WHITE, 0.7));
     }
 
     /// Training: no clock, only what helps to feel the car.

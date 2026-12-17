@@ -5,17 +5,18 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::ai::{tests::lap_with, BRAKE_PLAN, CORNER_MARGIN, LOOSE_DOUBT};
-    use crate::app::DIFFICULTIES;
-    use crate::cars::{build_params, measure, specs, Handling, MAX_LEVEL, PAINTS, PART_COUNT, PART_PRICES};
+    use crate::ai::{lap_time, tests::lap_with, BRAKE_PLAN, CORNER_MARGIN, LOOSE_DOUBT, STYLES};
+    use crate::app::{AI_NAMES, AI_STYLES, CHAMP_BONUS, CHAMP_POINTS, DIFFICULTIES, DURATIONS};
+    use crate::cars::{build_params, build_tuned, measure, specs, Handling, MAX_LEVEL, PAINTS, PART_COUNT, PART_PRICES, TUNES};
     use crate::maps::maps;
-    use crate::net::{HELLO_TIMEOUT, MAX_ONE_WAY, MAX_PLAYERS, PING_EVERY, PORT, SEND_EVERY, TIMEOUT, VERSION};
+    use crate::net::{NetOptions, DISCOVERY_PORT, HELLO_TIMEOUT, MAX_ONE_WAY, MAX_PLAYERS, PING_EVERY, PORT, SEND_EVERY, SILENT_AFTER, TIMEOUT, VERSION};
     use crate::physics::{CarParams, Surface};
-    use crate::input::{default_keys, ACTIONS, KEYS, MAX_KEYS};
-    use crate::profile::{Settings, RESOLUTIONS, START_MONEY};
-    use crate::race::{race_prize, sample_remote, tests::circle_snaps, COUNTDOWN, INTERP_DELAY, MAX_EXTRAPOLATION, PHYSICS_DT, PRIZES};
+    use crate::input::{default_keys, ACTIONS, AXES, KEYS, MAX_KEYS};
+    use crate::profile::{Profile, Settings, LEADERBOARD_SIZE, LOADOUTS, PROFILE_VERSION, RESOLUTIONS, START_MONEY};
+    use crate::race::{race_prize, sample_remote, tests::circle_snaps, RaceOptions, Weather, COUNTDOWN, INTERP_DELAY, LINE_WIDTH, MAX_EXTRAPOLATION, PHYSICS_DT, PRIZES, ROLLING_BACK, ROLLING_SPEED, SECTORS, WEATHERS};
     use crate::referee::{GRID_SLACK, MAX_STRIKES, SLACK, SPEED_MARGIN};
-    use crate::track::{generate_props, Track, CHECKPOINTS, SEGMENTS};
+    use crate::replay::{GHOST_VERSION, MAX_RECORDING, SAMPLE_EVERY};
+    use crate::track::{generate_props, track_key, Layout, Track, CHECKPOINTS, SEGMENTS, WIDTH_FACTORS};
     use crate::world::{grid_slot, RAIL_GAP};
 
     fn f(v: f32) -> String {
@@ -66,6 +67,45 @@ mod tests {
             "settings quality={} resolution={} fov={} view_distance={} pad_sensitivity={} deadzone={} steer={} assist={}",
             st.quality, st.resolution, f(st.fov), st.view_distance, f(st.pad_sensitivity), f(st.deadzone), f(st.steer_sensitivity), f(st.assist)
         ));
+        out.push(format!(
+            "settings wheel={} wheel_axis={} throttle_axis={} brake_axis={} pedals_inverted={} wheel_range={} rumble={}",
+            st.wheel, st.wheel_axis, st.throttle_axis, st.brake_axis, st.pedals_inverted, f(st.wheel_range), f(st.rumble)
+        ));
+        out.push(format!("axes {}", AXES.iter().map(|a| a.0.replace(' ', "_")).collect::<Vec<_>>().join(" ")));
+        // version 1.3: modes, layouts, weather, personalities, tunes, saves, LAN
+        out.push(format!("net discovery_port={DISCOVERY_PORT} silent_after={}", f(SILENT_AFTER)));
+        out.push(format!("net options default {}", serde_json::to_string(&NetOptions::default()).unwrap()));
+        out.push(format!("profile version={PROFILE_VERSION} leaderboard={LEADERBOARD_SIZE} loadouts={LOADOUTS}"));
+        out.push(format!("record key {}", Profile::record_key(&track_key(2, Layout { reverse: true, width: 1, alt: true }), 1, &[3, 1, 0, 2, 1], 2)));
+        out.push(format!("replay sample_every={} ghost_version={GHOST_VERSION} max_recording={}", f(SAMPLE_EVERY), f(MAX_RECORDING)));
+        out.push(format!("race rolling_speed={} rolling_back={} sectors={SECTORS} line_width={}", f(ROLLING_SPEED), f(ROLLING_BACK), f(LINE_WIDTH)));
+        let o = RaceOptions::default();
+        out.push(format!("race options default layout={} weather={} rolling={} collisions={} minutes={} markers={} abs={} tc={} ghost={}", track_key(0, o.layout), o.weather, o.rolling, o.collisions, o.minutes, o.markers, o.abs, o.tc, o.ghost));
+        out.push(format!("weathers {}", WEATHERS.join(" ")));
+        out.push(format!("widths {}", WIDTH_FACTORS.map(f).join(" ")));
+        out.push(format!("durations {}", DURATIONS.iter().map(|(l, m)| format!("{l}/{m}")).collect::<Vec<_>>().join(" ")));
+        out.push(format!("championship points {} bonus {}", CHAMP_POINTS.map(|p| p.to_string()).join(" "), CHAMP_BONUS.map(|p| p.to_string()).join(" ")));
+        out.push(format!("ai drivers {}", AI_NAMES.iter().zip(AI_STYLES).map(|(n, s)| format!("{n}={s}")).collect::<Vec<_>>().join(" ")));
+        for (name, st) in STYLES {
+            out.push(format!("style {name} corner={} brake={} reach={} gap={} defend={}", f(st.corner), f(st.brake), f(st.reach), f(st.gap), st.defend));
+        }
+        for code in ["", "r", "a", "n", "w", "ra", "rna", "raw"] {
+            let l = Layout::from_code(code);
+            out.push(format!("layout '{code}' -> '{}' {}", l.code(), l.label()));
+        }
+        for kind in 0..WEATHERS.len() {
+            let rain: Vec<String> = [0.0f32, 30.0, 60.0, 120.0, 200.0, 300.0].iter().map(|&t| format!("{:.3}", Weather::rain_at(kind, t))).collect();
+            let mut w = Weather::new(kind);
+            let mut at = Vec::new();
+            for step in 1..=3000 {
+                w.update(step as f32 * 0.1, 0.1);
+                if step % 600 == 0 {
+                    at.push(format!("{:.3}/{:.3}/{:.3}", w.wet, w.line_dry, w.rubber));
+                }
+            }
+            let grip = [(true, false), (false, false), (true, true), (false, true)].map(|(line, loose)| format!("{:.3}", w.grip(line, loose)));
+            out.push(format!("weather {kind} rain {} wet/line/rubber {} grip {} off {:.3}", rain.join(" "), at.join(" "), grip.join(" "), w.off_grip()));
+        }
         out.push(format!("resolutions {}", RESOLUTIONS.map(|(w, h)| format!("{w}x{h}")).join(" ")));
         for (id, label) in ACTIONS {
             out.push(format!("action {id} {label} keys={}", default_keys()[id].join(",")));
@@ -97,6 +137,9 @@ mod tests {
                     out.push(format!("car {ci} part {part} level {level} {}", params(&build_params(spec, &levels, Handling::default()))));
                 }
             }
+            for tune in 0..TUNES.len() {
+                out.push(format!("car {ci} tune {tune} {}", params(&build_tuned(spec, &[2; PART_COUNT], tune, Handling::default()))));
+            }
             let tuned = Handling { steer_sensitivity: 0.9, assist: 0.2 };
             out.push(format!("car {ci} handling 0.9/0.2 {}", params(&build_params(spec, &[0; PART_COUNT], tuned))));
             for level in [0, MAX_LEVEL] {
@@ -115,6 +158,18 @@ mod tests {
                 let (idx, lane) = grid_slot(&track, slot);
                 let p = track.lateral(idx, lane);
                 out.push(format!("grid {mi} slot {slot} index={idx} at {:.2} {:.2}", p.x, p.y));
+            }
+            for code in ["r", "a", "n", "w", "rna", "raw"] {
+                let layout = Layout::from_code(code);
+                let t = Track::for_map(m, layout);
+                let line = t.racing_line();
+                let samples: Vec<String> = (0..8).map(|k| format!("{:.2}", line[k * t.len() / 8])).collect();
+                let (idx, lane) = grid_slot(&t, 5);
+                let p = t.lateral(idx, lane);
+                out.push(format!(
+                    "layout {mi}{code} length={:.1} width={:.2} tightest={:.1} checkpoints {} grid5 {:.2} {:.2} line {}",
+                    t.length, t.width, t.tightest_radius(), (0..CHECKPOINTS).map(|c| t.checkpoint_index(c).to_string()).collect::<Vec<_>>().join(" "), p.x, p.y, samples.join(" ")
+                ));
             }
             // scenery: the same props in both ports (positions to the metre: the poles differ by an ulp)
             for density in [0.45f32, 1.0] {
@@ -144,6 +199,19 @@ mod tests {
                     let t = lap_with(mi, ci, skill, 0.0, [level; PART_COUNT]).0;
                     out.push(format!("map {mi} car {ci} {label} {t:.2}"));
                 }
+            }
+        }
+        // AI laps on the variants and with the tunes
+        for (mi, m) in maps().iter().enumerate() {
+            for code in ["ra", "n", "w"] {
+                let t = Track::for_map(m, Layout::from_code(code));
+                let lap = lap_time(&t, m.road, m.off_road, &build_tuned(&specs()[mi], &[0; PART_COUNT], 0, Handling::default()), 0.93, 0.0).0;
+                out.push(format!("layout {mi}{code} car {mi} {lap:.2}"));
+            }
+            let t = Track::new(&m.shape, m.width);
+            for tune in 1..TUNES.len() {
+                let lap = lap_time(&t, m.road, m.off_road, &build_tuned(&specs()[1], &[1; PART_COUNT], tune, Handling::default()), 0.95, 0.0).0;
+                out.push(format!("tune {tune} map {mi} car 1 {lap:.2}"));
             }
         }
         out

@@ -6,7 +6,7 @@ use crate::cars::{all_specs, Stats, STAT_NAMES};
 use crate::gfx::{fmt_time, panel, text, text_center, text_right, text_width, with_alpha, Batch, Light};
 use crate::input::Nav;
 use crate::maps::all_maps;
-use crate::track::Track;
+use crate::track::{Layout, Track};
 use crate::world::{draw_car, map_accent, CarPose};
 use macroquad::prelude::*;
 
@@ -42,21 +42,28 @@ pub enum Action {
 }
 
 /// Selection state of a row list.
-#[derive(Default)]
 pub struct Menu {
     pub sel: usize,
     last_mouse: Vec2,
+    /// row height at scale 1 (46 by default)
+    pub row: f32,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Menu::new()
+    }
 }
 
 impl Menu {
     pub fn new() -> Menu {
-        Menu { sel: 0, last_mouse: vec2(-1.0, -1.0) }
+        Menu { sel: 0, last_mouse: vec2(-1.0, -1.0), row: 46.0 }
     }
 
     /// Draws the rows in a column and returns the action of this frame, if any.
     pub fn run(&mut self, rows: &[Row], x: f32, y: f32, w: f32, nav: Nav) -> Option<(usize, Action)> {
         let s = scale();
-        let row_h = 46.0 * s;
+        let row_h = self.row * s;
         let count = rows.len();
         if count == 0 {
             return None;
@@ -160,14 +167,15 @@ pub fn shade_left(width: f32) {
 }
 
 /// Track outline of a map, fitted into a box.
-pub fn draw_map_preview(map_index: usize, x: f32, y: f32, w: f32, h: f32, record: Option<f32>) {
+pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32, h: f32, record: Option<f32>) {
     let s = scale();
     let map = &all_maps()[map_index];
     let accent = map_accent(map);
     panel(x, y, w, h, 0.7);
     text(map.name, x + 20.0 * s, y + 40.0 * s, 30.0 * s, WHITE);
     text(map.subtitle, x + 20.0 * s, y + 66.0 * s, 18.0 * s, accent);
-    let track = Track::new(&map.shape, map.width);
+    let track = Track::for_map(map, layout);
+    text_right(&layout.label(), x + w - 20.0 * s, y + 40.0 * s, 18.0 * s, DIM);
     let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
     for p in &track.center {
         lo = lo.min(*p);
@@ -191,6 +199,12 @@ pub fn draw_map_preview(map_index: usize, x: f32, y: f32, w: f32, h: f32, record
     }
     let st = pt(track.center[0]);
     draw_circle(st.x, st.y, 6.0 * s, WHITE);
+    // which way the cars go: an arrow a little after the start
+    let (a, b) = (pt(track.center[(n / 30).max(1)]), pt(track.center[(n / 30).max(1) + 2]));
+    let d = (b - a).normalize_or_zero();
+    let side = vec2(-d.y, d.x);
+    let tip = b + d * 10.0 * s;
+    draw_triangle(tip, b - d * 6.0 * s + side * 8.0 * s, b - d * 6.0 * s - side * 8.0 * s, WHITE);
     // description, wrapped
     let mut ly = y + h - 96.0 * s;
     for line in wrap(map.description, 17.0 * s, w - 40.0 * s) {

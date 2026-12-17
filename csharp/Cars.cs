@@ -110,24 +110,34 @@ public static class Cars
     public const int PartCount = 5;
     public const int MaxLevel = 3;
     public static readonly string[] PartNames = ["Moteur", "Turbo / Transmission", "Pneus", "Freins", "Suspensions"];
+    /// <summary>What each part gives, and what it costs besides the money.</summary>
     public static readonly string[] PartEffects =
     [
-        "+ vitesse de pointe",
-        "+ accélération",
-        "+ adhérence",
-        "- distance de freinage",
-        "+ stabilité en virage",
+        "+ vitesse de pointe   ·   - plus lourd (+20 kg par niveau)",
+        "+ accélération   ·   - plus lourd (+10 kg), patine plus facilement",
+        "+ adhérence sur le bitume   ·   - un peu de vitesse et de motricité sur la terre",
+        "- distance de freinage   ·   - un peu plus lourd (+6 kg)",
+        "+ stabilité en virage sur le bitume   ·   - moins à l'aise sur la terre",
     ];
     /// <summary>Price of levels 1, 2 and 3 of each part.</summary>
     public static readonly int[][] PartPrices =
     [
         // priced by what level 3 saves per lap (balance report in SelfTest.cs):
-        // tyres about 2.4 s, suspension 0.9 s, engine 0.6 s, turbo 0.4 s, brakes 0.3 s
-        [500, 1200, 2600],
-        [400, 1000, 2200],
-        [700, 1600, 3400],
-        [300, 700, 1600],
-        [500, 1200, 2600],
+        // tyres the most, then suspension, engine, turbo, brakes; 17 800 $ for a full car
+        [500, 1100, 2200],
+        [400, 900, 1800],
+        [700, 1400, 2800],
+        [300, 600, 1300],
+        [500, 1100, 2200],
+    ];
+
+    /// <summary>Chassis preparations, one per loadout: 0 is neutral.</summary>
+    public static readonly string[] Tunes = ["Polyvalent", "Asphalte", "Terre"];
+    public static readonly string[] TuneEffects =
+    [
+        "Réglage d'origine, bon partout",
+        "Plus bas et plus ferme : + adhérence sur le bitume, - sur la terre et l'herbe",
+        "Plus haut et plus souple : + motricité sur la terre, - adhérence sur le bitume",
     ];
 
     /// <summary>Body colours offered in the garage (RGB).</summary>
@@ -338,26 +348,55 @@ public static class Cars
         },
     ];
 
-    /// <summary>Physics parameters of a car with its upgrades (levels 0..3 per part) and the player's settings.</summary>
-    public static CarParams BuildParams(CarSpec spec, int[] levels, Handling handling)
+    /// <summary>Physics parameters of a car with its upgrades (neutral preparation) and the player's settings.</summary>
+    public static CarParams BuildParams(CarSpec spec, int[] levels, Handling handling) => BuildTuned(spec, levels, 0, handling);
+
+    /// <summary>Physics parameters with a chassis preparation (Tunes). Each part has a
+    /// price besides the money: weight, top speed, or ease on loose ground.</summary>
+    public static CarParams BuildTuned(CarSpec spec, int[] levels, int tune, Handling handling)
     {
         var p = spec.Base.Clone();
         float L(int i) => levels[i];
-        // engine: top speed
+        // engine: top speed, but a heavier car
         p.Power *= 1f + 0.12f * L(0);
-        // turbo / transmission: acceleration (low-speed pull and mid-range power)
+        p.Mass += 20f * L(0);
+        // turbo / transmission: acceleration (low-speed pull and mid-range power), a little weight
         p.MaxDrive *= 1f + 0.12f * L(1);
         p.Power *= 1f + 0.04f * L(1);
-        // tyres: grip
+        p.Mass += 10f * L(1);
+        // tyres: grip on paved roads; softer compounds roll harder and clog on dirt
         p.MuFront *= 1f + 0.05f * L(2);
         p.MuRear *= 1f + 0.05f * L(2);
+        p.Rolling *= 1f + 0.06f * L(2);
+        p.Offroad -= 0.04f * L(2);
         // brakes
         p.BrakeForce *= 1f + 0.15f * L(3);
-        // suspension: less weight transfer, a little more grip in corners, more yaw stability
+        p.Mass += 6f * L(3);
+        // suspension: less weight transfer, a little more grip in corners, more yaw
+        // stability; stiffer, so less at ease on loose ground
         p.CgHeight *= 1f - 0.12f * L(4);
         p.MuFront *= 1f + 0.015f * L(4);
         p.MuRear *= 1f + 0.02f * L(4);
         p.Inertia *= 1f + 0.04f * L(4);
+        p.Offroad -= 0.03f * L(4);
+        // chassis preparation
+        switch (tune)
+        {
+            case 1:
+                p.MuFront *= 1.03f;
+                p.MuRear *= 1.03f;
+                p.CgHeight *= 0.95f;
+                p.Offroad *= 0.5f;
+                break;
+            case 2:
+                p.Offroad += 0.35f;
+                p.MuFront *= 0.96f;
+                p.MuRear *= 0.96f;
+                p.CgHeight *= 1.08f;
+                p.Rolling *= 1.05f;
+                break;
+        }
+        p.Offroad = Math.Clamp(p.Offroad, 0f, 1f);
         // settings: progressive steering (sensitivity 1 = sharp at speed) and assist
         p.SteerFalloff *= 1.6f - 1.2f * handling.SteerSensitivity;
         p.CounterSteerAssist = handling.Assist;

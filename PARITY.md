@@ -13,15 +13,17 @@ Each Rust module has a C# twin, named in its header comment:
 | Rust (`rust/src/`) | C# (`csharp/`) | What must match |
 |---|---|---|
 | `physics.rs` | `Physics.cs` | car model, every constant, the order of the maths |
-| `cars.rs` | `Cars.cs` | car tables, upgrade factors, part prices, paints |
-| `maps.rs`, `track.rs` | `Maps.cs`, `Track.cs` | shapes, widths, surfaces, checkpoints, scenery placement (same Rng calls in the same order) |
-| `ai.rs` | `Ai.cs` | AI constants and driving logic |
-| `race.rs` | `Race.cs` | countdown, lap counting, prizes (`race_prize` / `Race.Prize`) |
+| `cars.rs` | `Cars.cs` | car tables, upgrade factors and trade-offs, part prices, chassis preparations (`build_tuned` / `BuildTuned`), paints |
+| `maps.rs`, `track.rs` | `Maps.cs`, `Track.cs` | shapes, widths, surfaces, checkpoints, layouts (reverse, width, alternative section, codes), racing line, scenery placement (same Rng calls in the same order) |
+| `ai.rs` | `Ai.cs` | AI constants, personalities (`STYLES` / `Styles`) and driving logic |
+| `race.rs` | `Race.cs` | countdown, rolling start, lap counting, sectors, timed races, weather, assists, prizes (`race_prize` / `Race.Prize`) |
+| `replay.rs` | `Replay.cs` | ghost JSON (same keys and order), sampling, playback |
 | `world.rs` | `World.cs` | grid slots, rail gap, look of the scenery (compare screenshots) |
 | `referee.rs` | `Referee.cs` | host checks: speed margin, slack, strikes, checkpoints |
-| `net.rs` | `Net.cs` | message shapes, `VERSION`, port, player limit |
-| `profile.rs` | `Profile.cs` | JSON keys (snake_case), defaults, repair, backup |
-| `app.rs` | `App.cs` | difficulties, screens, texts |
+| `net.rs` | `Net.cs` | message shapes (with `opts`), LAN beacons, `VERSION`, ports, player limit, silence delay |
+| `profile.rs` | `Profile.cs` | JSON keys (snake_case), `PROFILE_VERSION` and migration, record and leaderboard keys, loadouts, defaults, repair, backup |
+| `input.rs` | `Controls.cs` | key bindings, wheel axes, pedal and steering mapping |
+| `app.rs` | `App.cs` | difficulties, AI field and personalities, durations, championship points and bonus, screens, texts, screenshot script |
 | tests in each module | `SelfTest.cs` | the same tests, printing the same numbers |
 
 ## 2. Before committing
@@ -35,7 +37,9 @@ Each Rust module has a C# twin, named in its header comment:
       `Net.cs`, update both probes, and update the message list in the
       header of both files.
 - [ ] The save format changed? Old files must still load: missing fields
-      get their defaults, in both ports.
+      get their defaults, in both ports. A change of meaning (like the
+      record keys of version 2) raises `PROFILE_VERSION` and adds a step
+      to `migrate` / `Migrate`.
 - [ ] `./parity.sh` ends with `PARITY OK`. It runs:
   - both builds and both test suites;
   - the rules report, which must be the same line for line;
@@ -57,6 +61,8 @@ Each Rust module has a C# twin, named in its header comment:
 - **Prize rounding.** Rust's `round()` rounds halves away from zero; C#
   does the same with `AiDriver.RoundAway`. Never use `Math.Round` without
   `MidpointRounding.AwayFromZero`.
+- **JSON numbers.** serde writes `3.0` where System.Text.Json writes `3`.
+  Both read both; the ghost test checks that C# reads Rust's shape.
 - **Record structs in C#.** `new Handling()` uses the explicit
   parameterless constructor. Default parameter values do not apply to
   `new T()` on a record struct.

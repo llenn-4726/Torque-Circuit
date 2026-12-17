@@ -30,12 +30,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 use crate::race::COUNTDOWN;
 use crate::referee::{Referee, Verdict};
+use crate::track::Layout;
 use tungstenite::{Message, WebSocket};
 
 pub const PORT: u16 = 47820;
 /// 2: the host referees positions and finish times.
 /// 3: pings, timeouts, and the sender's clock in each state.
-pub const VERSION: u32 = 3;
+/// 4: race options (layout, weather, collisions) in the lobby and start messages.
+pub const VERSION: u32 = 4;
+/// UDP port where hosts answer "who is there?" on the local network.
+pub const DISCOVERY_PORT: u16 = 47821;
+/// A player silent this long (seconds) is shown to the host as not answering.
+pub const SILENT_AFTER: f32 = 2.0;
 pub const MAX_PLAYERS: usize = 6;
 /// Seconds between two pings, each way.
 pub const PING_EVERY: f32 = 1.0;
@@ -56,14 +62,42 @@ pub struct PlayerInfo {
     pub color: usize,
 }
 
+/// What the host chose besides the circuit and the laps.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct NetOptions {
+    pub layout: Layout,
+    /// index in `race::WEATHERS`
+    pub weather: usize,
+    pub collisions: bool,
+}
+
+impl Default for NetOptions {
+    fn default() -> Self {
+        NetOptions { layout: Layout::default(), weather: 0, collisions: true }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
     Hello { name: String, car: usize, color: usize, version: u32 },
     Welcome { id: u8 },
     Reject { reason: String },
-    Lobby { players: Vec<PlayerInfo>, map: usize, laps: usize },
-    Start { players: Vec<PlayerInfo>, map: usize, laps: usize },
+    Lobby {
+        players: Vec<PlayerInfo>,
+        map: usize,
+        laps: usize,
+        #[serde(default)]
+        opts: NetOptions,
+    },
+    Start {
+        players: Vec<PlayerInfo>,
+        map: usize,
+        laps: usize,
+        #[serde(default)]
+        opts: NetOptions,
+    },
     State {
         id: u8,
         x: f32,
@@ -89,8 +123,8 @@ pub enum Msg {
 #[derive(Clone, Debug, PartialEq)]
 pub enum NetEvent {
     Joined(u8),
-    Lobby { players: Vec<PlayerInfo>, map: usize, laps: usize },
-    Start { players: Vec<PlayerInfo>, map: usize, laps: usize },
+    Lobby { players: Vec<PlayerInfo>, map: usize, laps: usize, opts: NetOptions },
+    Start { players: Vec<PlayerInfo>, map: usize, laps: usize, opts: NetOptions },
     State(Msg),
     Finish { id: u8, time: f32 },
     Left(u8),
@@ -222,12 +256,16 @@ pub struct Host {
     next_id: u8,
     pub map: usize,
     pub laps: usize,
+    pub opts: NetOptions,
     pub racing: bool,
     referee: Option<Referee>,
     race_start: Instant,
     epoch: Instant,
     /// tells the listening thread to let the port go
     stop: Arc<AtomicBool>,
+    /// answers the LAN search (None when another host on this computer has the port)
+    beacon: Option<UdpSocket>,
+    port: u16,
 }
 
 pub struct Client {
@@ -281,7 +319,60 @@ impl Host {
             }
         });
         let now = Instant::now();
-        Ok(Host { me: PlayerInfo { id: 0, ..me }, peers: Vec::new(), new_peers, next_id: 1, map, laps, racing: false, referee: None, race_start: now, epoch: now, stop })
+        let beacon = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).ok().filter(|b| b.set_nonblocking(true).is_ok());
+        Ok(Host {
+            me: PlayerInfo { id: 0, ..me },
+            peers: Vec::new(),
+            new_peers,
+            next_id: 1,
+            map,
+            laps,
+            opts: NetOptions::default(),
+            racing: false,
+            referee: None,
+            race_start: now,
+            epoch: now,
+            stop,
+            beacon,
+            port,
+        })
+    }
+
+    /// Players that have not been heard from for a while: (id, seconds).
+    pub fn silent(&self) -> Vec<(u8, f32)> {
+        let now = Instant::now();
+        self.peers
+            .iter()
+            .filter(|p| p.alive)
+            .filter_map(|p| {
+                let quiet = now.duration_since(p.heard).as_secs_f32();
+                p.info.as_ref().filter(|_| quiet > SILENT_AFTER).map(|i| (i.id, quiet))
+            })
+            .collect()
+    }
+
+    /// Sends a player away (the host chose to go on without them).
+    pub fn kick(&mut self, id: u8) -> Vec<NetEvent> {
+        let mut events = Vec::new();
+        if let Some(k) = self.peers.iter().position(|p| p.alive && p.info.as_ref().is_some_and(|i| i.id == id)) {
+            let _ = self.peers[k].tx.send(encode(&Msg::Reject { reason: "ne répondait plus".into() }));
+            self.drop_peer(k, &mut events);
+        }
+        events
+    }
+
+    /// Answers the "who is there?" of players looking for a game.
+    fn answer_search(&self) {
+        let Some(b) = &self.beacon else { return };
+        let mut buf = [0u8; 512];
+        while let Ok((len, from)) = b.recv_from(&mut buf) {
+            let Ok(Beacon::Find { version }) = serde_json::from_slice::<Beacon>(&buf[..len]) else { continue };
+            let game = Beacon::Game { name: self.me.name.clone(), port: self.port, players: self.players().len(), map: self.map, racing: self.racing, version: VERSION };
+            let _ = version;
+            if let Ok(text) = serde_json::to_vec(&game) {
+                let _ = b.send_to(&text, from);
+            }
+        }
     }
 
     pub fn players(&self) -> Vec<PlayerInfo> {
@@ -307,15 +398,15 @@ impl Host {
     }
 
     pub fn send_lobby(&self) {
-        self.broadcast(&Msg::Lobby { players: self.players(), map: self.map, laps: self.laps }, None);
+        self.broadcast(&Msg::Lobby { players: self.players(), map: self.map, laps: self.laps, opts: self.opts }, None);
     }
 
     pub fn start_race(&mut self) {
         self.racing = true;
         let players = self.players();
-        self.referee = Some(Referee::new(self.map, self.laps, &players));
+        self.referee = Some(Referee::new(self.map, self.opts.layout, self.laps, &players));
         self.race_start = Instant::now();
-        self.broadcast(&Msg::Start { players, map: self.map, laps: self.laps }, None);
+        self.broadcast(&Msg::Start { players, map: self.map, laps: self.laps, opts: self.opts }, None);
     }
 
     /// Back to the lobby after a race: new players may join again.
@@ -340,6 +431,7 @@ impl Host {
     pub fn poll(&mut self) -> Vec<NetEvent> {
         let mut events = Vec::new();
         let now = Instant::now();
+        self.answer_search();
         while let Ok((tx, rx)) = self.new_peers.try_recv() {
             self.peers.push(Peer { info: None, tx, rx, alive: true, joined: now, heard: now, pinged: now, rtt: None });
         }
@@ -443,7 +535,7 @@ impl Host {
             self.send_lobby();
         }
         if lobby_changed {
-            events.push(NetEvent::Lobby { players: self.players(), map: self.map, laps: self.laps });
+            events.push(NetEvent::Lobby { players: self.players(), map: self.map, laps: self.laps, opts: self.opts });
         }
         events
     }
@@ -546,8 +638,8 @@ impl Client {
                     events.push(NetEvent::Rejected(reason));
                     return events;
                 }
-                Msg::Lobby { players, map, laps } => events.push(NetEvent::Lobby { players, map, laps }),
-                Msg::Start { players, map, laps } => events.push(NetEvent::Start { players, map, laps }),
+                Msg::Lobby { players, map, laps, opts } => events.push(NetEvent::Lobby { players, map, laps, opts }),
+                Msg::Start { players, map, laps, opts } => events.push(NetEvent::Start { players, map, laps, opts }),
                 m @ Msg::State { .. } => events.push(NetEvent::State(m)),
                 Msg::Finish { id, time } => events.push(NetEvent::Finish { id, time }),
                 Msg::Bye { id } => events.push(NetEvent::Left(id)),
@@ -591,6 +683,74 @@ impl Net {
     }
 }
 
+/// The LAN search, over UDP (JSON tagged by "t" like the game messages).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Beacon {
+    /// a player looking for games
+    Find { version: u32 },
+    /// a host's answer
+    Game { name: String, port: u16, players: usize, map: usize, racing: bool, version: u32 },
+}
+
+/// A game found on the local network.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LanGame {
+    /// address to join ("192.168.1.20:47820")
+    pub addr: String,
+    pub name: String,
+    pub players: usize,
+    pub map: usize,
+    pub racing: bool,
+    pub version: u32,
+    seen: Instant,
+}
+
+/// Looks for games on the local network: asks every second, keeps the answers
+/// heard in the last 4 seconds.
+pub struct Finder {
+    sock: Option<UdpSocket>,
+    asked: Option<Instant>,
+    pub games: Vec<LanGame>,
+    /// where to ask: the broadcast address, and this computer
+    targets: Vec<SocketAddr>,
+}
+
+impl Finder {
+    pub fn new() -> Finder {
+        let sock = UdpSocket::bind("0.0.0.0:0").ok().filter(|s| s.set_broadcast(true).is_ok() && s.set_nonblocking(true).is_ok());
+        let targets = [format!("255.255.255.255:{DISCOVERY_PORT}"), format!("127.0.0.1:{DISCOVERY_PORT}")].iter().filter_map(|a| a.parse().ok()).collect();
+        Finder { sock, asked: None, games: Vec::new(), targets }
+    }
+
+    pub fn poll(&mut self) {
+        let Some(sock) = &self.sock else { return };
+        let now = Instant::now();
+        if self.asked.is_none_or(|t| now.duration_since(t).as_secs_f32() >= 1.0) {
+            self.asked = Some(now);
+            if let Ok(text) = serde_json::to_vec(&Beacon::Find { version: VERSION }) {
+                for t in &self.targets {
+                    let _ = sock.send_to(&text, t);
+                }
+            }
+        }
+        let mut buf = [0u8; 512];
+        while let Ok((len, from)) = sock.recv_from(&mut buf) {
+            let Ok(Beacon::Game { name, port, players, map, racing, version }) = serde_json::from_slice::<Beacon>(&buf[..len]) else { continue };
+            let addr = format!("{}:{port}", from.ip());
+            let game = LanGame { addr: addr.clone(), name: crate::profile::clean_name(&name), players, map: map.min(2), racing, version, seen: now };
+            match self.games.iter_mut().find(|g| g.addr == addr) {
+                Some(g) => *g = game,
+                None => self.games.push(game),
+            }
+        }
+        // the same game may answer on loopback and on the LAN address: keep one
+        self.games.retain(|g| now.duration_since(g.seen).as_secs_f32() < 4.0);
+        let mut seen = std::collections::HashSet::new();
+        self.games.retain(|g| seen.insert((g.name.clone(), g.addr.rsplit(':').next().unwrap_or("").to_string(), g.players)));
+    }
+}
+
 /// This computer's address on the local network, to tell the other players.
 pub fn lan_ip() -> Option<String> {
     // connecting a UDP socket sends nothing; it only picks the outgoing interface
@@ -604,9 +764,9 @@ mod tests {
     use super::*;
 
     /// Where grid slot `slot` of map `map` is: the only place a car may be before the start.
-    pub(crate) fn grid_spot(map: usize, slot: usize) -> macroquad::math::Vec2 {
+    pub(crate) fn grid_spot(map: usize, layout: Layout, slot: usize) -> macroquad::math::Vec2 {
         let m = &crate::maps::maps()[map];
-        let track = crate::track::Track::new(&m.shape, m.width);
+        let track = crate::track::Track::for_map(m, layout);
         let (idx, lane) = crate::world::grid_slot(&track, slot);
         track.lateral(idx, lane)
     }
@@ -638,6 +798,14 @@ mod tests {
         assert_eq!(encode(&Msg::Ping { ms: 1234 }), r#"{"t":"ping","ms":1234}"#);
         let hello: Msg = serde_json::from_str(r#"{"name":"Ana","t":"hello","car":1,"color":4,"version":1}"#).unwrap();
         assert_eq!(hello, Msg::Hello { name: "Ana".into(), car: 1, color: 4, version: 1 });
+        // race options: the layout in full, missing fields get their defaults
+        let opts = NetOptions { layout: Layout { reverse: true, width: -1, alt: false }, weather: 3, collisions: false };
+        let start = encode(&Msg::Start { players: vec![], map: 2, laps: 4, opts });
+        assert_eq!(start, r#"{"t":"start","players":[],"map":2,"laps":4,"opts":{"layout":{"reverse":true,"width":-1,"alt":false},"weather":3,"collisions":false}}"#);
+        let lobby: Msg = serde_json::from_str(r#"{"t":"lobby","players":[],"map":1,"laps":3,"opts":{"weather":2}}"#).unwrap();
+        assert_eq!(lobby, Msg::Lobby { players: vec![], map: 1, laps: 3, opts: NetOptions { weather: 2, ..Default::default() } });
+        let find = serde_json::to_string(&Beacon::Find { version: VERSION }).unwrap();
+        assert_eq!(find, format!(r#"{{"t":"find","version":{VERSION}}}"#));
     }
 
     /// A host and two clients on this computer: join, lobby, start, states relayed.
@@ -652,7 +820,7 @@ mod tests {
         let mut b = Net::Client(Client::connect(&addr, "Bob", 2, 5));
         assert_eq!(wait_for(&mut host, &mut b, |e| matches!(e, NetEvent::Joined(_))), Some(NetEvent::Joined(2)));
         let lobby = wait_for(&mut host, &mut a, |e| matches!(e, NetEvent::Lobby { players, .. } if players.len() == 3)).expect("lobby");
-        if let NetEvent::Lobby { players, map, laps } = lobby {
+        if let NetEvent::Lobby { players, map, laps, .. } = lobby {
             assert_eq!((map, laps), (1, 3));
             assert_eq!(players[2].name, "Bob");
         }
@@ -663,7 +831,7 @@ mod tests {
 
         // a state far from Bob's grid box is dropped; one on it goes through the
         // host to Alice, with Bob's id forced and the host's own progress
-        let grid = grid_spot(1, 2);
+        let grid = grid_spot(1, Layout::default(), 2);
         b.send(&Msg::State { id: 9, x: grid.x + 300.0, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0, ts: 0.0 });
         b.send(&Msg::State { id: 9, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 2.9, brake: false, slide: 0.0, ts: 0.0 });
         // a client cannot announce its own finish
@@ -722,6 +890,16 @@ mod tests {
         let Net::Host(h) = &host else { unreachable!() };
         assert!(h.peer_rtt(1).is_some_and(|r| r < 0.2), "host round trip");
 
+        // the host answers the LAN search
+        let mut finder = Finder::new();
+        let t0 = Instant::now();
+        while finder.games.is_empty() && t0.elapsed() < Duration::from_secs(3) {
+            let _ = host.poll();
+            finder.poll();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(finder.games.iter().any(|g| g.name == "Hôte" && g.addr.ends_with(&format!(":{port}")) && g.racing), "{:?}", finder.games);
+
         // closing the host frees the port at once
         drop(host);
         drop(a);
@@ -762,6 +940,10 @@ mod tests {
     fn probe_host(port: u16) -> bool {
         let me = PlayerInfo { id: 0, name: "Rust".into(), car: 0, color: 0 };
         let mut host = Net::Host(Host::start(me, 2, 1, port).unwrap());
+        // a reversed, wide layout in the rain: the grid boxes must agree across the ports
+        if let Net::Host(h) = &mut host {
+            h.opts = probe_options();
+        }
         let t0 = Instant::now();
         let (mut started, mut got_state, mut got_finish) = (false, false, false);
         while t0.elapsed() < Duration::from_secs(20) && !got_state {
@@ -775,7 +957,7 @@ mod tests {
                         started = true;
                     }
                     // the client's grid box, with the host's progress (before the line: below 0)
-                    NetEvent::State(Msg::State { x, cp, .. }) if x == grid_spot(2, 1).x && cp < 0.0 => got_state = true,
+                    NetEvent::State(Msg::State { x, cp, .. }) if x == grid_spot(2, probe_options().layout, 1).x && cp < 0.0 => got_state = true,
                     // the client's own finish is never accepted
                     NetEvent::Finish { .. } => got_finish = true,
                     _ => {}
@@ -795,6 +977,11 @@ mod tests {
         got_state && !got_finish
     }
 
+    /// The options both probes use.
+    fn probe_options() -> NetOptions {
+        NetOptions { layout: Layout { reverse: true, width: 1, alt: true }, weather: 2, collisions: true }
+    }
+
     fn probe_join(addr: &str) -> bool {
         let mut net = Net::Client(Client::connect(addr, "Rust", 1, 3));
         let t0 = Instant::now();
@@ -803,7 +990,7 @@ mod tests {
             for e in net.poll() {
                 println!("join <- {e:?}");
                 match e {
-                    NetEvent::Start { players, map, laps } => racing = players.len() == 2 && map == 2 && laps == 1,
+                    NetEvent::Start { players, map, laps, opts } => racing = players.len() == 2 && map == 2 && laps == 1 && opts == probe_options(),
                     NetEvent::State(Msg::State { id: 0, x, .. }) if x == 1.5 => got_state = true,
                     _ => {}
                 }
@@ -811,7 +998,7 @@ mod tests {
             if racing {
                 let id = net.my_id().unwrap_or(0);
                 // slot 1 of map 2: where the host expects this car before the start
-                let grid = grid_spot(2, 1);
+                let grid = grid_spot(2, probe_options().layout, 1);
                 net.send(&Msg::State { id, x: grid.x, z: grid.y, h: 0.0, vx: 0.0, vz: 0.0, yaw: 0.0, steer: 0.0, cp: 0.25, brake: true, slide: 0.0, ts: 0.0 });
                 net.send(&Msg::Finish { id, time: 12.5 });
             }

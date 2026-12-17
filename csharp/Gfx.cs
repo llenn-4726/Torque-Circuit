@@ -86,8 +86,12 @@ public static class Gfx
     public static void Begin() { if (capV is null) Rlgl.Begin((int)DrawMode.Triangles); }
     public static void End() { if (capV is null) Rlgl.End(); }
 
+    /// <summary>Alpha multiplier for what is drawn (ghost cars).</summary>
+    public static float Fade = 1f;
+
     static void Emit(Vector3 p, Color c)
     {
+        if (Fade < 1f) c = new Color(c.R, c.G, c.B, (byte)(c.A * Fade));
         if (capV is not null)
         {
             capV.Add(p);
@@ -349,7 +353,7 @@ public static class Gfx
         s.CopyTo(ms);
         var codepoints = new List<int>();
         for (int c = 32; c < 256; c++) codepoints.Add(c);
-        codepoints.AddRange([0x2014, 0x2019, 0x2026, 0x2039, 0x203A, 0x2190, 0x2191, 0x2192, 0x2193, 0x21C4, 0x2714, 0x20AC]);
+        codepoints.AddRange([0x2014, 0x2019, 0x2026, 0x2039, 0x203A, 0x2190, 0x2191, 0x2192, 0x2193, 0x21C4, 0x2713, 0x2714, 0x25B6, 0x20AC]);
         font = LoadFontFromMemory(".ttf", ms.ToArray(), 72, codepoints.ToArray(), codepoints.Count);
         GenTextureMipmaps(ref font.Texture);
         SetTextureFilter(font.Texture, TextureFilter.Trilinear);

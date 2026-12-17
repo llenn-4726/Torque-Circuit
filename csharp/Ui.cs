@@ -38,12 +38,14 @@ public sealed class Menu
 {
     public int Sel;
     Vector2 lastMouse = new(-1f, -1f);
+    /// <summary>row height at scale 1 (46 by default)</summary>
+    public float RowHeight = 46f;
 
     /// <summary>Draws the rows in a column and returns the action of this frame, if any.</summary>
     public (int row, UiAction action)? Run(IReadOnlyList<Row> rows, float x, float y, float w, Nav nav)
     {
         float s = Ui.Scale();
-        float rowH = 46f * s;
+        float rowH = RowHeight * s;
         int count = rows.Count;
         if (count == 0) return null;
         Sel = Math.Min(Sel, count - 1);
@@ -131,7 +133,7 @@ public static class Ui
     }
 
     /// <summary>Track outline of a map, fitted into a box.</summary>
-    public static void DrawMapPreview(int mapIndex, float x, float y, float w, float h, float? record)
+    public static void DrawMapPreview(int mapIndex, Layout layout, float x, float y, float w, float h, float? record)
     {
         float s = Scale();
         var map = Maps.All[mapIndex];
@@ -139,7 +141,8 @@ public static class Ui
         Panel(x, y, w, h, 0.7f);
         Text(map.Name, x + 20f * s, y + 40f * s, 30f * s, Color.White);
         Text(map.Subtitle, x + 20f * s, y + 66f * s, 18f * s, accent);
-        var track = new Track(map.Shape, map.Width);
+        var track = Track.ForMap(map, layout);
+        TextRight(layout.Label(), x + w - 20f * s, y + 40f * s, 18f * s, Dim);
         Vector2 lo = new(float.MaxValue), hi = new(float.MinValue);
         foreach (var p in track.Center)
         {
@@ -155,6 +158,17 @@ public static class Ui
         for (int i = 0; i < n; i++) DrawLineEx(Pt(track.Center[i]), Pt(track.Center[(i + 1) % n]), 9f * s, Rgba(0f, 0f, 0f, 0.5f));
         for (int i = 0; i < n; i++) DrawLineEx(Pt(track.Center[i]), Pt(track.Center[(i + 1) % n]), 5f * s, accent);
         DrawCircleV(Pt(track.Center[0]), 6f * s, Color.White);
+        // which way the cars go: an arrow a little after the start
+        int ia = Math.Max(n / 30, 1);
+        Vector2 pa = Pt(track.Center[ia]), pb = Pt(track.Center[ia + 2]);
+        var d = pb - pa;
+        d = d.LengthSquared() > 0f ? Vector2.Normalize(d) : Vector2.Zero;
+        var side = new Vector2(-d.Y, d.X);
+        var tip = pb + d * 10f * s;
+        Vector2 c1 = pb - d * 6f * s + side * 8f * s, c2 = pb - d * 6f * s - side * 8f * s;
+        // raylib draws one winding only: both, whichever way the arrow points
+        DrawTriangle(tip, c1, c2, Color.White);
+        DrawTriangle(tip, c2, c1, Color.White);
         // description, wrapped
         float ly = y + h - 96f * s;
         foreach (var line in Wrap(map.Description, 17f * s, w - 40f * s))

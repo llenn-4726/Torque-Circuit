@@ -4,21 +4,144 @@
 //! Port twin: ../csharp/Race.cs.
 
 use crate::ai::{road_grip, wrap_angle, AiDriver};
-use crate::cars::{all_specs, build_params, Handling, Levels};
+use crate::cars::{all_specs, build_tuned, Handling, Levels};
 use crate::gfx::{to3, with_alpha, Batch, Billboards};
 use crate::maps::all_maps;
-use crate::physics::{Car, Input};
-use crate::track::{Rng, TrackPos, CHECKPOINTS};
+use crate::physics::{Car, Input, Surface};
+use crate::replay::{Frame, Ghost, LapRecorder, Recording, MAX_RECORDING, SAMPLE_EVERY};
+use crate::track::{Layout, Rng, TrackPos, CHECKPOINTS};
 use crate::world::{draw_car, dust_color, grid_slot, CarPose, World, RAIL_GAP};
 use macroquad::prelude::*;
 use std::collections::VecDeque;
+use std::f32::consts::TAU;
 
 pub const PHYSICS_DT: f32 = 1.0 / 240.0;
 /// Countdown length before the lights go out (s).
 pub const COUNTDOWN: f32 = 4.0;
 pub const CAMERA_NAMES: [&str; 3] = ["Poursuite", "Poursuite loin", "Capot"];
 /// Prize money by finishing position (race against the AI or online).
-pub const PRIZES: [u32; 6] = [1200, 800, 500, 300, 200, 100];
+pub const PRIZES: [u32; 6] = [1500, 1000, 700, 450, 300, 200];
+
+/// Weather choices, in the order of `RaceOptions::weather`.
+pub const WEATHERS: [&str; 4] = ["Sec", "Humide", "Pluie", "Variable"];
+/// Rolling start: speed limit of the formation before the lights go out (m/s).
+pub const ROLLING_SPEED: f32 = 16.0;
+/// Rolling start: the grid stands this much further back (m).
+pub const ROLLING_BACK: f32 = 70.0;
+/// A lap is timed in three sectors, at the thirds of the track.
+pub const SECTORS: usize = 3;
+/// A car this close to the racing line (m) drives on the rubbered, drier line.
+pub const LINE_WIDTH: f32 = 2.0;
+
+/// The race setup options besides the circuit, the cars and the length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RaceOptions {
+    pub layout: Layout,
+    /// index in `WEATHERS`
+    pub weather: usize,
+    /// a rolling start behind a speed limit instead of a standing start
+    pub rolling: bool,
+    /// cars hit each other (else they drive through)
+    pub collisions: bool,
+    /// > 0: a timed race of this many minutes (plus the lap the leader is on)
+    pub minutes: usize,
+    /// assists: braking hints, anti-lock brakes, traction control
+    pub markers: bool,
+    pub abs: bool,
+    pub tc: bool,
+    /// time trial: race against the ghost of the record lap
+    pub ghost: bool,
+}
+
+impl Default for RaceOptions {
+    fn default() -> Self {
+        RaceOptions { layout: Layout::default(), weather: 0, rolling: false, collisions: true, minutes: 0, markers: false, abs: false, tc: false, ghost: true }
+    }
+}
+
+/// Track conditions: rain falling, water on the road, the racing line that
+/// dries first, and rubber laid down by the cars.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Weather {
+    pub kind: usize,
+    /// 0..1, rain falling now
+    pub rain: f32,
+    /// 0..1, water on the road
+    pub wet: f32,
+    /// 0..1, how much drier the racing line is than the rest
+    pub line_dry: f32,
+    /// 0..1, rubber on the racing line (laps driven)
+    pub rubber: f32,
+}
+
+impl Weather {
+    pub fn new(kind: usize) -> Weather {
+        let kind = kind.min(WEATHERS.len() - 1);
+        Weather { kind, rain: Weather::rain_at(kind, 0.0), wet: [0.0, 0.6, 0.9, 0.0][kind], line_dry: 0.0, rubber: 0.0 }
+    }
+
+    /// Rain falling at race time `t`: none, none, steady, or a shower every
+    /// 5 minutes (it starts after about a minute and lasts two).
+    pub fn rain_at(kind: usize, t: f32) -> f32 {
+        match kind {
+            2 => 1.0,
+            3 => (1.8 * (TAU * (t.max(0.0) - 40.0) / 300.0).sin() - 0.5).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
+    }
+
+    /// The road gets wet in about 25 s of rain and dries in about 3 minutes;
+    /// the racing line dries first, rain washes the rubber away.
+    pub fn update(&mut self, clock: f32, dt: f32) {
+        self.rain = Weather::rain_at(self.kind, clock);
+        if self.rain > self.wet {
+            self.wet += (self.rain - self.wet) * (dt / 25.0).min(1.0);
+        } else {
+            self.wet = (self.wet - dt / 200.0).max(self.rain);
+        }
+        if self.rain < 0.3 && self.wet > 0.0 {
+            self.line_dry = (self.line_dry + dt / 60.0).min(0.6);
+        } else if self.rain >= 0.3 {
+            self.line_dry = (self.line_dry - dt / 20.0).max(0.0);
+        }
+        self.rubber = (self.rubber - dt * 0.01 * self.rain).max(0.0);
+    }
+
+    /// Grip factor on the road: water takes up to 28 % (15 % on a loose road),
+    /// rubber gives up to 3 % on the line, loose gravel off the line takes 6 %.
+    pub fn grip(&self, near_line: bool, loose: bool) -> f32 {
+        let water = if near_line { self.wet * (1.0 - self.line_dry) } else { self.wet };
+        let mut g = 1.0 - water * if loose { 0.15 } else { 0.28 };
+        if near_line {
+            g *= 1.0 + 0.03 * self.rubber;
+        } else if loose {
+            g *= 0.94;
+        }
+        g
+    }
+
+    /// Off the road: wet grass is slippery.
+    pub fn off_grip(&self) -> f32 {
+        1.0 - 0.25 * self.wet
+    }
+}
+
+/// Surface `s` with its grip scaled.
+fn scaled(s: Surface, k: f32) -> Surface {
+    Surface { grip: s.grip * k, ..s }
+}
+
+/// What the braking hint shows: the next corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CornerHint {
+    /// metres to the apex
+    pub dist: f32,
+    /// speed to take it at (km/h)
+    pub kmh: f32,
+    pub left: bool,
+    /// metres before braking must start (<= 0: brake now)
+    pub brake_in: f32,
+}
 
 /// Prize for finishing at `position` (1 = winner): `PRIZES` times the
 /// difficulty factor (1 online) times laps / 3, rounded to 10.
@@ -54,6 +177,10 @@ pub struct EntrantSetup {
     pub driver: Driver,
     pub skill: f32,
     pub net_id: u8,
+    /// chassis preparation (`cars::TUNES`)
+    pub tune: usize,
+    /// AI personality (`ai::STYLES`)
+    pub style: usize,
 }
 
 pub struct RaceSetup {
@@ -63,6 +190,9 @@ pub struct RaceSetup {
     pub entrants: Vec<EntrantSetup>,
     pub handling: Handling,
     pub quality: usize,
+    pub opts: RaceOptions,
+    /// time trial: the record lap to race against
+    pub ghost: Option<Ghost>,
 }
 
 /// Remote cars are shown this far in the past (seconds), between two known states.
@@ -203,6 +333,30 @@ pub struct Race {
     pub world: World,
     pub mode: Mode,
     pub laps: usize,
+    pub opts: RaceOptions,
+    pub weather: Weather,
+    /// racing line offset at each segment
+    line: Vec<f32>,
+    /// the corners: (apex index, radius m, turns left)
+    corners: Vec<(usize, f32, bool)>,
+    /// timed race: the leader crossed the line after the time ran out
+    pub flag: bool,
+    /// every car, 20 times a second, for the replay
+    pub recording: Recording,
+    rec_next: f32,
+    /// the player's lap in progress, and its sectors
+    lap_rec: LapRecorder,
+    pub sectors: [Option<f32>; SECTORS],
+    pub last_sectors: [Option<f32>; SECTORS],
+    pub best_sectors: [Option<f32>; SECTORS],
+    /// the record lap's ghost, and the best lap of this session
+    pub record_ghost: Option<Ghost>,
+    pub session_ghost: Option<Ghost>,
+    /// the player's lap just completed (the app keeps it if it is a record)
+    pub completed: Option<Ghost>,
+    /// replay: time from the start of the recording, and the car followed
+    pub replay: Option<f32>,
+    pub replay_focus: usize,
     pub entrants: Vec<Entrant>,
     /// local player's entrant, None in the menu demo
     pub player: Option<usize>,
@@ -230,21 +384,28 @@ pub struct Race {
 impl Race {
     pub fn new(setup: &RaceSetup) -> Race {
         let map = &all_maps()[setup.map];
-        let world = World::new(map, setup.quality);
+        let world = World::new(map, setup.opts.layout, setup.quality);
+        let n = world.track.len();
+        let seg = world.track.length / n as f32;
+        let rolling_back = if setup.opts.rolling { (ROLLING_BACK / seg).round() as usize } else { 0 };
         let mut entrants = Vec::new();
         for (slot, e) in setup.entrants.iter().enumerate() {
             let spec = &all_specs()[e.car];
             let handling = if e.driver == Driver::Player { setup.handling } else { Handling::default() };
-            let params = build_params(spec, &e.levels, handling);
+            let params = build_tuned(spec, &e.levels, e.tune, handling);
             let (idx, lane) = grid_slot(&world.track, slot);
+            let idx = (idx + n - rolling_back) % n;
             let pos = world.track.lateral(idx, lane);
-            let car = Car::new(pos, world.track.heading_at(idx), params.clone());
+            let mut car = Car::new(pos, world.track.heading_at(idx), params.clone());
+            if setup.opts.rolling {
+                car.vel = car.forward() * ROLLING_SPEED * 0.8;
+            }
             let tp = world.track.locate(pos);
             let top_kmh = 0.9 * (params.power / params.drag).cbrt() * 3.6;
             entrants.push(Entrant {
                 setup: e.clone(),
                 car,
-                ai: AiDriver::new(e.skill, lane * 0.4),
+                ai: AiDriver::new(e.skill, lane * 0.4).with_style(e.style),
                 tp,
                 input: Input::default(),
                 started: false,
@@ -271,13 +432,37 @@ impl Race {
         }
         let player = entrants.iter().position(|e| e.setup.driver == Driver::Player);
         let cam_yaw = entrants.first().map_or(0.0, |e| e.car.heading);
+        let line = world.track.racing_line();
+        let corners = world
+            .track
+            .corners(0.03)
+            .into_iter()
+            .map(|(i, bend)| (i, 2.0 * seg / bend.abs().max(1e-4), bend < 0.0))
+            .collect();
+        let clock = if setup.mode == Mode::Training { 0.0 } else { -COUNTDOWN };
         Race {
             world,
             mode: setup.mode,
             laps: setup.laps,
+            opts: setup.opts,
+            weather: Weather::new(setup.opts.weather),
+            line,
+            corners,
+            flag: false,
+            recording: Recording { start: clock, frames: Vec::new() },
+            rec_next: clock,
+            lap_rec: LapRecorder::default(),
+            sectors: [None; SECTORS],
+            last_sectors: [None; SECTORS],
+            best_sectors: [None; SECTORS],
+            record_ghost: setup.ghost.clone(),
+            session_ghost: None,
+            completed: None,
+            replay: None,
+            replay_focus: 0,
             entrants,
             player,
-            clock: if setup.mode == Mode::Training { 0.0 } else { -COUNTDOWN },
+            clock,
             events: Vec::new(),
             camera: Camera3D::default(),
             cam_mode: 0,
@@ -374,19 +559,35 @@ impl Race {
         }
 
         // inputs: players, AI (once per frame), nothing before the start
+        // (a rolling start drives behind a speed limit)
         let n = self.n();
         let others: Vec<(Vec2, f32)> = self.entrants.iter().map(|e| (e.car.pos, e.car.speed())).collect();
         let map = self.world.map;
+        let rolling = self.opts.rolling && self.clock < 0.0;
+        let moving = self.clock >= 0.0 || rolling;
+        let loose = map.road.loose > 0.5;
+        self.weather.update(self.clock.max(0.0), dt);
+        let ai_road = scaled(map.road, self.weather.grip(true, loose));
         for i in 0..self.entrants.len() {
             let e = &mut self.entrants[i];
             let finished = e.finish_time.is_some();
             e.input = match e.setup.driver {
-                Driver::Player if self.clock >= 0.0 && !finished => player_input,
+                Driver::Player if moving && !finished => {
+                    let mut input = player_input;
+                    // assists: traction control and anti-lock brakes ease off when the wheels spin or lock
+                    if self.opts.tc && input.throttle > 0.0 && e.car.wheelspin > 0.15 {
+                        input.throttle *= (1.0 - (e.car.wheelspin - 0.15) * 3.0).clamp(0.3, 1.0);
+                    }
+                    if self.opts.abs && input.brake > 0.0 && e.car.wheelspin > 0.1 {
+                        input.brake *= 0.7;
+                    }
+                    input
+                }
                 Driver::Player if finished => Input { brake: 0.4, ..Default::default() },
-                Driver::Ai if self.clock >= 0.0 => {
-                    let grip = road_grip(&e.car.params, map.road);
+                Driver::Ai if moving => {
+                    let grip = road_grip(&e.car.params, ai_road);
                     let mut near: Vec<(Vec2, f32)> = others.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, o)| *o).collect();
-                    near.retain(|(p, _)| p.distance_squared(e.car.pos) < 400.0);
+                    near.retain(|(p, _)| p.distance_squared(e.car.pos) < 625.0);
                     let mut input = e.ai.drive(&self.world.track, &e.car, &e.tp, grip, &near, dt);
                     if finished {
                         input.throttle *= 0.5;
@@ -395,14 +596,29 @@ impl Race {
                 }
                 _ => Input { handbrake: true, ..Default::default() },
             };
+            if rolling && e.car.speed() > ROLLING_SPEED {
+                e.input.throttle = 0.0;
+                e.input.brake = e.input.brake.max(0.2);
+            }
         }
 
-        // physics at a fixed step
+        // physics at a fixed step, each car on the grip of where it is
+        let surfaces: Vec<Surface> = self
+            .entrants
+            .iter()
+            .map(|e| {
+                if e.off_road {
+                    scaled(map.off_road, self.weather.off_grip())
+                } else {
+                    let near = (e.tp.offset - self.line[e.tp.index % n]).abs() < LINE_WIDTH;
+                    scaled(map.road, self.weather.grip(near, loose))
+                }
+            })
+            .collect();
         self.accumulator += dt;
         while self.accumulator >= PHYSICS_DT {
-            for e in self.entrants.iter_mut().filter(|e| e.is_local()) {
-                let surface = if e.off_road { map.off_road } else { map.road };
-                e.car.step(&e.input, surface, PHYSICS_DT);
+            for (e, surface) in self.entrants.iter_mut().zip(&surfaces).filter(|(e, _)| e.is_local()) {
+                e.car.step(&e.input, *surface, PHYSICS_DT);
             }
             self.accumulator -= PHYSICS_DT;
         }
@@ -435,7 +651,9 @@ impl Race {
 
         self.collide_rails();
         self.collide_props();
-        self.collide_cars();
+        if self.opts.collisions {
+            self.collide_cars();
+        }
         if self.started() {
             self.update_laps(n);
         }
@@ -443,43 +661,229 @@ impl Race {
         self.update_body(dt);
         self.update_effects(dt);
         self.update_camera(dt);
+        self.world.overcast = (self.weather.rain * 0.85 + self.weather.wet * 0.15).min(1.0);
+        self.record();
+    }
+
+    /// Samples every car for the replay, and the player's lap for its ghost and sectors.
+    fn record(&mut self) {
+        if self.player.is_none() {
+            return;
+        }
+        while self.clock >= self.rec_next && self.recording.duration() < MAX_RECORDING {
+            let frame = self
+                .entrants
+                .iter()
+                .map(|e| Frame { pos: e.car.pos, heading: e.car.heading, steer: e.car.steer, roll: e.roll, pitch: e.pitch, speed: e.car.local_velocity().0, braking: e.input.brake > 0.1 || e.input.handbrake })
+                .collect();
+            self.recording.frames.push(frame);
+            self.rec_next += SAMPLE_EVERY;
+        }
+        let Some(p) = self.player else { return };
+        let e = &self.entrants[p];
+        if e.started && e.finish_time.is_none() && self.mode != Mode::Training {
+            let t = self.clock - e.lap_start;
+            self.lap_rec.push(t, e.tp.index, e.car.pos, e.car.heading, e.car.steer);
+            let n = self.n();
+            for k in 0..SECTORS - 1 {
+                if self.sectors[k].is_none() {
+                    let at = self.lap_rec.splits.get((k + 1) * n / SECTORS).copied().unwrap_or(-1.0);
+                    if at >= 0.0 {
+                        let before = if k == 0 { 0.0 } else { self.lap_rec.splits[k * n / SECTORS].max(0.0) };
+                        self.sectors[k] = Some(at - before);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The ghost to beat: the faster of the record lap and the session's best.
+    pub fn reference(&self) -> Option<&Ghost> {
+        match (&self.record_ghost, &self.session_ghost) {
+            (Some(a), Some(b)) => Some(if b.lap < a.lap { b } else { a }),
+            (a, b) => a.as_ref().or(b.as_ref()),
+        }
+    }
+
+    /// Sector times of a ghost lap.
+    pub fn ghost_sectors(&self, g: &Ghost) -> [Option<f32>; SECTORS] {
+        let n = self.n();
+        let mut out = [None; SECTORS];
+        let mut before = 0.0;
+        for (k, slot) in out.iter_mut().enumerate() {
+            let at = if k == SECTORS - 1 { g.lap } else { g.splits.get((k + 1) * n / SECTORS).copied().unwrap_or(-1.0) };
+            if at < 0.0 {
+                return out;
+            }
+            *slot = Some(at - before);
+            before = at;
+        }
+        out
+    }
+
+    /// Live gap to the reference lap (s): < 0 when ahead of it.
+    pub fn live_delta(&self) -> Option<f32> {
+        let e = &self.entrants[self.player?];
+        if !e.started || e.finish_time.is_some() || self.mode == Mode::Training {
+            return None;
+        }
+        let at = self.reference()?.time_at(e.tp.index, e.tp.t)?;
+        Some(self.clock - e.lap_start - at)
+    }
+
+    /// Where the time trial ghost is now.
+    pub fn ghost_pose(&self) -> Option<(CarPose, usize, usize)> {
+        if self.mode != Mode::TimeTrial || !self.opts.ghost || self.replay.is_some() {
+            return None;
+        }
+        let e = &self.entrants[self.player?];
+        if !e.started || e.finish_time.is_some() {
+            return None;
+        }
+        let g = self.reference()?;
+        let (pos, heading, steer) = g.pose_at(self.clock - e.lap_start)?;
+        Some((CarPose { pos, heading, steer, ..Default::default() }, g.car, g.paint))
+    }
+
+    /// The next corner ahead of the player, for the braking hint.
+    pub fn corner_hint(&self) -> Option<CornerHint> {
+        let e = &self.entrants[self.player?];
+        let n = self.n();
+        let seg = self.world.track.length / n as f32;
+        let (apex, radius, left) = self
+            .corners
+            .iter()
+            .map(|c| (*c, (c.0 + n - e.tp.index) % n))
+            .filter(|(_, ahead)| *ahead > 0 && (*ahead as f32) * seg < 320.0)
+            .min_by_key(|(_, ahead)| *ahead)
+            .map(|(c, _)| c)?;
+        let dist = ((apex + n - e.tp.index) % n) as f32 * seg - e.tp.t * seg;
+        let loose = self.world.map.road.loose > 0.5;
+        let road = scaled(self.world.map.road, self.weather.grip(true, loose));
+        let grip = road_grip(&e.car.params, road);
+        let vc = (grip * 9.81 * radius * 0.9).sqrt().min(80.0);
+        let brake_g = e.car.params.brake_force / (e.car.params.mass * 9.81);
+        let decel = 0.75 * grip.min(brake_g) * 9.81;
+        let v = e.car.speed();
+        let need = ((v * v - vc * vc) / (2.0 * decel)).max(0.0);
+        // braking ends a little before the apex, where the turn starts
+        let entry = (dist - radius * 0.3).max(0.0);
+        Some(CornerHint { dist, kmh: vc * 3.6, left, brake_in: entry - need })
+    }
+
+    // ---------------------------------------------------------------- replay
+
+    /// Switches to playing the recording back from its start.
+    pub fn start_replay(&mut self) {
+        self.replay = Some(0.0);
+        self.replay_focus = self.player.unwrap_or(0);
+        self.particles.clear();
+    }
+
+    /// Advances the replay by `dt` (times the playback speed) and moves every car.
+    pub fn replay_update(&mut self, dt: f32) {
+        let Some(t) = self.replay else { return };
+        let t = t.clamp(0.0, self.recording.duration());
+        self.replay = Some(t);
+        self.clock = self.recording.start + t;
+        for i in 0..self.entrants.len() {
+            if let Some(f) = self.recording.frame_at(t, i) {
+                let spec = &all_specs()[self.entrants[i].setup.car];
+                let e = &mut self.entrants[i];
+                e.car.pos = f.pos;
+                e.car.heading = f.heading;
+                e.car.steer = f.steer;
+                e.car.vel = vec2(f.heading.sin(), f.heading.cos()) * f.speed;
+                e.roll = f.roll;
+                e.pitch = f.pitch;
+                e.wheel_spin = (e.wheel_spin + f.speed / spec.wheel_radius * dt) % TAU;
+                e.input.brake = if f.braking { 1.0 } else { 0.0 };
+            }
+        }
+        self.update_camera(dt.abs().min(0.1));
     }
 
     fn update_laps(&mut self, n: usize) {
         let width = self.world.track.width;
         for i in 0..self.entrants.len() {
-            let e = &mut self.entrants[i];
+            let e = &self.entrants[i];
             if !e.is_local() || e.finish_time.is_some() {
                 continue;
             }
             let cp_index = self.world.track.checkpoint_index(e.next_cp);
             let rel = (e.tp.index + n - cp_index) % n;
             if rel < 10 && e.tp.dist < width * 0.5 + 14.0 {
-                e.last_cp_index = cp_index;
                 // training: checkpoints only say where "R" puts the car back
-                if self.mode != Mode::Training && e.next_cp == 0 {
-                    if !e.started {
-                        e.started = true;
-                    } else {
-                        let lap_time = self.clock - e.lap_start;
-                        e.lap_start = self.clock;
-                        e.laps_done += 1;
-                        e.last_lap = Some(lap_time);
-                        let best = e.best_lap.is_none_or(|b| lap_time < b);
-                        if best {
-                            e.best_lap = Some(lap_time);
-                        }
-                        self.events.push(RaceEvent::Lap { entrant: i, time: lap_time, best });
-                        if e.laps_done >= self.laps {
-                            e.finish_time = Some(self.clock);
-                            self.events.push(RaceEvent::Finish { entrant: i, time: self.clock });
+                let line = self.mode != Mode::Training && e.next_cp == 0;
+                let e = &mut self.entrants[i];
+                e.last_cp_index = cp_index;
+                e.next_cp = (e.next_cp + 1) % CHECKPOINTS;
+                if line {
+                    self.cross_line(i, n);
+                }
+            }
+            let e = &mut self.entrants[i];
+            let dir = self.world.track.dir[e.tp.index];
+            e.wrong_way = e.car.speed() > 4.0 && e.car.vel.normalize_or_zero().dot(dir) < -0.3;
+        }
+    }
+
+    /// Car `i` crossed the line: a lap, maybe the finish, the player's ghost and sectors.
+    fn cross_line(&mut self, i: usize, n: usize) {
+        let mine = Some(i) == self.player;
+        if !self.entrants[i].started {
+            self.entrants[i].started = true;
+        } else {
+            let e = &mut self.entrants[i];
+            let lap_time = self.clock - e.lap_start;
+            e.lap_start = self.clock;
+            e.laps_done += 1;
+            e.last_lap = Some(lap_time);
+            let best = e.best_lap.is_none_or(|b| lap_time < b);
+            if best {
+                e.best_lap = Some(lap_time);
+            }
+            let (car, paint, laps_done) = (e.setup.car, e.setup.paint, e.laps_done);
+            self.events.push(RaceEvent::Lap { entrant: i, time: lap_time, best });
+            if mine {
+                let g = self.lap_rec.finish(car, paint, lap_time);
+                // the last sector, then the session's best sectors
+                let before = g.splits.get((SECTORS - 1) * n / SECTORS).copied().unwrap_or(-1.0);
+                if before >= 0.0 {
+                    self.sectors[SECTORS - 1] = Some(lap_time - before);
+                }
+                for k in 0..SECTORS {
+                    if let Some(t) = self.sectors[k] {
+                        if self.best_sectors[k].is_none_or(|b| t < b) {
+                            self.best_sectors[k] = Some(t);
                         }
                     }
                 }
-                e.next_cp = (e.next_cp + 1) % CHECKPOINTS;
+                self.last_sectors = self.sectors;
+                if best {
+                    self.session_ghost = Some(g.clone());
+                }
+                self.completed = Some(g);
             }
-            let dir = self.world.track.dir[e.tp.index];
-            e.wrong_way = e.car.speed() > 4.0 && e.car.vel.normalize_or_zero().dot(dir) < -0.3;
+            // a timed race ends when the leader crosses the line after the time
+            // is up; then everybody finishes at the line
+            let done = if self.opts.minutes > 0 {
+                // ranked with the lap just counted (its progress is near 0 right after the line)
+                let leader = self.standings()[0] == i;
+                let time_up = self.clock >= self.opts.minutes as f32 * 60.0;
+                self.flag || (time_up && leader)
+            } else {
+                laps_done >= self.laps
+            };
+            if done {
+                self.flag = true;
+                self.entrants[i].finish_time = Some(self.clock);
+                self.events.push(RaceEvent::Finish { entrant: i, time: self.clock });
+            }
+        }
+        if mine && self.entrants[i].finish_time.is_none() {
+            self.lap_rec.start(n);
+            self.sectors = [None; SECTORS];
         }
     }
 
@@ -658,9 +1062,17 @@ impl Race {
 
             // tyre smoke, or dust on loose ground (always a little when fast)
             let dusty = e.off_road || loose_road;
-            let rate = if dusty { (speed / 30.0).min(1.0) * 18.0 + intensity * 30.0 } else { intensity * 45.0 };
+            // spray behind the wheels on a wet road
+            let spray = !dusty && self.weather.wet > 0.15 && speed > 8.0;
+            let rate = if dusty {
+                (speed / 30.0).min(1.0) * 18.0 + intensity * 30.0
+            } else if spray {
+                intensity * 45.0 + self.weather.wet * (speed / 25.0).min(1.0) * 14.0
+            } else {
+                intensity * 45.0
+            };
             e.smoke_acc += rate * dt;
-            let color = dust_color(map, e.off_road);
+            let color = if spray { Color::new(0.78, 0.8, 0.84, 0.32) } else { dust_color(map, e.off_road) };
             while e.smoke_acc >= 1.0 {
                 e.smoke_acc -= 1.0;
                 for w in wheels {
@@ -691,7 +1103,11 @@ impl Race {
 
     /// Car the camera follows: the player, or in the demo a car that changes.
     pub fn focus(&self) -> usize {
-        self.player.unwrap_or(self.demo_focus.min(self.entrants.len().saturating_sub(1)))
+        let last = self.entrants.len().saturating_sub(1);
+        if self.replay.is_some() {
+            return self.replay_focus.min(last);
+        }
+        self.player.unwrap_or(self.demo_focus.min(last))
     }
 
     fn update_camera(&mut self, dt: f32) {
@@ -810,6 +1226,43 @@ impl Race {
             }
             draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.pose(), night);
         }
+        // braking hint: a band across the road where braking must start
+        if self.opts.markers && self.replay.is_none() {
+            if let (Some(h), Some(p)) = (self.corner_hint(), self.player) {
+                let tp = self.entrants[p].tp;
+                let n = self.n();
+                let seg = self.world.track.length / n as f32;
+                if h.brake_in > 0.0 && h.brake_in < 200.0 {
+                    let i = tp.index + ((h.brake_in + tp.t * seg) / seg).round() as usize;
+                    let half = self.world.track.width * 0.5;
+                    let c = if h.brake_in < 40.0 { Color::new(1.0, 0.2, 0.15, 0.55) } else { Color::new(1.0, 0.8, 0.1, 0.45) };
+                    b.quad([to3(self.world.track.lateral(i, half), 0.05), to3(self.world.track.lateral(i + 1, half), 0.05), to3(self.world.track.lateral(i + 1, -half), 0.05), to3(self.world.track.lateral(i, -half), 0.05)], c);
+                }
+            }
+        }
+        // the ghost: see-through, drawn last
+        if let Some((pose, car, paint)) = self.ghost_pose() {
+            b.flush();
+            b.fade = 0.35;
+            draw_car(b, None, &all_specs()[car], paint, &pose, night);
+            b.flush();
+            b.fade = 1.0;
+        }
+        // rain: streaks that fall around the camera
+        if self.weather.rain > 0.02 {
+            let count = (self.weather.rain * 700.0) as usize;
+            let mut r = Rng(0x0BAD_5EED);
+            let look = self.camera.target - cam;
+            let right = vec3(look.z, 0.0, -look.x).normalize_or_zero() * 0.025;
+            let c = Color::new(0.75, 0.8, 0.9, 0.35);
+            for _ in 0..count {
+                let (x, z, speed, phase) = (r.range(-28.0, 28.0), r.range(-28.0, 28.0), r.range(14.0, 20.0), r.range(0.0, 20.0));
+                let y = 14.0 - (self.clock * speed + phase).rem_euclid(20.0);
+                let top = cam + vec3(x, y, z);
+                let bottom = top - vec3(0.0, 0.7, 0.0);
+                b.quad([top - right, top + right, bottom + right, bottom - right], c);
+            }
+        }
         b.flush();
         self.world.end_fog();
         for p in &self.particles {
@@ -844,6 +1297,7 @@ pub fn gear_and_rpm(kmh: f32, top_kmh: f32, wheelspin: f32) -> (u32, f32) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ai::STYLES;
     use crate::cars::PART_COUNT;
 
     /// A car on a circle (radius 50 m, 25 m/s), as its states would arrive.
@@ -889,7 +1343,7 @@ pub(crate) mod tests {
     }
 
     fn ai(name: &str, car: usize, skill: f32) -> EntrantSetup {
-        EntrantSetup { name: name.into(), car, paint: car, levels: [0; PART_COUNT], driver: Driver::Ai, skill, net_id: 0 }
+        EntrantSetup { name: name.into(), car, paint: car, levels: [0; PART_COUNT], driver: Driver::Ai, skill, net_id: 0, tune: 0, style: 0 }
     }
 
     /// A full 2-lap race with 6 AI cars on every map: everybody finishes, in a sane time.
@@ -900,9 +1354,11 @@ pub(crate) mod tests {
                 map,
                 laps: 2,
                 mode: Mode::Race,
-                entrants: (0..6).map(|k| ai(&format!("IA {k}"), k % 3, 0.86 + 0.025 * k as f32)).collect(),
+                entrants: (0..6).map(|k| EntrantSetup { style: k % STYLES.len(), ..ai(&format!("IA {k}"), k % 3, 0.86 + 0.025 * k as f32) }).collect(),
                 handling: Handling::default(),
                 quality: 0,
+                opts: RaceOptions::default(),
+                ghost: None,
             };
             let mut race = Race::new(&setup);
             let mut t = 0.0;
@@ -920,10 +1376,88 @@ pub(crate) mod tests {
         }
     }
 
+    /// Reversed narrow layout with the alternative section, changing weather,
+    /// rolling start and no contact: everybody still finishes.
+    #[test]
+    fn every_option_still_makes_a_race() {
+        for map in 0..3 {
+            let opts = RaceOptions { layout: Layout { reverse: true, width: -1, alt: true }, weather: 3, rolling: true, collisions: false, ..RaceOptions::default() };
+            let setup = RaceSetup { map, laps: 2, mode: Mode::Race, entrants: (0..4).map(|k| EntrantSetup { style: k, ..ai(&format!("IA {k}"), k % 3, 0.9) }).collect(), handling: Handling::default(), quality: 0, opts, ghost: None };
+            let mut race = Race::new(&setup);
+            // a rolling start: the cars are already moving when the lights go out
+            assert!(race.entrants.iter().all(|e| e.car.speed() > 1.0), "map {map}: rolling start");
+            let mut t = 0.0;
+            while !race.all_finished() && t < 400.0 {
+                race.update(1.0 / 60.0, Input::default());
+                t += 1.0 / 60.0;
+            }
+            println!("map {map}: finished in {t:.1} s, wet {:.2}, rain {:.2}", race.weather.wet, race.weather.rain);
+            assert!(race.all_finished(), "map {map}: not every car finished");
+        }
+    }
+
+    /// A timed race ends at the first crossing of the leader after the time is up.
+    #[test]
+    fn timed_race_ends_with_the_flag() {
+        let opts = RaceOptions { minutes: 1, ..RaceOptions::default() };
+        let setup = RaceSetup { map: 0, laps: 999, mode: Mode::Race, entrants: (0..3).map(|k| ai(&format!("IA {k}"), k, 0.9)).collect(), handling: Handling::default(), quality: 0, opts, ghost: None };
+        let mut race = Race::new(&setup);
+        let mut t = 0.0;
+        while !race.all_finished() && t < 400.0 {
+            race.update(1.0 / 60.0, Input::default());
+            t += 1.0 / 60.0;
+        }
+        assert!(race.all_finished());
+        let order = race.standings();
+        let leader = &race.entrants[order[0]];
+        println!("timed race: leader {} laps in {:.1} s", leader.laps_done, leader.finish_time.unwrap());
+        assert!(leader.finish_time.unwrap() >= 60.0);
+        assert!(race.entrants.iter().all(|e| e.laps_done >= 1 && e.laps_done <= leader.laps_done));
+    }
+
+    /// The player's laps: sectors add up to the lap, the best lap becomes the
+    /// session ghost, the gap to it is live, and the replay puts the cars back.
+    #[test]
+    fn player_laps_make_sectors_a_ghost_and_a_replay() {
+        let me = EntrantSetup { driver: Driver::Player, ..ai("Moi", 1, 0.95) };
+        let setup = RaceSetup { map: 0, laps: 3, mode: Mode::TimeTrial, entrants: vec![me], handling: Handling::default(), quality: 0, opts: RaceOptions::default(), ghost: None };
+        let mut race = Race::new(&setup);
+        let mut pilot = AiDriver::new(0.95, 0.0);
+        let mut deltas = 0;
+        let mut t = 0.0;
+        while !race.all_finished() && t < 400.0 {
+            let e = &race.entrants[0];
+            let grip = road_grip(&e.car.params, race.world.map.road);
+            let input = pilot.drive(&race.world.track, &e.car, &e.tp, grip, &[], 1.0 / 60.0);
+            race.update(1.0 / 60.0, input);
+            if race.live_delta().is_some() {
+                deltas += 1;
+            }
+            t += 1.0 / 60.0;
+        }
+        assert!(race.all_finished(), "3 laps in {t:.0} s");
+        let e = &race.entrants[0];
+        let ghost = race.session_ghost.as_ref().expect("a session ghost");
+        assert!((ghost.lap - e.best_lap.unwrap()).abs() < 1e-4);
+        let last: f32 = race.last_sectors.iter().map(|s| s.expect("every sector timed")).sum();
+        println!("last lap {:.3}, sectors {:?}, best {:?}, {deltas} frames with a gap", e.last_lap.unwrap(), race.last_sectors, race.best_sectors);
+        assert!((last - e.last_lap.unwrap()).abs() < 0.02, "sectors add up to the lap");
+        assert!(deltas > 60 * 30, "a live gap during laps 2 and 3");
+        // the replay
+        let end = race.entrants[0].car.pos;
+        assert!(race.recording.duration() > 100.0);
+        race.start_replay();
+        race.replay = Some(race.recording.duration() * 0.5);
+        race.replay_update(1.0 / 60.0);
+        let mid = race.entrants[0].car.pos;
+        assert!((mid - end).length() > 20.0, "the replay moved the car");
+        assert!(race.world.track.on_track(&race.world.track.locate(mid)), "and put it on the road");
+    }
+
     /// Training: no countdown, no laps, no finish, but "R" still knows the last checkpoint.
     #[test]
     fn training_has_no_clock_and_never_ends() {
-        let setup = RaceSetup { map: 0, laps: 3, mode: Mode::Training, entrants: vec![ai("Essai", 0, 0.95)], handling: Handling::default(), quality: 0 };
+        let setup = RaceSetup { map: 0, laps: 3, mode: Mode::Training, entrants: vec![ai("Essai", 0, 0.95)], handling: Handling::default(), quality: 0, opts: RaceOptions::default(), ghost: None };
         let mut race = Race::new(&setup);
         assert!(race.started(), "training starts at once");
         let mut events = 0;

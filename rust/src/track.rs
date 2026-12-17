@@ -4,10 +4,88 @@
 
 use crate::maps::{MapSpec, Scenery, Shape};
 use macroquad::math::{vec2, Vec2};
-use std::f32::consts::TAU;
+use serde::{Deserialize, Serialize};
+use std::f32::consts::{PI, TAU};
 
 pub const SEGMENTS: usize = 360;
 pub const CHECKPOINTS: usize = 8;
+
+/// Road width factor of a narrow (-1) and a wide (+1) layout.
+pub const WIDTH_FACTORS: [f32; 3] = [0.85, 1.0, 1.2];
+
+/// A variant of a circuit: driven the other way, narrower or wider, with its
+/// alternative section (a chicane where the map defines one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub reverse: bool,
+    /// -1 narrow, 0 normal, +1 wide
+    pub width: i32,
+    pub alt: bool,
+}
+
+impl Layout {
+    /// Short code for record keys: "" for the standard layout, else letters.
+    pub fn code(&self) -> String {
+        let mut c = String::new();
+        if self.reverse {
+            c.push('r');
+        }
+        match self.width {
+            w if w < 0 => c.push('n'),
+            w if w > 0 => c.push('w'),
+            _ => {}
+        }
+        if self.alt {
+            c.push('a');
+        }
+        c
+    }
+
+    pub fn from_code(code: &str) -> Layout {
+        Layout {
+            reverse: code.contains('r'),
+            width: if code.contains('n') { -1 } else if code.contains('w') { 1 } else { 0 },
+            alt: code.contains('a'),
+        }
+    }
+
+    pub fn width_factor(&self) -> f32 {
+        WIDTH_FACTORS[(self.width.clamp(-1, 1) + 1) as usize]
+    }
+
+    /// "Inversé · étroit · variante", or "Tracé normal".
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.reverse {
+            parts.push("inversé");
+        }
+        match self.width {
+            w if w < 0 => parts.push("étroit"),
+            w if w > 0 => parts.push("large"),
+            _ => {}
+        }
+        if self.alt {
+            parts.push("variante");
+        }
+        if parts.is_empty() {
+            return "Tracé normal".into();
+        }
+        let t = parts.join(" · ");
+        let mut chars = t.chars();
+        let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+        first + chars.as_str()
+    }
+
+    pub fn sanitize(&mut self) {
+        self.width = self.width.clamp(-1, 1);
+    }
+}
+
+/// Key of a circuit and its layout, for records and leaderboards: "1", "1ra"...
+pub fn track_key(map: usize, layout: Layout) -> String {
+    format!("{map}{}", layout.code())
+}
 
 pub struct Track {
     pub center: Vec<Vec2>,
@@ -29,15 +107,38 @@ pub struct TrackPos {
 }
 
 impl Track {
+    /// The standard layout of a shape.
     pub fn new(shape: &Shape, width: f32) -> Track {
-        let center: Vec<Vec2> = (0..SEGMENTS)
+        Track::build(shape, width, None, false)
+    }
+
+    /// A map in one of its layouts.
+    pub fn for_map(map: &MapSpec, layout: Layout) -> Track {
+        Track::build(&map.shape, map.width * layout.width_factor(), if layout.alt { Some(map.alt) } else { None }, layout.reverse)
+    }
+
+    /// `alt`: (from, to, amplitude, half waves): a wavy section between the
+    /// angles `from` and `to` (radians), faded in and out.
+    fn build(shape: &Shape, width: f32, alt: Option<(f32, f32, f32, f32)>, reverse: bool) -> Track {
+        let mut center: Vec<Vec2> = (0..SEGMENTS)
             .map(|i| {
                 let t = i as f32 / SEGMENTS as f32 * TAU;
-                let r = shape.base + shape.harmonics.iter().map(|(a, f, p)| a * (f * t + p).sin()).sum::<f32>();
+                let mut r = shape.base + shape.harmonics.iter().map(|(a, f, p)| a * (f * t + p).sin()).sum::<f32>();
+                if let Some((t0, t1, amp, waves)) = alt {
+                    if t > t0 && t < t1 {
+                        let u = (t - t0) / (t1 - t0);
+                        let fade = (PI * u).sin().powi(2);
+                        r += amp * fade * (waves * PI * u).sin();
+                    }
+                }
                 vec2(r * t.cos() * shape.stretch_x, r * t.sin())
             })
             .collect();
         let n = center.len();
+        if reverse {
+            // the other way round; index 0 (the start line) stays where it is
+            center = (0..n).map(|i| center[(n - i) % n]).collect();
+        }
         let mut dir = Vec::with_capacity(n);
         let mut normal = Vec::with_capacity(n);
         for i in 0..n {
@@ -139,6 +240,18 @@ impl Track {
     pub fn bend_at(&self, i: usize, half: usize) -> f32 {
         let n = self.len();
         (0..=2 * half).map(|k| self.turn_at((i + n + k - half) % n)).sum::<f32>() / (2 * half + 1) as f32
+    }
+
+    /// Radius (m) of the tightest corner, from the smoothed bend.
+    pub fn tightest_radius(&self) -> f32 {
+        let seg = self.length / self.len() as f32;
+        (0..self.len()).map(|i| 2.0 * seg / self.bend_at(i, 3).abs().max(1e-4)).fold(f32::MAX, f32::min)
+    }
+
+    /// Offset of the racing line (m, + = left) at each index: toward the inside of the corners.
+    pub fn racing_line(&self) -> Vec<f32> {
+        let half = self.width * 0.5;
+        (0..self.len()).map(|i| (-self.bend_at(i, 10) * 70.0).clamp(-(half - 2.4), half - 2.4)).collect()
     }
 
     /// The corners: (apex index, turn there), where the bend goes past `threshold`.

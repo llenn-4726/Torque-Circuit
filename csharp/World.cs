@@ -34,6 +34,8 @@ public sealed class World : IDisposable
     readonly List<(Vector2 center, List<Mesh> meshes)> cells = [];
     /// <summary>how far the world shows (fog end, metres)</summary>
     public float View = ViewDistances[2];
+    /// <summary>0..1, clouds and rain: a greyer sky and thicker fog</summary>
+    public float Overcast;
     /// <summary>Scenery is baked in square cells of this size (metres), each skipped past the view distance.</summary>
     const float CellSize = 150f;
     /// <summary>Fog end (metres) for each "Distance d'affichage" setting.</summary>
@@ -45,11 +47,11 @@ public sealed class World : IDisposable
     readonly bool gpu;
 
     /// <summary>quality 0..2 scales the amount of small scenery; gpu = false for the self-test.</summary>
-    public World(int mapIndex, int quality, bool gpu = true)
+    public World(int mapIndex, Layout layout, int quality, bool gpu = true)
     {
         MapIndex = mapIndex;
         Map = Maps.All[mapIndex];
-        Track = new Track(Map.Shape, Map.Width);
+        Track = Track.ForMap(Map, layout);
         Light = Light.FromMap(Map.Light).Hemisphere(Map.Sky, Map.Ground0);
         float density = new[] { 0.45f, 0.75f, 1f }[Math.Clamp(quality, 0, 2)];
         Props = Scenery3.Generate(Map, Track, density);
@@ -104,8 +106,7 @@ public sealed class World : IDisposable
         // road: lighter dusty edges, a darker band of rubber on the racing
         // line (toward the inside of the corners), a random tint per segment
         float half = t.Width * 0.5f;
-        var racing = new float[n];
-        for (int i = 0; i < n; i++) racing[i] = Math.Clamp(-t.BendAt(i, 10) * 70f, -(half - 2.4f), half - 2.4f);
+        var racing = t.RacingLine();
         var roadBase = Rgb(map.RoadColor);
         var tints = new float[n];
         for (int i = 0; i < n; i++) tints[i] = rng.Range(-0.06f, 0.06f);
@@ -261,7 +262,12 @@ public sealed class World : IDisposable
         Gfx.Light = oldLight;
     }
 
-    public Fog Fog() => new(Horizon(), View * 0.3f, View, Map.Night ? 0.92f : 0.8f);
+    public Fog Fog()
+    {
+        float view = View * (1f - 0.45f * Overcast);
+        float max = Map.Night ? 0.92f : 0.8f;
+        return new(Horizon(), view * 0.3f, view, max + (0.97f - max) * Overcast);
+    }
 
     /// <summary>Back to unfogged drawing (glows, particles, HUD).</summary>
     public void EndFog() => FogOff();
@@ -292,7 +298,7 @@ public sealed class World : IDisposable
     /// (a 2D gradient would fill the depth buffer and hide the world). Clear with Horizon() first.</summary>
     public void DrawSky(Vector3 cam)
     {
-        var top = Rgb(Map.Sky);
+        var top = SkyTop();
         var horizon = Horizon();
         (float r, float y, Color c)[] rings = [(2400f, -300f, horizon), (2400f, 250f, horizon), (1900f, 1100f, top), (0f, 1700f, top)];
         const int sides = 24;
@@ -313,10 +319,20 @@ public sealed class World : IDisposable
         Rlgl.DrawRenderBatchActive();
     }
 
+    /// <summary>The top of the sky, greyer under clouds.</summary>
+    Color SkyTop()
+    {
+        var top = Rgb(Map.Sky);
+        var (gr, gg, gb) = Map.Night ? (0.08f, 0.09f, 0.11f) : (0.45f, 0.47f, 0.5f);
+        float k = Overcast * 0.75f;
+        byte Mix(byte c, float g) => (byte)Math.Clamp((c / 255f + (g - c / 255f) * k) * 255f, 0f, 255f);
+        return new Color(Mix(top.R, gr), Mix(top.G, gg), Mix(top.B, gb), (byte)255);
+    }
+
     /// <summary>Sky colour at the horizon (also the clear colour).</summary>
     public Color Horizon()
     {
-        var top = Rgb(Map.Sky);
+        var top = SkyTop();
         float k = Map.Night ? 0.15f : 0.45f;
         return new Color((byte)(top.R + (255 - top.R) * k), (byte)(top.G + (255 - top.G) * k), (byte)(top.B + (255 - top.B) * k), (byte)255);
     }

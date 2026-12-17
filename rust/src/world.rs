@@ -5,7 +5,7 @@
 use crate::cars::{paint, wheel_layout, CarModel, CarSpec, Role, Station};
 use crate::gfx::{fog_off, fog_on, rgb, rgba, to3, with_alpha, Batch, Billboards, Fog, Light};
 use crate::maps::{MapSpec, Scenery};
-use crate::track::{generate_props, Prop, PropKind, Rng, Track, CHECKPOINTS};
+use crate::track::{generate_props, Layout, Prop, PropKind, Rng, Track, CHECKPOINTS};
 use macroquad::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -31,6 +31,8 @@ pub struct World {
     cells: Vec<(Vec2, Vec<Mesh>)>,
     /// how far the world shows (fog end, metres)
     pub view: f32,
+    /// 0..1, clouds and rain: a greyer sky and thicker fog
+    pub overcast: f32,
     /// world bounds of the track, for the minimap
     pub min: Vec2,
     pub max: Vec2,
@@ -53,8 +55,8 @@ pub struct CarPose {
 
 impl World {
     /// `quality` 0..2 scales the amount of small scenery.
-    pub fn new(map: &'static MapSpec, quality: usize) -> World {
-        let track = Track::new(&map.shape, map.width);
+    pub fn new(map: &'static MapSpec, layout: Layout, quality: usize) -> World {
+        let track = Track::for_map(map, layout);
         let light = Light::from_map(&map.light).hemisphere(map.sky, map.ground.0);
         let density = [0.45, 0.75, 1.0][quality.min(2)];
         let props = generate_props(map, &track, density);
@@ -73,6 +75,7 @@ impl World {
             far_meshes: Vec::new(),
             cells: Vec::new(),
             view: VIEW_DISTANCES[2],
+            overcast: 0.0,
             min,
             max,
             lamps: Vec::new(),
@@ -113,7 +116,7 @@ impl World {
         // road: lighter dusty edges, a darker band of rubber on the racing
         // line (toward the inside of the corners), a random tint per segment
         let half = track.width * 0.5;
-        let line: Vec<f32> = (0..n).map(|i| (-track.bend_at(i, 10) * 70.0).clamp(-(half - 2.4), half - 2.4)).collect();
+        let line = track.racing_line();
         let base = rgb(map.road_color);
         let tints: Vec<f32> = (0..n).map(|_| rng.range(-0.06, 0.06)).collect();
         let shade_at = |i: usize, d: f32| {
@@ -260,19 +263,29 @@ impl World {
 
     /// The colour of the sky at the horizon (the fog fades into it).
     pub fn horizon(&self) -> Color {
-        let top = rgb(self.map.sky);
+        let top = self.sky_top();
         let k = if self.map.night { 0.15 } else { 0.45 };
         Color::new(top.r + (1.0 - top.r) * k, top.g + (1.0 - top.g) * k, top.b + (1.0 - top.b) * k, 1.0)
     }
 
+    /// The top of the sky, greyer under clouds.
+    fn sky_top(&self) -> Color {
+        let top = rgb(self.map.sky);
+        let grey = if self.map.night { Color::new(0.08, 0.09, 0.11, 1.0) } else { Color::new(0.45, 0.47, 0.5, 1.0) };
+        let k = self.overcast * 0.75;
+        Color::new(top.r + (grey.r - top.r) * k, top.g + (grey.g - top.g) * k, top.b + (grey.b - top.b) * k, 1.0)
+    }
+
     pub fn fog(&self) -> Fog {
-        Fog { color: self.horizon(), start: self.view * 0.3, end: self.view, max: if self.map.night { 0.92 } else { 0.8 } }
+        let view = self.view * (1.0 - 0.45 * self.overcast);
+        let max = if self.map.night { 0.92 } else { 0.8 };
+        Fog { color: self.horizon(), start: view * 0.3, end: view, max: max + (0.97 - max) * self.overcast }
     }
 
     /// Sky: a gradient dome around the camera, drawn first in the 3D pass
     /// (a 2D gradient would fill the depth buffer and hide the world).
     pub fn draw_sky(&self, b: &mut Batch, cam: Vec3) {
-        let top = rgb(self.map.sky);
+        let top = self.sky_top();
         let horizon = self.horizon();
         clear_background(horizon);
         // rings: (radius, height, colour)

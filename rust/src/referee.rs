@@ -10,6 +10,7 @@ use crate::maps::maps;
 use crate::net::PlayerInfo;
 use crate::track::{Track, CHECKPOINTS};
 use crate::world::grid_slot;
+use crate::track::Layout;
 use macroquad::math::Vec2;
 
 /// Margin over the fastest the car could go with every upgrade.
@@ -57,9 +58,9 @@ pub struct Referee {
 
 impl Referee {
     /// `players` in grid order, as in the start message (player 0, the host, is not checked).
-    pub fn new(map: usize, laps: usize, players: &[PlayerInfo]) -> Referee {
+    pub fn new(map: usize, layout: Layout, laps: usize, players: &[PlayerInfo]) -> Referee {
         let m = &maps()[map.min(2)];
-        let track = Track::new(&m.shape, m.width);
+        let track = Track::for_map(m, layout);
         let cars = players
             .iter()
             .enumerate()
@@ -181,7 +182,7 @@ mod tests {
         let map = 0;
         let m = &maps()[map];
         let track = Track::new(&m.shape, m.width);
-        let mut referee = Referee::new(map, 1, &players());
+        let mut referee = Referee::new(map, Layout::default(), 1, &players());
         let (idx, lane) = grid_slot(&track, 1);
         let params = build_params(&specs()[0], &[0; PART_COUNT], Handling::default());
         let grip = road_grip(&params, m.road);
@@ -235,7 +236,7 @@ mod tests {
         let map = 0;
         let m = &maps()[map];
         let track = Track::new(&m.shape, m.width);
-        let mut referee = Referee::new(map, 1, &players());
+        let mut referee = Referee::new(map, Layout::default(), 1, &players());
         let (idx, lane) = grid_slot(&track, 1);
         let grid = track.lateral(idx, lane);
         // leaving the grid before the start

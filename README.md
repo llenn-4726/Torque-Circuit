@@ -42,16 +42,44 @@ cd rust && cargo run --release
 ### What is in the game
 
 - **Main menu** over a live demo race (it changes circuit every 80 s).
-- **Solo**: race against 1–5 AI drivers, time trial, or **training** (alone, no clock, no laps: drive as long as you
-  like, `R` puts the car back on the road, `Esc` leaves), 1–10 laps. *Normal* AI is about as fast as a good player
-  in a stock car; *Difficile* drives level 2 parts, so it takes upgrades to beat it.
-- **Multiplayer**: one player hosts, the others join with the host's IP (up to 6 players, TCP port 47820).
-- **Garage**: 3 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions), 10 paints. Bought levels can be fitted or removed at any time; the stat bars show the change before you buy.
-- **Settings**, in five pages:
+- **Solo**, four modes:
+  - *Course contre l'IA*: 1–5 AI drivers, 1–10 laps or a timed race (5, 10 or 15 min: the race ends when the
+    leader crosses the line after the time is up). *Normal* AI is about as fast as a good player in a stock car;
+    *Difficile* drives level 2 parts, so it takes upgrades to beat it. Each AI driver has a personality: prudent
+    (brakes early, keeps its distance), défensif (closes the door), agressif (brakes late, dives for gaps) or équilibré.
+  - *Contre-la-montre*: alone against the **ghost** of your record lap (saved per circuit layout, car, parts and
+    preparation), or of your best lap of the session.
+  - *Entraînement*: alone, no clock, no laps: drive as long as you like, `R` puts the car back on the road.
+  - *Championnat*: 3 rounds (one per circuit) or 6 (and the reversed layouts) against the same field. Points
+    10-8-6-5-4-3 per round, a final bonus for the first three (3 000 / 1 500 / 800 $ × difficulty), the garage between
+    rounds, a table after each round.
+- **Layouts**: each circuit in its normal direction or reversed, with or without an alternative section, narrow,
+  normal or wide.
+- **Race options**: rolling or standing start, collisions between cars on or off, weather (dry, damp, rain, changing:
+  a shower comes and the racing line dries first), assists (braking markers with the next corner's distance and
+  advised speed, ABS and traction control), the record ghost on or off.
+- **Race HUD**: three sector times per lap (purple for the best, green or gold against the reference), live gap to
+  the record lap (or the session's best), weather and grip.
+- **Replay** of the last race: any car, speed ×0.25 to ×4, pause, camera.
+- **Leaderboards**: lap records per circuit layout, car and parts; the 10 best results per circuit layout and race
+  configuration (length, difficulty, field, weather).
+- **Multiplayer**: one player hosts, the others pick the game in the LAN list or type the host's IP (up to 6 players,
+  TCP port 47820, LAN discovery on UDP 47821). The host chooses circuit, layout, width, weather and collisions. A player
+  who leaves or stops answering is announced: carry on, kick (host), wait for the host, or go back to the lobby.
+- **Garage**: 3 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions), 10
+  paints. Every part is a trade-off (weight, grip on asphalt against grip on dirt). Three **saved setups** per car
+  (Polyvalent, Route, Terre by default), each with its fitted parts and a chassis preparation (Polyvalent, Asphalte:
+  lower and stiffer, Terre: higher and softer). A test circuit shows the estimated lap time, braking distance and speed
+  in the tightest corner, and how the selected change moves them.
+- **Pause**: Reprendre, Recommencer, *Paramètres* (the settings over the paused race), Quitter.
+- **Settings**, in six pages:
   - *Graphismes*: quality (scenery density, particles), resolution (1280×720 to 3840×2160), fullscreen, field of view,
     view distance (fog), fps counter;
   - *Audio*: master, engine and effects volumes;
   - *Conduite et manette*: steering at speed, counter-steer assist, gamepad dead zone and sensitivity;
+  - *Volant et vibrations*: steering wheel mode (raw axes: steering, throttle and brake axis, inverted pedals,
+    steering range) with the live values of each axis, and the strength of the vibrations (gamepad rumble on knocks,
+    off-road and slides);
   - *Touches du clavier*: every action can be rebound (up to 3 keys each; `Suppr` clears, a key already used
     elsewhere moves), and *Touches par défaut* restores them;
   - *Profil*: driver name.
@@ -68,16 +96,15 @@ ground clearance, tumblehome of the cabin), with smooth shading along the car, w
 callipers, headlights and tail lights, grille, mirrors, door seams, a spoiler or roof rails and a spare wheel.
 
 Each car has a circuit where it is the fastest: the Bison (with the Lynx) at night, the Lynx in the mountains,
-the Ridge on the dirt. All parts at level 3 add about 17 % top speed, 1 s off the 0–100 and 20 % grip, and save
-10 to 12 % per lap.
+the Ridge on the dirt. All parts at level 3 save over 8 % per lap everywhere.
 
-| Part | Level 1 / 2 / 3 | Level 3 saves per lap (about) |
-|---|---|---|
-| Moteur | 500 / 1 200 / 2 600 $ | 0.6 s |
-| Turbo / Transmission | 400 / 1 000 / 2 200 $ | 0.4 s |
-| Pneus | 700 / 1 600 / 3 400 $ | 2.4 s |
-| Freins | 300 / 700 / 1 600 $ | 0.3 s |
-| Suspensions | 500 / 1 200 / 2 600 $ | 0.9 s |
+| Part | Level 1 / 2 / 3 | Gain | Cost |
+|---|---|---|---|
+| Moteur | 500 / 1 100 / 2 200 $ | top speed | +20 kg per level |
+| Turbo / Transmission | 400 / 900 / 1 800 $ | acceleration | +10 kg, more wheelspin |
+| Pneus | 700 / 1 400 / 2 800 $ | grip on asphalt | some speed and traction on dirt |
+| Freins | 300 / 600 / 1 300 $ | braking distance | +6 kg |
+| Suspensions | 500 / 1 100 / 2 200 $ | cornering on asphalt | less at ease on dirt |
 
 | AI level | Skill | Parts | Prize factor |
 |---|---|---|---|
@@ -99,13 +126,14 @@ view distance are not drawn.
 
 ### Money
 
-You start with 1 500 $.
+You start with 2 000 $. Every part at level 3 on one car costs 15 300 $ (was 20 500 $).
 
 | Mode | Prize |
 |---|---|
-| Race vs AI | 1 200 / 800 / 500 / 300 / 200 / 100 $ by position × difficulty (0.7 / 1.0 / 1.4) × laps / 3 |
+| Race vs AI | 1 500 / 1 000 / 700 / 450 / 300 / 200 $ by position × difficulty (0.7 / 1.0 / 1.4) × laps / 3 (timed race: the winner's laps) |
+| Championship | the race prize each round, + 3 000 / 1 500 / 800 $ × difficulty for the first three at the end |
 | Time trial | 300 $ + 50 $ per lap, + 500 $ when you beat the lap record |
-| Online (2 players or more) | 1 200 / 800 / 500 / 300 / 200 / 100 $ by position × laps / 3 |
+| Online (2 players or more) | 1 500 / 1 000 / 700 / 450 / 300 / 200 $ by position × laps / 3 |
 
 ### Controls
 
@@ -127,8 +155,17 @@ du clavier*.
 ## Save file
 
 `$XDG_DATA_HOME/torque-circuit/profile.json` (default `~/.local/share/torque-circuit/profile.json`),
-`%APPDATA%\torque-circuit\profile.json` on Windows. JSON with snake_case keys: money, garage (levels bought, levels fitted, paint per car),
-settings (with the key bindings), lap records per `"map-car"`, last host address. Values out of range are repaired on load.
+`%APPDATA%\torque-circuit\profile.json` on Windows. JSON with snake_case keys, `"version": 2`: money, garage (levels
+bought, levels fitted, paint, saved setups per car), settings (with the key bindings and the wheel), lap records,
+leaderboards, last host address. Values out of range are repaired on load.
+
+- **Lap records** are keyed `"<circuit><layout>-<car>-<levels>-<preparation>"`, for example `2rwa-1-31021-2`
+  (Canyon Rouge reversed, wide, alternative section; Bison V8; parts 3 1 0 2 1; Terre).
+- **Ghosts** of the record laps are in `ghosts/<record key>.json` next to the profile (the same files in both ports).
+- **Leaderboards** are keyed `"<circuit><layout>|course-<laps or minutes>-<difficulty>-<opponents>-<weather>"` or
+  `"…|chrono-<weather>"`, 10 results each.
+- **Migration**: a version 1 save is upgraded on load. Its records `"map-car"` become `"map-car-?????-?"` (parts
+  unknown), and each car gets its three saved setups.
 
 A save is never lost in silence:
 
@@ -147,7 +184,8 @@ A save is never lost in silence:
 | `cars.rs` / `Cars.cs` | the 3 cars (physics, lofted body models), upgrade effects and prices, paints, stats measured by a virtual test drive |
 | `maps.rs` / `Maps.cs`, `track.rs` / `Track.cs` | the 3 circuits (polar curves), surfaces, lighting, scenery placed by a seeded RNG (same in both ports) |
 | `ai.rs` / `Ai.cs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking |
-| `race.rs` / `Race.cs` | grid, countdown, laps and checkpoints, standings, collisions (cars, rails, scenery), smoke, dust, skid marks, cameras, remote cars |
+| `race.rs` / `Race.cs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, standings, collisions (cars, rails, scenery), weather and grip, assists, smoke, dust, skid marks, rain, cameras, remote cars |
+| `replay.rs` / `Replay.cs` | ghost laps (recording, playback, live gap, JSON files) and the replay of the whole race |
 | `world.rs` / `World.cs`, `gfx.rs` / `Gfx.cs` | 3D: scenery baked into meshes by cell, sky dome, car models, flat lighting with sky/ground ambient, distance fog shader, billboards, text |
 | `hud.rs` / `Hud.cs`, `ui.rs` / `Ui.cs`, `app.rs` / `App.cs` | race HUD (position, times, standings, minimap, speedometer), menu widgets, screens |
 | `audio.rs` / `Audio.cs` | procedural sound (engine harmonics, tyre screech, beeps, hits): the same synth in both ports |
@@ -156,7 +194,7 @@ A save is never lost in silence:
 
 ### Online protocol
 
-WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 3. The host is player 0 and relays the
+WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 4. The host is player 0 and relays the
 messages; it overwrites the sender id, so a client can only speak for itself. Each computer simulates its own car and
 sends its state 20 times a second.
 
@@ -167,8 +205,12 @@ sends its state 20 times a second.
   `hello` must arrive within 5 s.
 - **Start.** The client's race clock is advanced by half the ping, so the countdown ends at the same moment
   everywhere. The host's referee uses arrival time minus the same delay.
-- **Connecting** does not freeze the game: the join runs in the background, and a failure or a lost host is shown
-  with its reason.
+- **Connecting** does not freeze the game: the join runs in the background, and a failure is shown with its reason.
+- **LAN discovery**: the game list sends `{"t":"find","version"}` to UDP 47821 (broadcast) every second; each host
+  answers `{"t":"game","name","port","players","map","racing","version"}`.
+- **Disconnects**: a player who leaves is named, and the others choose to carry on or go back to the lobby. A player
+  silent for 2 s is announced to the host (wait, carry on without them, or back to the lobby). A client who loses the
+  host may wait for it (a new try every 3 s) or leave.
 
 The host is also the **referee** (`referee.rs` / `Referee.cs`). It does not trust the clients' positions or times:
 
@@ -184,8 +226,9 @@ The host is also the **referee** (`referee.rs` / `Referee.cs`). It does not trus
 ```text
 hello   {name, car, color, version}       client -> host
 welcome {id} / reject {reason}            host -> client
-lobby   {players: [{id,name,car,color}], map, laps}
-start   {players, map, laps}              host -> all
+lobby   {players: [{id,name,car,color}], map, laps, opts}
+start   {players, map, laps, opts}        host -> all
+        opts = {layout: {reverse, width, alt}, weather, collisions}   (missing fields: defaults)
 state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
 finish  {id, time}                        host -> all (official time)
 bye     {id}
@@ -204,10 +247,14 @@ cd csharp && dotnet run -c Release -- --selftest
 ```
 
 Checks: the balance (each car fastest on its circuit, level 3 saves over 8 % everywhere), the physics against Drift Yard (92.2 km/h after 5 s, top speed 209.1 km/h, 24.0° handbrake slip), steering direction,
-car stats and upgrades, an AI lap with every car on every map at two skills and three lanes, a 6-car race on every map,
-the save file (round trip, repair, Rust file read by C#, broken file kept and backup restored), the referee
+car stats and upgrades, an AI lap with every car on every map at two skills and three lanes, an AI lap on every layout,
+the chassis preparations (Asphalte wins at night, Terre in the canyon), a 6-car race on every map, a race with every
+option (reversed narrow variant, changing weather, rolling start, no contact), a timed race, the player's sectors,
+session ghost, live gap and replay, the ghost files, the save file (round trip, repair, Rust file read by C#,
+version 1 migration, leaderboards, broken file kept and backup restored), wheel and pedal mapping, the referee
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, the JSON shape,
-and a host with two clients over loopback (implausible states and client finish messages are not relayed).
+and a host with two clients over loopback (implausible states and client finish messages are not relayed, the LAN
+search finds the host).
 
 Balance numbers (lap time per car, map, part and AI level):
 `cargo test --release balance_report -- --ignored --nocapture` or `torque-circuit --balance`.
@@ -217,8 +264,8 @@ Balance numbers (lap time per car, map, part and AI level):
 `./parity.sh` runs everything that keeps the two ports in step:
 
 - both builds and both test suites;
-- the rules report of each port, which must be the same line for line: 124 lines of tables, prices, prizes,
-  constants, measured stats and grid positions;
+- the rules report of each port, which must be the same line for line: 207 lines of tables, prices, prizes,
+  constants, measured stats, grid positions, layouts, weather, AI personalities and preparations;
 - the AI lap times, which may differ by 0.3 s at most;
 - the network probes in both directions.
 
@@ -236,7 +283,8 @@ cd rust && TORQUE_PROBE=host:47910 cargo test --release probe -- --ignored --noc
 cd rust && TORQUE_PROBE=join:127.0.0.1:47911 cargo test --release probe -- --ignored --nocapture
 ```
 
-Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, solo, a race on each map, results) with the AI driving,
+Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, solo and its options, a race on each map with rain and a variant, results,
+replay, settings, training, pause, championship, online) with the AI driving,
 and saves `/tmp/tc-<label>.png`. It earns no money, but it saves the profile: set `XDG_DATA_HOME` to a scratch folder to keep yours.
 
 ## Development

@@ -28,6 +28,29 @@ pub fn road_grip(params: &CarParams, road: Surface) -> f32 {
 
 pub(crate) const LOOSE_DOUBT: f32 = 0.10;
 
+/// How an AI driver races.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    /// share of the corner speed it dares (× CORNER_MARGIN)
+    pub corner: f32,
+    /// how hard it plans to brake (× BRAKE_PLAN): later braking above 1
+    pub brake: f32,
+    /// a car this close ahead (m) makes it try to pass
+    pub reach: f32,
+    /// side gap it wants to a car it passes (m)
+    pub gap: f32,
+    /// covers the inside when a car comes up behind
+    pub defend: bool,
+}
+
+/// The personalities: (name, style). 0 is the default driver.
+pub const STYLES: [(&str, Style); 4] = [
+    ("équilibré", Style { corner: 1.0, brake: 1.0, reach: 14.0, gap: 2.6, defend: false }),
+    ("prudent", Style { corner: 0.97, brake: 0.9, reach: 9.0, gap: 3.2, defend: false }),
+    ("défensif", Style { corner: 1.0, brake: 1.0, reach: 12.0, gap: 2.6, defend: true }),
+    ("agressif", Style { corner: 1.02, brake: 1.1, reach: 22.0, gap: 2.0, defend: false }),
+];
+
 #[derive(Clone, Copy, Debug)]
 pub struct AiDriver {
     /// 0..1, share of the grip the driver dares to use
@@ -36,21 +59,28 @@ pub struct AiDriver {
     pub lane: f32,
     /// current lane, eases toward `lane` or an overtaking lane
     pub offset: f32,
+    /// index in `STYLES`
+    pub style: usize,
 }
 
 impl AiDriver {
     pub fn new(skill: f32, lane: f32) -> AiDriver {
-        AiDriver { skill, lane, offset: lane }
+        AiDriver { skill, lane, offset: lane, style: 0 }
+    }
+
+    pub fn with_style(mut self, style: usize) -> AiDriver {
+        self.style = style.min(STYLES.len() - 1);
+        self
     }
 
     /// Highest speed allowed now, given the corners within 90 segments ahead.
     /// `brake_g`: what the brakes alone can do (g), so better brakes let the driver brake later.
-    fn safe_speed(track: &Track, from: usize, grip: f32, brake_g: f32, skill: f32) -> f32 {
+    fn safe_speed(track: &Track, from: usize, grip: f32, brake_g: f32, skill: f32, style: &Style) -> f32 {
         let n = track.len();
         let seg = track.length / n as f32;
         let mut best = 80.0f32;
         // planned braking stays well below the grip: the brake law lags a little
-        let decel = BRAKE_PLAN * grip.min(brake_g) * 9.81 * skill;
+        let decel = BRAKE_PLAN * style.brake * grip.min(brake_g) * 9.81 * skill;
         for k in 1..90 {
             let i = (from + k) % n;
             // radius from the change of direction over 2 segments: short
@@ -59,7 +89,7 @@ impl AiDriver {
             let d2 = track.dir[(i + 1) % n];
             let angle = d1.perp_dot(d2).atan2(d1.dot(d2)).abs().max(1e-3);
             let radius = 2.0 * seg / angle;
-            let v_corner = (grip * 9.81 * radius * skill * CORNER_MARGIN).sqrt();
+            let v_corner = (grip * 9.81 * radius * skill * CORNER_MARGIN * style.corner).sqrt();
             let dist = k as f32 * seg;
             best = best.min((v_corner * v_corner + 2.0 * decel * dist).sqrt());
         }
@@ -71,18 +101,29 @@ impl AiDriver {
         let n = track.len();
         let speed = car.speed();
         let fwd = car.forward();
+        let style = STYLES[self.style.min(STYLES.len() - 1)].1;
 
-        // overtaking: if a car is just ahead in our lane, move to the other side
+        // overtaking: if a car is just ahead in our lane, move to the other side;
+        // a defender covers the side of a car coming up behind
         let mut target_offset = self.lane;
+        let mut passing = false;
+        let mut beside = false;
+        let room = track.width * 0.5 - 2.0;
         for (pos, _) in others {
             let rel = *pos - car.pos;
             let ahead = rel.dot(fwd);
-            if ahead > 1.0 && ahead < 14.0 {
+            if ahead > 1.0 && ahead < style.reach {
                 let other = track.locate_near(*pos, tp.index);
-                if (other.offset - self.offset).abs() < 2.6 {
-                    let room = track.width * 0.5 - 2.0;
+                if (other.offset - self.offset).abs() < style.gap {
                     target_offset = if other.offset > 0.0 { -room * 0.6 } else { room * 0.6 };
+                    passing = true;
                 }
+            } else if style.defend && !passing && ahead < -1.0 && ahead > -12.0 {
+                let other = track.locate_near(*pos, tp.index);
+                target_offset = other.offset.clamp(-room * 0.5, room * 0.5);
+            }
+            if ahead.abs() < 4.0 && rel.length() < 4.5 {
+                beside = true;
             }
         }
         let max_off = (track.width * 0.5 - 1.8).max(0.0);
@@ -113,11 +154,15 @@ impl AiDriver {
         // > 0 when the target is on the car's left
         let err = wrap_angle(to.x.atan2(to.y) - car.heading);
         let brake_g = car.params.brake_force / (car.params.mass * 9.81);
-        let target_speed = Self::safe_speed(track, tp.index, grip, brake_g, self.skill);
+        let target_speed = Self::safe_speed(track, tp.index, grip, brake_g, self.skill, &style);
         let slip = car.slip_angle().abs();
         // traction control: cut the power as soon as the car starts to slide
         let traction = ((0.18 - slip) / 0.14).clamp(0.0, 1.0);
-        let throttle = ((target_speed - speed) * 0.35).clamp(0.0, 1.0) * traction;
+        let mut throttle = ((target_speed - speed) * 0.35).clamp(0.0, 1.0) * traction;
+        // a careful driver lifts when wheel to wheel
+        if beside && self.style == 1 {
+            throttle *= 0.85;
+        }
         // firm brake as soon as the car is over the target speed, a little
         // softer while turning hard so the rear does not step out
         let brake = ((speed - target_speed - 0.5) * 0.6).clamp(0.0, 1.0) * (1.0 - err.abs().min(1.0)).clamp(0.4, 1.0);
@@ -132,12 +177,42 @@ impl AiDriver {
     }
 }
 
+/// One flying lap by an AI driver from just behind the line; returns (lap
+/// time, time off the road, lap done). The garage uses it to estimate a lap.
+pub fn lap_time(track: &Track, road: Surface, off_road: Surface, params: &CarParams, skill: f32, lane: f32) -> (f32, f32, bool) {
+    // the game runs the AI once per frame and the physics 4 times
+    const DT: f32 = 1.0 / 240.0;
+    let n = track.len();
+    let grip = road_grip(params, road);
+    let mut car = Car::new(track.lateral(n - 6, lane), track.heading_at(n - 6), params.clone());
+    let mut ai = AiDriver::new(skill, lane);
+    let mut tp = track.locate(car.pos);
+    let (mut progress, mut last, mut time, mut off) = (0usize, tp.index, 0.0f32, 0.0f32);
+    while progress < n && time < 240.0 {
+        let input = ai.drive(track, &car, &tp, grip, &[], DT * 4.0);
+        let surface = if track.on_track(&tp) { road } else { off_road };
+        for _ in 0..4 {
+            car.step(&input, surface, DT);
+        }
+        time += DT * 4.0;
+        tp = track.locate_near(car.pos, tp.index);
+        if !track.on_track(&tp) {
+            off += DT * 4.0;
+        }
+        let step = (tp.index + n - last) % n;
+        if step < n / 2 {
+            progress += step;
+        }
+        last = tp.index;
+    }
+    (time, off, progress >= n)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::cars::{build_params, specs, Handling, PART_COUNT};
     use crate::maps::maps;
-    use crate::physics::tests::DT;
 
     /// One lap from the grid; returns (lap time, time off the road, lap done).
     fn lap(map: usize, car_index: usize, skill: f32, lane: f32) -> (f32, f32, bool) {
@@ -148,32 +223,8 @@ pub(crate) mod tests {
         let m = &maps()[map];
         let spec = &specs()[car_index];
         let track = Track::new(&m.shape, m.width);
-        let n = track.len();
         let params = build_params(spec, &levels, Handling::default());
-        let grip = road_grip(&params, m.road);
-        let mut car = Car::new(track.lateral(n - 6, lane), track.heading_at(n - 6), params);
-        let mut ai = AiDriver::new(skill, lane);
-        let mut tp = track.locate(car.pos);
-        let (mut progress, mut last, mut time, mut off) = (0usize, tp.index, 0.0f32, 0.0f32);
-        while progress < n && time < 240.0 {
-            // the game runs the AI once per frame and the physics 4 times
-            let input = ai.drive(&track, &car, &tp, grip, &[], DT * 4.0);
-            let surface = if track.on_track(&tp) { m.road } else { m.off_road };
-            for _ in 0..4 {
-                car.step(&input, surface, DT);
-            }
-            time += DT * 4.0;
-            tp = track.locate_near(car.pos, tp.index);
-            if !track.on_track(&tp) {
-                off += DT * 4.0;
-            }
-            let step = (tp.index + n - last) % n;
-            if step < n / 2 {
-                progress += step;
-            }
-            last = tp.index;
-        }
-        (time, off, progress >= n)
+        lap_time(&track, m.road, m.off_road, &params, skill, lane)
     }
 
     #[test]
@@ -195,6 +246,45 @@ pub(crate) mod tests {
             }
         }
         assert!(failures.is_empty(), "AI leaves the road too often: {failures:#?}");
+    }
+
+    /// Every layout of every circuit (reversed, alternative section, narrow,
+    /// wide) is drivable by the AI.
+    #[test]
+    fn ai_laps_every_layout() {
+        use crate::cars::build_tuned;
+        use crate::track::Layout;
+        let mut failures = Vec::new();
+        for (mi, m) in maps().iter().enumerate() {
+            for code in ["r", "a", "ra", "n", "w", "rna", "raw"] {
+                let layout = Layout::from_code(code);
+                let track = Track::for_map(m, layout);
+                let params = build_tuned(&specs()[mi], &[0; PART_COUNT], 0, Handling::default());
+                let (time, off, done) = lap_time(&track, m.road, m.off_road, &params, 0.93, 0.0);
+                println!("map {mi} {:18} {:24}: lap {time:5.1} s, off road {off:4.1} s, {:.2} km", m.name, layout.label(), track.length / 1000.0);
+                if !done || off > time * 0.05 {
+                    failures.push(format!("{} / {}: {time:.1} s, {off:.1} s off", m.name, layout.label()));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "AI leaves the road too often: {failures:#?}");
+    }
+
+    /// Tunes are trade-offs: the road tune wins on asphalt, the dirt tune on the dirt.
+    #[test]
+    fn tunes_trade_off() {
+        use crate::cars::build_tuned;
+        let lap_tuned = |mi: usize, tune: usize| {
+            let m = &maps()[mi];
+            let track = Track::new(&m.shape, m.width);
+            let params = build_tuned(&specs()[1], &[1; PART_COUNT], tune, Handling::default());
+            lap_time(&track, m.road, m.off_road, &params, 0.95, 0.0).0
+        };
+        let night: Vec<f32> = (0..3).map(|t| lap_tuned(0, t)).collect();
+        let canyon: Vec<f32> = (0..3).map(|t| lap_tuned(2, t)).collect();
+        println!("tunes (polyvalent, asphalte, terre): night {night:.2?}, canyon {canyon:.2?}");
+        assert!(night[1] < night[2], "the road tune beats the dirt tune on asphalt");
+        assert!(canyon[2] < canyon[1], "the dirt tune beats the road tune on the dirt");
     }
 
     /// Balance that the tables must keep: every car has a circuit, and upgrades pay off.

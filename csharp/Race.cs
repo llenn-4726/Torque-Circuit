@@ -1,6 +1,7 @@
-// One race: the grid, the countdown, physics for every car, laps and
-// checkpoints, standings, collisions (cars, scenery, guard rails), smoke,
-// dust and skid marks, and the camera.
+// One race: the grid (standing or rolling start), the countdown, physics for
+// every car on the grip of the weather, laps, sectors and checkpoints,
+// standings, timed races, collisions (cars, scenery, guard rails), smoke,
+// dust, spray and skid marks, the ghost, the replay and the camera.
 // Port twin: ../rust/src/race.rs.
 
 using System.Numerics;
@@ -21,11 +22,93 @@ public enum Driver
     Remote,
 }
 
-/// <summary>Who takes part, as chosen in the menus or the online lobby.</summary>
-public sealed record EntrantSetup(string Name, int Car, int Paint, int[] Levels, Driver Driver, float Skill, byte NetId)
+/// <summary>Who takes part, as chosen in the menus or the online lobby.
+/// Tune: chassis preparation (Cars.Tunes); Style: AI personality (AiDriver.Styles).</summary>
+public sealed record EntrantSetup(string Name, int Car, int Paint, int[] Levels, Driver Driver, float Skill, byte NetId, int Tune = 0, int Style = 0)
 {
     public string Name { get; set; } = Name;
 }
+
+/// <summary>The race setup options besides the circuit, the cars and the length.</summary>
+public record struct RaceOptions
+{
+    public Layout Layout;
+    /// <summary>index in Race.Weathers</summary>
+    public int Weather;
+    /// <summary>a rolling start behind a speed limit instead of a standing start</summary>
+    public bool Rolling;
+    /// <summary>cars hit each other (else they drive through)</summary>
+    public bool Collisions;
+    /// <summary>&gt; 0: a timed race of this many minutes (plus the lap the leader is on)</summary>
+    public int Minutes;
+    /// <summary>assists: braking hints, anti-lock brakes, traction control</summary>
+    public bool Markers, Abs, Tc;
+    /// <summary>time trial: race against the ghost of the record lap</summary>
+    public bool Ghost;
+
+    public RaceOptions() { Collisions = true; Ghost = true; }
+}
+
+/// <summary>Track conditions: rain falling, water on the road, the racing line that
+/// dries first, and rubber laid down by the cars.</summary>
+public struct Weather
+{
+    public int Kind;
+    /// <summary>0..1, rain falling now</summary>
+    public float Rain;
+    /// <summary>0..1, water on the road</summary>
+    public float Wet;
+    /// <summary>0..1, how much drier the racing line is than the rest</summary>
+    public float LineDry;
+    /// <summary>0..1, rubber on the racing line (laps driven)</summary>
+    public float Rubber;
+
+    public Weather(int kind)
+    {
+        Kind = Math.Clamp(kind, 0, Race.Weathers.Length - 1);
+        Rain = RainAt(Kind, 0f);
+        Wet = new[] { 0f, 0.6f, 0.9f, 0f }[Kind];
+    }
+
+    /// <summary>Rain falling at race time t: none, none, steady, or a shower every
+    /// 5 minutes (it starts after about a minute and lasts two).</summary>
+    public static float RainAt(int kind, float t) => kind switch
+    {
+        2 => 1f,
+        3 => Math.Clamp(1.8f * MathF.Sin(MathF.Tau * (MathF.Max(t, 0f) - 40f) / 300f) - 0.5f, 0f, 1f),
+        _ => 0f,
+    };
+
+    /// <summary>The road gets wet in about 25 s of rain and dries in about 3 minutes;
+    /// the racing line dries first, rain washes the rubber away.</summary>
+    public void Update(float clock, float dt)
+    {
+        Rain = RainAt(Kind, clock);
+        if (Rain > Wet) Wet += (Rain - Wet) * MathF.Min(dt / 25f, 1f);
+        else Wet = MathF.Max(Wet - dt / 200f, Rain);
+        if (Rain < 0.3f && Wet > 0f) LineDry = MathF.Min(LineDry + dt / 60f, 0.6f);
+        else if (Rain >= 0.3f) LineDry = MathF.Max(LineDry - dt / 20f, 0f);
+        Rubber = MathF.Max(Rubber - dt * 0.01f * Rain, 0f);
+    }
+
+    /// <summary>Grip factor on the road: water takes up to 28 % (15 % on a loose road),
+    /// rubber gives up to 3 % on the line, loose gravel off the line takes 6 %.</summary>
+    public readonly float Grip(bool nearLine, bool loose)
+    {
+        float water = nearLine ? Wet * (1f - LineDry) : Wet;
+        float g = 1f - water * (loose ? 0.15f : 0.28f);
+        if (nearLine) g *= 1f + 0.03f * Rubber;
+        else if (loose) g *= 0.94f;
+        return g;
+    }
+
+    /// <summary>Off the road: wet grass is slippery.</summary>
+    public readonly float OffGrip() => 1f - 0.25f * Wet;
+}
+
+/// <summary>What the braking hint shows: the next corner. Dist: metres to the apex;
+/// Kmh: speed to take it at; BrakeIn: metres before braking must start (&lt;= 0: brake now).</summary>
+public readonly record struct CornerHint(float Dist, float Kmh, bool Left, float BrakeIn);
 
 public sealed class RaceSetup
 {
@@ -34,6 +117,9 @@ public sealed class RaceSetup
     public List<EntrantSetup> Entrants = [];
     public Handling Handling = new();
     public int Quality;
+    public RaceOptions Opts = new();
+    /// <summary>time trial: the record lap to race against</summary>
+    public Ghost? Ghost;
 }
 
 /// <summary>A network state of a remote car; Ts is the sender's race clock.</summary>
@@ -104,7 +190,20 @@ public sealed class Race : IDisposable
     public const float Countdown = 4f;
     public static readonly string[] CameraNames = ["Poursuite", "Poursuite loin", "Capot"];
     /// <summary>Prize money by finishing position (race against the AI or online).</summary>
-    public static readonly int[] Prizes = [1200, 800, 500, 300, 200, 100];
+    public static readonly int[] Prizes = [1500, 1000, 700, 450, 300, 200];
+    /// <summary>Weather choices, in the order of RaceOptions.Weather.</summary>
+    public static readonly string[] Weathers = ["Sec", "Humide", "Pluie", "Variable"];
+    /// <summary>Rolling start: speed limit of the formation before the lights go out (m/s).</summary>
+    public const float RollingSpeed = 16f;
+    /// <summary>Rolling start: the grid stands this much further back (m).</summary>
+    public const float RollingBack = 70f;
+    /// <summary>A lap is timed in three sectors, at the thirds of the track.</summary>
+    public const int Sectors = 3;
+    /// <summary>A car this close to the racing line (m) drives on the rubbered, drier line.</summary>
+    public const float LineWidth = 2f;
+
+    /// <summary>Surface s with its grip scaled.</summary>
+    static Surface Scaled(Surface s, float k) => s with { Grip = s.Grip * k };
 
     /// <summary>Prize for finishing at `position` (1 = winner): `Prizes` times the
     /// difficulty factor (1 online) times laps / 3, rounded to 10 (half away from zero, like Rust).</summary>
@@ -124,6 +223,29 @@ public sealed class Race : IDisposable
     public readonly World World;
     public readonly Mode Mode;
     public readonly int Laps;
+    public readonly RaceOptions Opts;
+    public Weather Weather;
+    /// <summary>racing line offset at each segment</summary>
+    readonly float[] line;
+    /// <summary>the corners: (apex index, radius m, turns left)</summary>
+    readonly List<(int apex, float radius, bool left)> corners;
+    /// <summary>timed race: the leader crossed the line after the time ran out</summary>
+    public bool Flag;
+    /// <summary>every car, 20 times a second, for the replay</summary>
+    public readonly Recording Recording = new();
+    float recNext;
+    /// <summary>the player's lap in progress, and its sectors</summary>
+    readonly LapRecorder lapRec = new();
+    public float?[] SectorTimes = new float?[Sectors];
+    public float?[] LastSectors = new float?[Sectors];
+    public readonly float?[] BestSectors = new float?[Sectors];
+    /// <summary>the record lap's ghost, and the best lap of this session</summary>
+    public Ghost? RecordGhost, SessionGhost;
+    /// <summary>the player's lap just completed (the app keeps it if it is a record)</summary>
+    public Ghost? Completed;
+    /// <summary>replay: time from the start of the recording, and the car followed</summary>
+    public float? Replay;
+    public int ReplayFocus;
     public readonly List<Entrant> Entrants = [];
     /// <summary>local player's entrant, null in the menu demo</summary>
     public readonly int? Player;
@@ -150,27 +272,35 @@ public sealed class Race : IDisposable
     /// <summary>gpu = false builds no meshes (self-test without a window).</summary>
     public Race(RaceSetup setup, bool gpu = true)
     {
-        World = new World(setup.Map, setup.Quality, gpu);
+        World = new World(setup.Map, setup.Opts.Layout, setup.Quality, gpu);
         Mode = setup.Mode;
         Laps = setup.Laps;
+        Opts = setup.Opts;
+        Weather = new Weather(setup.Opts.Weather);
+        RecordGhost = setup.Ghost;
         if (Mode == Mode.Training) Clock = 0f;
         var track = World.Track;
+        int n = track.Len;
+        float seg = track.Length / n;
+        int rollingBack = Opts.Rolling ? (int)AiDriver.RoundAway(RollingBack / seg) : 0;
         for (int slot = 0; slot < setup.Entrants.Count; slot++)
         {
             var e = setup.Entrants[slot];
             var spec = Cars.Specs[e.Car];
             var handling = e.Driver == Driver.Player ? setup.Handling : new Handling();
-            var p = Cars.BuildParams(spec, e.Levels, handling);
+            var p = Cars.BuildTuned(spec, e.Levels, e.Tune, handling);
             var (idx, lane) = World.GridSlot(track, slot);
+            idx = (idx + n - rollingBack) % n;
             var pos = track.Lateral(idx, lane);
             var car = new Car(pos, track.HeadingAt(idx), p.Clone());
+            if (Opts.Rolling) car.Vel = car.Forward * RollingSpeed * 0.8f;
             var tp = track.Locate(pos);
             float topKmh = 0.9f * MathF.Cbrt(p.Power / p.Drag) * 3.6f;
             Entrants.Add(new Entrant
             {
                 Setup = e with { },
                 Car = car,
-                Ai = new AiDriver(e.Skill, lane * 0.4f),
+                Ai = new AiDriver(e.Skill, lane * 0.4f).WithStyle(e.Style),
                 Tp = tp,
                 LastCpIndex = idx,
                 Net = e.Driver == Driver.Remote
@@ -185,6 +315,10 @@ public sealed class Race : IDisposable
         // the demo camera starts behind the last car, where nothing blocks the view
         demoFocus = Math.Max(setup.Entrants.Count - 1, 0);
         maxParticles = new[] { 250, 500, 800 }[Math.Clamp(setup.Quality, 0, 2)];
+        line = track.RacingLine();
+        corners = track.Corners(0.03f).Select(c => (c.apex, 2f * seg / MathF.Max(MathF.Abs(c.turn), 1e-4f), c.turn < 0f)).ToList();
+        Recording.Start = Clock;
+        recNext = Clock;
     }
 
     public void Dispose() => World.Dispose();
@@ -258,27 +392,40 @@ public sealed class Race : IDisposable
         if (!wasRunning && Started) Events.Add(new RaceEvent.Go());
 
         // inputs: players, AI (once per frame), nothing before the start
+        // (a rolling start drives behind a speed limit)
         int n = N;
         var map = World.Map;
         var positions = Entrants.Select(e => e.Car.Pos).ToArray();
+        bool rolling = Opts.Rolling && Clock < 0f;
+        bool moving = Clock >= 0f || rolling;
+        bool loose = map.Road.Loose > 0.5f;
+        Weather.Update(MathF.Max(Clock, 0f), dt);
+        var aiRoad = Scaled(map.Road, Weather.Grip(true, loose));
         for (int i = 0; i < Entrants.Count; i++)
         {
             var e = Entrants[i];
             bool finished = e.FinishTime.HasValue;
             switch (e.Setup.Driver)
             {
-                case Driver.Player when Clock >= 0f && !finished:
-                    e.Input = playerInput;
+                case Driver.Player when moving && !finished:
+                {
+                    var input = playerInput;
+                    // assists: traction control and anti-lock brakes ease off when the wheels spin or lock
+                    if (Opts.Tc && input.Throttle > 0f && e.Car.Wheelspin > 0.15f)
+                        input.Throttle *= Math.Clamp(1f - (e.Car.Wheelspin - 0.15f) * 3f, 0.3f, 1f);
+                    if (Opts.Abs && input.Brake > 0f && e.Car.Wheelspin > 0.1f) input.Brake *= 0.7f;
+                    e.Input = input;
                     break;
+                }
                 case Driver.Player when finished:
                     e.Input = new Input { Brake = 0.4f };
                     break;
-                case Driver.Ai when Clock >= 0f:
+                case Driver.Ai when moving:
                 {
-                    float grip = AiDriver.RoadGrip(e.Car.P, map.Road);
+                    float grip = AiDriver.RoadGrip(e.Car.P, aiRoad);
                     var near = new List<Vector2>();
                     for (int k = 0; k < positions.Length; k++)
-                        if (k != i && Vector2.DistanceSquared(positions[k], e.Car.Pos) < 400f) near.Add(positions[k]);
+                        if (k != i && Vector2.DistanceSquared(positions[k], e.Car.Pos) < 625f) near.Add(positions[k]);
                     var input = e.Ai.Drive(World.Track, e.Car, e.Tp, grip, near, dt);
                     if (finished) input.Throttle *= 0.5f;
                     e.Input = input;
@@ -288,17 +435,33 @@ public sealed class Race : IDisposable
                     e.Input = new Input { Handbrake = true };
                     break;
             }
+            if (rolling && e.Car.Speed > RollingSpeed)
+            {
+                e.Input.Throttle = 0f;
+                e.Input.Brake = MathF.Max(e.Input.Brake, 0.2f);
+            }
         }
 
-        // physics at a fixed step
+        // physics at a fixed step, each car on the grip of where it is
+        var surfaces = new Surface[Entrants.Count];
+        for (int i = 0; i < Entrants.Count; i++)
+        {
+            var e = Entrants[i];
+            if (e.OffRoad) surfaces[i] = Scaled(map.OffRoad, Weather.OffGrip());
+            else
+            {
+                bool near = MathF.Abs(e.Tp.Offset - line[e.Tp.Index % n]) < LineWidth;
+                surfaces[i] = Scaled(map.Road, Weather.Grip(near, loose));
+            }
+        }
         accumulator += dt;
         while (accumulator >= PhysicsDt)
         {
-            foreach (var e in Entrants)
+            for (int i = 0; i < Entrants.Count; i++)
             {
+                var e = Entrants[i];
                 if (!e.IsLocal) continue;
-                var surface = e.OffRoad ? map.OffRoad : map.Road;
-                e.Car.Step(e.Input, surface, PhysicsDt);
+                e.Car.Step(e.Input, surfaces[i], PhysicsDt);
             }
             accumulator -= PhysicsDt;
         }
@@ -328,12 +491,159 @@ public sealed class Race : IDisposable
 
         CollideRails();
         CollideProps();
-        CollideCars();
+        if (Opts.Collisions) CollideCars();
         if (Started) UpdateLaps(n);
         UpdateStuck(dt);
         UpdateBody(dt);
         UpdateEffects(dt);
         UpdateCamera(dt);
+        World.Overcast = MathF.Min(Weather.Rain * 0.85f + Weather.Wet * 0.15f, 1f);
+        Record();
+    }
+
+    /// <summary>Samples every car for the replay, and the player's lap for its ghost and sectors.</summary>
+    void Record()
+    {
+        if (Player is not int p) return;
+        while (Clock >= recNext && Recording.Duration < Ghost.MaxRecording)
+        {
+            Recording.Frames.Add(Entrants.Select(e => new Frame
+            {
+                Pos = e.Car.Pos, Heading = e.Car.Heading, Steer = e.Car.Steer, Roll = e.Roll, Pitch = e.Pitch,
+                Speed = e.Car.LocalVelocity().vx, Braking = e.Input.Brake > 0.1f || e.Input.Handbrake,
+            }).ToArray());
+            recNext += Ghost.SampleEvery;
+        }
+        var me = Entrants[p];
+        if (me.Started && !me.FinishTime.HasValue && Mode != Mode.Training)
+        {
+            float t = Clock - me.LapStart;
+            lapRec.Push(t, me.Tp.Index, me.Car.Pos, me.Car.Heading, me.Car.Steer);
+            int n = N;
+            for (int k = 0; k < Sectors - 1; k++)
+            {
+                if (SectorTimes[k].HasValue) continue;
+                int at_i = (k + 1) * n / Sectors;
+                float at = at_i < lapRec.Splits.Count ? lapRec.Splits[at_i] : -1f;
+                if (at >= 0f)
+                {
+                    float before = k == 0 ? 0f : MathF.Max(lapRec.Splits[k * n / Sectors], 0f);
+                    SectorTimes[k] = at - before;
+                }
+            }
+        }
+    }
+
+    /// <summary>The ghost to beat: the faster of the record lap and the session's best.</summary>
+    public Ghost? Reference() => (RecordGhost, SessionGhost) switch
+    {
+        ({ } a, { } b) => b.Lap < a.Lap ? b : a,
+        (var a, var b) => a ?? b,
+    };
+
+    /// <summary>Sector times of a ghost lap.</summary>
+    public float?[] GhostSectors(Ghost g)
+    {
+        int n = N;
+        var res = new float?[Sectors];
+        float before = 0f;
+        for (int k = 0; k < Sectors; k++)
+        {
+            int i = (k + 1) * n / Sectors;
+            float at = k == Sectors - 1 ? g.Lap : i < g.Splits.Count ? g.Splits[i] : -1f;
+            if (at < 0f) return res;
+            res[k] = at - before;
+            before = at;
+        }
+        return res;
+    }
+
+    /// <summary>Live gap to the reference lap (s): &lt; 0 when ahead of it.</summary>
+    public float? LiveDelta()
+    {
+        if (Player is not int p) return null;
+        var e = Entrants[p];
+        if (!e.Started || e.FinishTime.HasValue || Mode == Mode.Training) return null;
+        if (Reference()?.TimeAt(e.Tp.Index, e.Tp.T) is not float at) return null;
+        return Clock - e.LapStart - at;
+    }
+
+    /// <summary>Where the time trial ghost is now: its pose, car and paint.</summary>
+    public (CarPose pose, int car, int paint)? GhostPose()
+    {
+        if (Mode != Mode.TimeTrial || !Opts.Ghost || Replay.HasValue || Player is not int p) return null;
+        var e = Entrants[p];
+        if (!e.Started || e.FinishTime.HasValue) return null;
+        if (Reference() is not { } g || g.PoseAt(Clock - e.LapStart) is not { } at) return null;
+        return (new CarPose { Pos = at.pos, Heading = at.heading, Steer = at.steer }, g.Car, g.Paint);
+    }
+
+    /// <summary>The next corner ahead of the player, for the braking hint.</summary>
+    public CornerHint? NextCorner()
+    {
+        if (Player is not int p) return null;
+        var e = Entrants[p];
+        int n = N;
+        float seg = World.Track.Length / n;
+        (int apex, float radius, bool left)? found = null;
+        int bestAhead = int.MaxValue;
+        foreach (var c in corners)
+        {
+            int ahead = (c.apex + n - e.Tp.Index) % n;
+            if (ahead > 0 && ahead * seg < 320f && ahead < bestAhead)
+            {
+                bestAhead = ahead;
+                found = c;
+            }
+        }
+        if (found is not { } fc) return null;
+        float dist = ((fc.apex + n - e.Tp.Index) % n) * seg - e.Tp.T * seg;
+        bool loose = World.Map.Road.Loose > 0.5f;
+        var road = Scaled(World.Map.Road, Weather.Grip(true, loose));
+        float grip = AiDriver.RoadGrip(e.Car.P, road);
+        float vc = MathF.Min(MathF.Sqrt(grip * 9.81f * fc.radius * 0.9f), 80f);
+        float brakeG = e.Car.P.BrakeForce / (e.Car.P.Mass * 9.81f);
+        float decel = 0.75f * MathF.Min(grip, brakeG) * 9.81f;
+        float v = e.Car.Speed;
+        float need = MathF.Max((v * v - vc * vc) / (2f * decel), 0f);
+        // braking ends a little before the apex, where the turn starts
+        float entry = MathF.Max(dist - fc.radius * 0.3f, 0f);
+        return new CornerHint(dist, vc * 3.6f, fc.left, entry - need);
+    }
+
+    // ---------------------------------------------------------------- replay
+
+    /// <summary>Switches to playing the recording back from its start.</summary>
+    public void StartReplay()
+    {
+        Replay = 0f;
+        ReplayFocus = Player ?? 0;
+        particles.Clear();
+    }
+
+    /// <summary>Moves every car to the replay time (advanced by the caller); dt is the
+    /// playback step, for the wheels and the camera.</summary>
+    public void ReplayUpdate(float dt)
+    {
+        if (Replay is not float t0) return;
+        float t = Math.Clamp(t0, 0f, Recording.Duration);
+        Replay = t;
+        Clock = Recording.Start + t;
+        for (int i = 0; i < Entrants.Count; i++)
+        {
+            if (Recording.FrameAt(t, i) is not { } f) continue;
+            var spec = Cars.Specs[Entrants[i].Setup.Car];
+            var e = Entrants[i];
+            e.Car.Pos = f.Pos;
+            e.Car.Heading = f.Heading;
+            e.Car.Steer = f.Steer;
+            e.Car.Vel = new Vector2(MathF.Sin(f.Heading), MathF.Cos(f.Heading)) * f.Speed;
+            e.Roll = f.Roll;
+            e.Pitch = f.Pitch;
+            e.WheelSpin = (e.WheelSpin + f.Speed / spec.WheelRadius * dt) % MathF.Tau;
+            e.Input.Brake = f.Braking ? 1f : 0f;
+        }
+        UpdateCamera(MathF.Min(MathF.Abs(dt), 0.1f));
     }
 
     void UpdateLaps(int n)
@@ -347,31 +657,67 @@ public sealed class Race : IDisposable
             int rel = (e.Tp.Index + n - cpIndex) % n;
             if (rel < 10 && e.Tp.Dist < width * 0.5f + 14f)
             {
-                e.LastCpIndex = cpIndex;
                 // training: checkpoints only say where "R" puts the car back
-                if (Mode != Mode.Training && e.NextCp == 0)
-                {
-                    if (!e.Started) e.Started = true;
-                    else
-                    {
-                        float lapTime = Clock - e.LapStart;
-                        e.LapStart = Clock;
-                        e.LapsDone++;
-                        e.LastLap = lapTime;
-                        bool best = e.BestLap is not float b || lapTime < b;
-                        if (best) e.BestLap = lapTime;
-                        Events.Add(new RaceEvent.Lap(i, lapTime, best));
-                        if (e.LapsDone >= Laps)
-                        {
-                            e.FinishTime = Clock;
-                            Events.Add(new RaceEvent.Finish(i, Clock));
-                        }
-                    }
-                }
+                bool crossing = Mode != Mode.Training && e.NextCp == 0;
+                e.LastCpIndex = cpIndex;
                 e.NextCp = (e.NextCp + 1) % Track.Checkpoints;
+                if (crossing) CrossLine(i, n);
             }
             var dir = World.Track.Dir[e.Tp.Index];
             e.WrongWay = e.Car.Speed > 4f && Vector2.Dot(V2.NormalizeOrZero(e.Car.Vel), dir) < -0.3f;
+        }
+    }
+
+    /// <summary>Car i crossed the line: a lap, maybe the finish, the player's ghost and sectors.</summary>
+    void CrossLine(int i, int n)
+    {
+        bool mine = Player == i;
+        var e = Entrants[i];
+        if (!e.Started) e.Started = true;
+        else
+        {
+            float lapTime = Clock - e.LapStart;
+            e.LapStart = Clock;
+            e.LapsDone++;
+            e.LastLap = lapTime;
+            bool best = e.BestLap is not float b || lapTime < b;
+            if (best) e.BestLap = lapTime;
+            Events.Add(new RaceEvent.Lap(i, lapTime, best));
+            if (mine)
+            {
+                var g = lapRec.Finish(e.Setup.Car, e.Setup.Paint, lapTime);
+                // the last sector, then the session's best sectors
+                int bi = (Sectors - 1) * n / Sectors;
+                float before = bi < g.Splits.Count ? g.Splits[bi] : -1f;
+                if (before >= 0f) SectorTimes[Sectors - 1] = lapTime - before;
+                for (int k = 0; k < Sectors; k++)
+                    if (SectorTimes[k] is float t && (BestSectors[k] is not float bs || t < bs)) BestSectors[k] = t;
+                LastSectors = (float?[])SectorTimes.Clone();
+                if (best) SessionGhost = g;
+                Completed = g;
+            }
+            // a timed race ends when the leader crosses the line after the time
+            // is up; then everybody finishes at the line
+            bool done;
+            if (Opts.Minutes > 0)
+            {
+                // ranked with the lap just counted (its progress is near 0 right after the line)
+                bool leader = Standings()[0] == i;
+                bool timeUp = Clock >= Opts.Minutes * 60f;
+                done = Flag || (timeUp && leader);
+            }
+            else done = e.LapsDone >= Laps;
+            if (done)
+            {
+                Flag = true;
+                e.FinishTime = Clock;
+                Events.Add(new RaceEvent.Finish(i, Clock));
+            }
+        }
+        if (mine && !e.FinishTime.HasValue)
+        {
+            lapRec.Start(n);
+            SectorTimes = new float?[Sectors];
         }
     }
 
@@ -559,9 +905,13 @@ public sealed class Race : IDisposable
 
             // tyre smoke, or dust on loose ground (always a little when fast)
             bool dusty = e.OffRoad || looseRoad;
-            float rate = dusty ? MathF.Min(speed / 30f, 1f) * 18f + intensity * 30f : intensity * 45f;
+            // spray behind the wheels on a wet road
+            bool spray = !dusty && Weather.Wet > 0.15f && speed > 8f;
+            float rate = dusty ? MathF.Min(speed / 30f, 1f) * 18f + intensity * 30f
+                : spray ? intensity * 45f + Weather.Wet * MathF.Min(speed / 25f, 1f) * 14f
+                : intensity * 45f;
             e.SmokeAcc += rate * dt;
-            var color = World.DustColor(map, e.OffRoad);
+            var color = spray ? Rgba(0.78f, 0.8f, 0.84f, 0.32f) : World.DustColor(map, e.OffRoad);
             while (e.SmokeAcc >= 1f)
             {
                 e.SmokeAcc -= 1f;
@@ -590,7 +940,9 @@ public sealed class Race : IDisposable
     }
 
     /// <summary>Car the camera follows: the player, or in the demo a car that changes.</summary>
-    public int Focus => Player ?? Math.Min(demoFocus, Math.Max(Entrants.Count - 1, 0));
+    public int Focus => Replay.HasValue
+        ? Math.Min(ReplayFocus, Math.Max(Entrants.Count - 1, 0))
+        : Player ?? Math.Min(demoFocus, Math.Max(Entrants.Count - 1, 0));
 
     void UpdateCamera(float dt)
     {
@@ -744,6 +1096,45 @@ public sealed class Race : IDisposable
         {
             if (Vector2.DistanceSquared(e.Car.Pos, new Vector2(cam.X, cam.Z)) > 700f * 700f) continue;
             World.DrawCar(glows, Cars.Specs[e.Setup.Car], e.Setup.Paint, e.Pose(), night);
+        }
+        // braking hint: a band across the road where braking must start
+        if (Opts.Markers && !Replay.HasValue && NextCorner() is { } h && Player is int pl)
+        {
+            var tp = Entrants[pl].Tp;
+            float seg = World.Track.Length / N;
+            if (h.BrakeIn > 0f && h.BrakeIn < 200f)
+            {
+                int i = tp.Index + (int)AiDriver.RoundAway((h.BrakeIn + tp.T * seg) / seg);
+                float half = World.Track.Width * 0.5f;
+                var c = h.BrakeIn < 40f ? Rgba(1f, 0.2f, 0.15f, 0.55f) : Rgba(1f, 0.8f, 0.1f, 0.45f);
+                var tr = World.Track;
+                Quad(To3(tr.Lateral(i, half), 0.05f), To3(tr.Lateral(i + 1, half), 0.05f), To3(tr.Lateral(i + 1, -half), 0.05f), To3(tr.Lateral(i, -half), 0.05f), c);
+            }
+        }
+        // the ghost: see-through, drawn last
+        if (GhostPose() is { } gp)
+        {
+            Gfx.Fade = 0.35f;
+            World.DrawCar(null, Cars.Specs[gp.car], gp.paint, gp.pose, night);
+            Gfx.Fade = 1f;
+        }
+        // rain: streaks that fall around the camera
+        if (Weather.Rain > 0.02f)
+        {
+            int count = (int)(Weather.Rain * 700f);
+            var r = new Rng(0x0BAD_5EED);
+            var look = Camera.Target - cam;
+            var right = new Vector3(look.Z, 0f, -look.X);
+            right = right.LengthSquared() > 0f ? Vector3.Normalize(right) * 0.025f : Vector3.Zero;
+            var col = Rgba(0.75f, 0.8f, 0.9f, 0.35f);
+            for (int k = 0; k < count; k++)
+            {
+                float x = r.Range(-28f, 28f), z = r.Range(-28f, 28f), speed = r.Range(14f, 20f), phase = r.Range(0f, 20f);
+                float y = 14f - (((Clock * speed + phase) % 20f) + 20f) % 20f;
+                var top = cam + new Vector3(x, y, z);
+                var bottom = top - new Vector3(0f, 0.7f, 0f);
+                Quad(top - right, top + right, bottom + right, bottom - right, col);
+            }
         }
         End();
         Rlgl.DrawRenderBatchActive();

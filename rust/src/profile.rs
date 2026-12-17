@@ -1,28 +1,113 @@
-//! The player's save: money, garage (upgrades bought and fitted, paint),
-//! settings and lap records. JSON file shared with the C# port.
+//! The player's save: money, garage (upgrades bought, loadouts, paint),
+//! settings, lap records and leaderboards. JSON file shared with the C# port.
+//! Older files are migrated on load (see `migrate`).
 //! Port twin: ../csharp/Profile.cs.
 
-use crate::cars::{Handling, Levels, PART_COUNT};
+use crate::cars::{Handling, Levels, PART_COUNT, TUNES};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const START_MONEY: u32 = 1500;
+pub const START_MONEY: u32 = 2000;
+/// 1: first release. 2: loadouts, records by layout, car and parts, leaderboards.
+pub const PROFILE_VERSION: u32 = 2;
+/// Scores kept per leaderboard.
+pub const LEADERBOARD_SIZE: usize = 10;
+/// Loadouts per car.
+pub const LOADOUTS: usize = 3;
+
+/// A saved setup of a car: which levels are fitted, and the chassis preparation.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Loadout {
+    pub name: String,
+    pub equipped: Levels,
+    /// index in `TUNES`
+    pub tune: usize,
+}
+
+impl Default for Loadout {
+    fn default() -> Self {
+        Loadout { name: TUNES[0].into(), equipped: [0; PART_COUNT], tune: 0 }
+    }
+}
+
+/// The three loadouts of a new car: neutral, road, dirt.
+pub fn default_loadouts(equipped: Levels) -> Vec<Loadout> {
+    ["Polyvalent", "Route", "Terre"].iter().enumerate().map(|(k, n)| Loadout { name: (*n).into(), equipped, tune: k }).collect()
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct CarSave {
     /// highest level bought, per part (0..=3)
     pub levels: Levels,
-    /// level fitted, per part (0..=levels[i])
+    /// level fitted, per part (0..=levels[i]): the active loadout's, kept in step
     pub equipped: Levels,
     pub color: usize,
+    /// missing in a version 1 save: made from `equipped` by sanitize
+    #[serde(default = "Vec::new")]
+    pub loadouts: Vec<Loadout>,
+    /// index of the loadout in use
+    pub active: usize,
 }
 
 impl Default for CarSave {
     fn default() -> Self {
-        CarSave { levels: [0; PART_COUNT], equipped: [0; PART_COUNT], color: 0 }
+        CarSave { levels: [0; PART_COUNT], equipped: [0; PART_COUNT], color: 0, loadouts: default_loadouts([0; PART_COUNT]), active: 0 }
     }
+}
+
+impl CarSave {
+    pub fn tune(&self) -> usize {
+        self.loadouts.get(self.active).map_or(0, |l| l.tune)
+    }
+
+    /// Fits `equipped` in the active loadout.
+    pub fn set_equipped(&mut self, equipped: Levels) {
+        self.equipped = equipped;
+        if let Some(l) = self.loadouts.get_mut(self.active) {
+            l.equipped = equipped;
+        }
+    }
+
+    /// Switches to loadout `k`.
+    pub fn select(&mut self, k: usize) {
+        self.active = k.min(self.loadouts.len().saturating_sub(1));
+        if let Some(l) = self.loadouts.get(self.active) {
+            self.equipped = l.equipped;
+        }
+    }
+}
+
+/// One line of a leaderboard.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Score {
+    pub name: String,
+    pub car: usize,
+    pub levels: Levels,
+    pub tune: usize,
+    /// finishing position (1 in a time trial)
+    pub position: usize,
+    /// race time (s); the session time in a time trial
+    pub total: f32,
+    /// best lap (s)
+    pub best: f32,
+    /// seconds since 1970
+    pub date: u64,
+}
+
+/// The best results of one circuit layout and race configuration.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Board {
+    /// what the configuration is, for the screen ("Course · 3 tours · Normal · 5 IA")
+    pub label: String,
+    /// ranked by best lap instead of position and time
+    pub by_lap: bool,
+    pub scores: Vec<Score>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -51,6 +136,18 @@ pub struct Settings {
     pub pad_sensitivity: f32,
     /// keyboard: action id -> key names (see `input::ACTIONS`)
     pub keys: BTreeMap<String, Vec<String>>,
+    /// a steering wheel (or any pad) read on raw axes instead of the stick and triggers
+    pub wheel: bool,
+    /// axis indices (see `input::AXES`) of the wheel and the pedals
+    pub wheel_axis: usize,
+    pub throttle_axis: usize,
+    pub brake_axis: usize,
+    /// pedals that read +1 at rest and -1 pressed
+    pub pedals_inverted: bool,
+    /// share of the wheel's travel that gives full lock (0.2..1)
+    pub wheel_range: f32,
+    /// vibration / force feedback strength (0..1)
+    pub rumble: f32,
 }
 
 /// Window sizes offered in the settings.
@@ -73,6 +170,13 @@ impl Default for Settings {
             view_distance: 2,
             pad_sensitivity: 0.5,
             keys: crate::input::default_keys(),
+            wheel: false,
+            wheel_axis: 0,
+            throttle_axis: 5,
+            brake_axis: 4,
+            pedals_inverted: false,
+            wheel_range: 0.5,
+            rumble: 0.7,
         }
     }
 }
@@ -93,8 +197,10 @@ pub struct Profile {
     pub car: usize,
     pub garage: Vec<CarSave>,
     pub settings: Settings,
-    /// best lap per "map-car", in seconds
+    /// best lap per "track-car-levels-tune" (see `record_key`), in seconds
     pub records: BTreeMap<String, f32>,
+    /// best results per "track|configuration"
+    pub leaderboards: BTreeMap<String, Board>,
     /// last address typed to join an online game
     pub last_host: String,
     /// set when the file on disk could not be read: saving would destroy it
@@ -105,13 +211,14 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Profile {
-            version: 1,
+            version: PROFILE_VERSION,
             name: "Pilote".into(),
             money: START_MONEY,
             car: 0,
             garage: crate::cars::specs().iter().map(|s| CarSave { color: s.default_paint, ..Default::default() }).collect(),
             settings: Settings::default(),
             records: BTreeMap::new(),
+            leaderboards: BTreeMap::new(),
             last_host: "127.0.0.1".into(),
             no_save: false,
         }
@@ -132,10 +239,7 @@ impl Profile {
 
     /// Reads the save without repairing or moving anything (window settings at start-up).
     pub fn peek() -> Profile {
-        let mut p: Profile = Profile::path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let mut p: Profile = Profile::path().and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| parse(&text).ok()).unwrap_or_default();
         p.sanitize();
         p
     }
@@ -153,7 +257,7 @@ impl Profile {
     pub fn load_from(path: &Path) -> (Profile, Option<String>) {
         let backup = backup_path(path);
         let (mut p, warning) = match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<Profile>(&text) {
+            Ok(text) => match parse(&text) {
                 Ok(p) => (p, None),
                 Err(_) => {
                     // keep the broken file for the player, then try the backup
@@ -224,6 +328,7 @@ impl Profile {
 
     /// Repairs values a hand-edited or older file may get wrong.
     fn sanitize(&mut self) {
+        self.version = PROFILE_VERSION;
         self.garage.resize_with(3, CarSave::default);
         for c in &mut self.garage {
             for i in 0..PART_COUNT {
@@ -231,6 +336,32 @@ impl Profile {
                 c.equipped[i] = c.equipped[i].min(c.levels[i]);
             }
             c.color %= crate::cars::PAINTS.len();
+            if c.loadouts.is_empty() {
+                c.loadouts = default_loadouts(c.equipped);
+            }
+            c.loadouts.truncate(LOADOUTS);
+            while c.loadouts.len() < LOADOUTS {
+                let k = c.loadouts.len();
+                c.loadouts.push(default_loadouts(c.equipped).swap_remove(k));
+            }
+            for l in &mut c.loadouts {
+                for i in 0..PART_COUNT {
+                    l.equipped[i] = l.equipped[i].min(c.levels[i]);
+                }
+                l.tune = l.tune.min(TUNES.len() - 1);
+                l.name = clean_name(&l.name);
+            }
+            c.active = c.active.min(LOADOUTS - 1);
+            c.equipped = c.loadouts[c.active].equipped;
+        }
+        self.records.retain(|_, t| t.is_finite() && *t > 0.0);
+        for b in self.leaderboards.values_mut() {
+            b.scores.retain(|s| s.total.is_finite() && s.best.is_finite());
+            b.scores.truncate(LEADERBOARD_SIZE);
+            for sc in &mut b.scores {
+                sc.car = sc.car.min(2);
+                sc.tune = sc.tune.min(TUNES.len() - 1);
+            }
         }
         self.car = self.car.min(2);
         let s = &mut self.settings;
@@ -244,27 +375,89 @@ impl Profile {
         s.view_distance = s.view_distance.min(2);
         s.pad_sensitivity = if s.pad_sensitivity.is_finite() { s.pad_sensitivity.clamp(0.0, 1.0) } else { 0.5 };
         crate::input::sanitize_keys(&mut s.keys);
+        let axes = crate::input::AXES.len();
+        s.wheel_axis = s.wheel_axis.min(axes - 1);
+        s.throttle_axis = s.throttle_axis.min(axes - 1);
+        s.brake_axis = s.brake_axis.min(axes - 1);
+        s.wheel_range = if s.wheel_range.is_finite() { s.wheel_range.clamp(0.2, 1.0) } else { 0.5 };
+        s.rumble = if s.rumble.is_finite() { s.rumble.clamp(0.0, 1.0) } else { 0.7 };
         self.name = clean_name(&self.name);
     }
 
-    pub fn record_key(map: usize, car: usize) -> String {
-        format!("{map}-{car}")
+    /// Key of a lap record: circuit layout (`track::track_key`), car, fitted levels and preparation.
+    pub fn record_key(track: &str, car: usize, levels: &Levels, tune: usize) -> String {
+        let l: String = levels.iter().map(|v| char::from(b'0' + (*v).min(9) as u8)).collect();
+        format!("{track}-{car}-{l}-{tune}")
     }
 
-    pub fn record(&self, map: usize, car: usize) -> Option<f32> {
-        self.records.get(&Profile::record_key(map, car)).copied()
+    pub fn record(&self, key: &str) -> Option<f32> {
+        self.records.get(key).copied()
     }
 
     /// Stores a lap time; true when it beats the old record.
-    pub fn offer_record(&mut self, map: usize, car: usize, time: f32) -> bool {
-        let key = Profile::record_key(map, car);
-        if self.records.get(&key).is_none_or(|&b| time < b) {
-            self.records.insert(key, time);
+    pub fn offer_record(&mut self, key: &str, time: f32) -> bool {
+        if self.records.get(key).is_none_or(|&b| time < b) {
+            self.records.insert(key.to_string(), time);
             true
         } else {
             false
         }
     }
+
+    /// The best lap on a circuit layout with a car, whatever the parts.
+    pub fn best_record(&self, track: &str, car: usize) -> Option<f32> {
+        let prefix = format!("{track}-{car}-");
+        self.records.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(_, t)| *t).fold(None, |a, t| Some(a.map_or(t, |b: f32| b.min(t))))
+    }
+
+    /// Puts a result in its leaderboard; returns its rank (1 = best) if it made the list.
+    pub fn offer_score(&mut self, key: &str, label: &str, by_lap: bool, score: Score) -> Option<usize> {
+        let board = self.leaderboards.entry(key.to_string()).or_default();
+        board.label = label.to_string();
+        board.by_lap = by_lap;
+        board.scores.push(score.clone());
+        board.scores.sort_by(|a, b| {
+            if by_lap {
+                a.best.total_cmp(&b.best)
+            } else {
+                a.position.cmp(&b.position).then(a.total.total_cmp(&b.total))
+            }
+        });
+        board.scores.truncate(LEADERBOARD_SIZE);
+        board.scores.iter().position(|s| *s == score).map(|k| k + 1)
+    }
+
+    /// Folder of the ghost laps, next to the save.
+    pub fn ghost_dir() -> Option<PathBuf> {
+        Profile::path().and_then(|p| p.parent().map(|d| d.join("ghosts")))
+    }
+}
+
+/// Reads a save of any version: older files are migrated first.
+fn parse(text: &str) -> Result<Profile, serde_json::Error> {
+    let mut v: Value = serde_json::from_str(text)?;
+    migrate(&mut v);
+    serde_json::from_value(v)
+}
+
+/// Brings an older save up to `PROFILE_VERSION`, in place:
+/// - 1 to 2: lap records were "map-car"; they keep their time under
+///   "map-car-?????-?" (parts unknown), shown in the leaderboards only.
+///   Loadouts are made from the fitted parts by `sanitize`.
+pub fn migrate(v: &mut Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+    let version = obj.get("version").and_then(|x| x.as_u64()).unwrap_or(1);
+    if version < 2 {
+        if let Some(Value::Object(records)) = obj.get_mut("records") {
+            let old: Vec<(String, Value)> = std::mem::take(records).into_iter().collect();
+            for (k, t) in old {
+                let parts: Vec<&str> = k.split('-').collect();
+                let key = if parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) { format!("{k}-?????-?") } else { k };
+                records.insert(key, t);
+            }
+        }
+    }
+    obj.insert("version".into(), Value::from(PROFILE_VERSION));
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -272,7 +465,7 @@ fn backup_path(path: &Path) -> PathBuf {
 }
 
 fn read_profile(path: &Path) -> Option<Profile> {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
+    std::fs::read_to_string(path).ok().and_then(|t| parse(&t).ok())
 }
 
 /// Player names: printable, at most 16 characters, never empty.
@@ -292,12 +485,15 @@ mod tests {
         p.money = 4321;
         p.garage[1].levels = [3, 2, 1, 0, 0];
         p.garage[1].equipped = [3, 1, 1, 0, 0];
-        p.offer_record(2, 1, 61.5);
+        let key = Profile::record_key("2", 1, &[3, 1, 1, 0, 0], 2);
+        assert_eq!(key, "2-1-31100-2");
+        p.offer_record(&key, 61.5);
         let text = serde_json::to_string(&p).unwrap();
         let back: Profile = serde_json::from_str(&text).unwrap();
         assert_eq!(back.money, 4321);
         assert_eq!(back.garage[1].equipped, [3, 1, 1, 0, 0]);
-        assert_eq!(back.record(2, 1), Some(61.5));
+        assert_eq!(back.record(&key), Some(61.5));
+        assert_eq!(back.best_record("2", 1), Some(61.5));
 
         // broken values are fixed, missing fields get their defaults
         let mut odd: Profile = serde_json::from_str(r#"{"money": 10, "garage": [{"levels": [9,0,0,0,0], "equipped": [9,1,0,0,0]}], "name": "  "}"#).unwrap();
@@ -307,6 +503,34 @@ mod tests {
         assert_eq!(odd.garage[0].equipped, [3, 0, 0, 0, 0]);
         assert_eq!(odd.name, "Pilote");
         assert_eq!(odd.settings.quality, 2);
+    }
+
+    /// A version 1 save: records and garage come through, loadouts are made.
+    #[test]
+    fn old_profiles_are_migrated() {
+        let v1 = r#"{"version":1,"money":900,"garage":[{"levels":[2,0,0,0,0],"equipped":[1,0,0,0,0],"color":3}],"records":{"0-1":42.5,"2-0":70.25}}"#;
+        let mut p = parse(v1).unwrap();
+        p.sanitize();
+        assert_eq!(p.version, PROFILE_VERSION);
+        assert_eq!(p.money, 900);
+        assert_eq!(p.record("0-1-?????-?"), Some(42.5));
+        assert_eq!(p.best_record("2", 0), Some(70.25));
+        assert_eq!(p.garage[0].loadouts.len(), LOADOUTS);
+        assert_eq!(p.garage[0].loadouts[0].equipped, [1, 0, 0, 0, 0]);
+        assert_eq!(p.garage[0].loadouts.iter().map(|l| l.tune).collect::<Vec<_>>(), [0, 1, 2]);
+        // a loadout may never hold a level that was not bought
+        p.garage[0].loadouts[2].equipped = [3, 3, 0, 0, 0];
+        p.sanitize();
+        assert_eq!(p.garage[0].loadouts[2].equipped, [2, 0, 0, 0, 0]);
+        // leaderboards: sorted, capped
+        for k in 0..12 {
+            let sc = Score { name: format!("P{k}"), position: 1 + k % 3, total: 100.0 - k as f32, best: 30.0 + k as f32, ..Default::default() };
+            p.offer_score("0|course", "Course", false, sc);
+        }
+        let b = &p.leaderboards["0|course"];
+        assert_eq!(b.scores.len(), LEADERBOARD_SIZE);
+        assert!(b.scores.windows(2).all(|w| (w[0].position, w[0].total) <= (w[1].position, w[1].total)));
+        assert_eq!(b.scores[0].name, "P9");
     }
 
     /// A broken save is kept aside, the backup comes back, and the player is told.
