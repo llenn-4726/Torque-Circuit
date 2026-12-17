@@ -93,12 +93,13 @@ fn seams(k: &mut Kit, zs: &[f32]) {
     }
 }
 
-/// A sill between the wheel arches on each side, up to `high` of the side's height.
-fn sills(k: &mut Kit, high: f32, role: Role) {
+/// A band between the wheel arches on each side, from `low` to `high` of
+/// the side's height (0 the sill, 1 the shoulder).
+fn sills(k: &mut Kit, low: f32, high: f32, role: Role) {
     let a = k.model.arch;
     let r = k.spec.wheel_radius + a.gap + a.lip * 0.5;
     let (f, b) = (k.spec.base.cg_front - r, -k.spec.base.cg_rear + r);
-    k.side_strip(f, b, 0.0, high, role, 1);
+    k.side_strip(f, b, low, high, role, 2);
 }
 
 /// A door handle on each side.
@@ -153,7 +154,7 @@ fn lynx_dress(k: &mut Kit) {
     k.part_at(&tail, [0.0, 0.0, 0.0], [1.22, 0.028, 0.22], 0.012, Role::Paint, false);
     k.part([0.0, 0.18, 2.12], [1.46, 0.03, 0.2], 0.01, Role::Dark, false);
     k.mirrors(0.38, 0.92, 0.86, Role::Paint);
-    sills(k, 0.1, Role::Dark);
+    sills(k, 0.0, 0.1, Role::Dark);
     // a vent behind the door, the fuel filler
     k.sides(&poly(&[(-0.86, 0.47), (-1.12, 0.47), (-1.12, 0.6)]), Role::Black, 2);
     k.decal(Proj::Right, &circle(-1.58, 0.7, 0.045), Role::Black, 2);
@@ -218,7 +219,9 @@ fn bison_dress(k: &mut Kit) {
     for i in 0..5 {
         k.laid(Proj::Front, &rect(0.0, 0.53 + i as f32 * 0.035, 0.4, 0.006), Role::Chrome, 4, false);
     }
-    // chrome bumpers
+    k.laid(Proj::Front, &rrect(0.62, 0.46, 0.08, 0.022, 0.01), Role::Amber, 3, true);
+    // chrome bumpers and a chrome moulding along the sills
+    sills(k, 0.06, 0.11, Role::Chrome);
     k.part([0.0, 0.36, 2.42], [1.86, 0.12, 0.1], 0.035, Role::Chrome, false);
     k.part([0.0, 0.4, -2.42], [1.86, 0.12, 0.1], 0.035, Role::Chrome, false);
     // a full-width tail light bar
@@ -226,7 +229,8 @@ fn bison_dress(k: &mut Kit) {
     k.laid(Proj::Back, &rect(0.395, 0.7, 0.385, 0.045), Role::Tail, 4, true);
     k.laid(Proj::Back, &rect(0.0, 0.56, 0.2, 0.06), Role::Plate, 3, false);
     // bonnet scoop, ducktail, exhausts, mirrors
-    k.part([0.0, 0.9, 1.15], [0.56, 0.1, 0.9], 0.04, Role::Black, false);
+    k.part([0.0, 0.9, 1.15], [0.56, 0.1, 0.9], 0.04, Role::Paint, false);
+    k.part([0.0, 0.915, 1.6], [0.44, 0.05, 0.02], 0.008, Role::Black, false);
     k.part([0.0, 0.96, -2.3], [1.56, 0.04, 0.16], 0.015, Role::Paint, false);
     k.rod([0.55, 0.28, -2.3], [0.55, 0.28, -2.5], 0.05, 0.055, 14, Role::Chrome, true, true);
     k.mirrors(0.15, 0.98, 0.92, Role::Chrome);
