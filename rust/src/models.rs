@@ -311,6 +311,14 @@ fn ridge_dress(k: &mut Kit) {
     }
     k.part([0.95, 0.4, -0.3], [0.12, 0.05, 1.6], 0.015, Role::Dark, true);
     k.mirrors(0.75, 1.36, 0.94, Role::Dark);
+    k.laid(Proj::Front, &rrect(0.73, 0.85, 0.08, 0.022, 0.01), Role::Amber, 4, true);
+    // a snorkel up the right pillar, a bar of lamps on the rack
+    k.rod([-0.99, 0.9, 0.62], [-0.99, 1.72, 0.42], 0.045, 0.045, 12, Role::Dark, true, false);
+    k.part([-0.99, 1.76, 0.47], [0.1, 0.09, 0.2], 0.03, Role::Dark, false);
+    k.part([0.0, 1.88, 0.36], [1.3, 0.04, 0.06], 0.012, Role::Dark, false);
+    for x in [0.18f32, 0.5] {
+        k.spot([x, 1.95, 0.42], 0.065, 0.1, true);
+    }
     seams(k, &[0.33, -0.6, -1.44]);
     handles(k, &[0.12, -0.75], 1.06);
 }
