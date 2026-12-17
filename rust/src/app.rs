@@ -15,7 +15,7 @@ use crate::net::{lan_ip, Client, Finder, Host, Msg, Net, NetEvent, NetOptions, P
 use crate::physics::Input;
 use crate::profile::{clean_name, Profile, Score, LOADOUTS, RESOLUTIONS};
 use crate::race::{gear_and_rpm, race_prize, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceOptions, RaceSetup, WEATHERS};
-use crate::replay::Ghost;
+use crate::replay::{downloads_dir, import_from, list_replays, short_date, Ghost, ReplayEntry, ReplayFile, REPLAY_EXT};
 use crate::track::{track_key, Layout, Track};
 use crate::ui::{wrap, draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, title, toast, Action, Menu, Row, ACCENT, DIM};
 use macroquad::prelude::*;
@@ -73,6 +73,8 @@ enum Screen {
     Results,
     Championship,
     Replay,
+    /// saved replays: watch, export, delete, import
+    Replays,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -273,6 +275,13 @@ pub struct App {
     finished: Option<Race>,
     replay_speed: usize,
     replay_paused: bool,
+    /// a replay from the library being watched (else the last race's)
+    watching: Option<Race>,
+    /// the saved replays, newest first, and what Entrée does on one
+    replays: Vec<ReplayEntry>,
+    replay_action: usize,
+    /// the last race was saved as a replay
+    replay_saved: bool,
     /// record key of the race in progress (circuit layout, car, parts)
     record_key: String,
     /// leaderboards screen: which board
@@ -373,6 +382,10 @@ impl App {
             finished: None,
             replay_speed: 2,
             replay_paused: false,
+            watching: None,
+            replays: Vec::new(),
+            replay_action: 0,
+            replay_saved: false,
             record_key: String::new(),
             board: 0,
             board_rank: None,
@@ -508,6 +521,7 @@ impl App {
                     Screen::Lobby => self.lobby(nav),
                     Screen::Results => self.results(nav),
                     Screen::Championship => self.championship(nav),
+                    Screen::Replays => self.replays_screen(nav),
                     _ => {}
                 }
             }
@@ -658,7 +672,7 @@ impl App {
         text("CIRCUIT", 60.0 * s, 238.0 * s, 96.0 * s, ACCENT);
         text("Course automobile · solo, IA et en ligne", 64.0 * s, 276.0 * s, 20.0 * s, DIM);
         self.money_corner();
-        let rows = vec![Row::button("Solo"), Row::button("Multijoueur"), Row::button("Garage"), Row::button("Paramètres"), Row::button("Quitter")];
+        let rows = vec![Row::button("Solo"), Row::button("Multijoueur"), Row::button("Garage"), Row::button("Replays"), Row::button("Paramètres"), Row::button("Quitter")];
         let car = &all_specs()[self.profile.car];
         if let Some((i, a)) = self.menu.run(&rows, 60.0 * s, 330.0 * s, 420.0 * s, nav) {
             match (i, a) {
@@ -669,15 +683,16 @@ impl App {
                     self.garage_cursor = self.profile.garage[self.garage_car].equipped;
                     self.go(Screen::Garage);
                 }
-                (3, Action::Activate) => {
+                (3, Action::Activate) => self.open_replays(),
+                (4, Action::Activate) => {
                     self.settings_page = 0;
                     self.go(Screen::Settings);
                 }
-                (4, Action::Activate) => self.quit = true,
+                (5, Action::Activate) => self.quit = true,
                 _ => {}
             }
         }
-        text(&format!("Voiture : {}  ·  {}", car.name, car.class), 60.0 * s, 610.0 * s, 20.0 * s, WHITE);
+        text(&format!("Voiture : {}  ·  {}", car.name, car.class), 60.0 * s, 660.0 * s, 20.0 * s, WHITE);
         hint("Flèches / ZQSD / manette : naviguer   ·   Entrée : valider   ·   Échap : retour   ·   F11 : plein écran");
     }
 
@@ -2338,8 +2353,9 @@ impl App {
         if let Some(Net::Host(h)) = &mut self.net {
             h.end_race();
         }
-        // kept for "Revoir la course"
+        // kept for "Revoir la course" and "Enregistrer le replay"
         self.finished = Some(race);
+        self.replay_saved = false;
         self.demo.clock = self.demo.clock.min(60.0);
         self.go(Screen::Results);
     }
@@ -2392,6 +2408,7 @@ impl App {
             Lobby,
             LeaveOnline,
             Replay,
+            Save,
             Table,
             Next,
             Restart,
@@ -2408,6 +2425,8 @@ impl App {
             rows.push((Row::button("Recommencer"), R::Restart));
         }
         rows.push((Row::button("Revoir la course").disabled(self.finished.is_none()), R::Replay));
+        let save_label = if self.replay_saved { "Replay enregistré ✔" } else { "Enregistrer le replay" };
+        rows.push((Row::button(save_label).disabled(self.finished.is_none() || self.replay_saved), R::Save));
         if online {
             rows.push((Row::button("Quitter la partie"), R::LeaveOnline));
         } else if champ.is_none() {
@@ -2436,11 +2455,133 @@ impl App {
                     self.go(Screen::Replay);
                 }
             }
+            R::Save => self.save_replay(),
             R::Garage => {
                 self.garage_car = self.profile.car;
                 self.garage_cursor = self.profile.garage[self.garage_car].equipped;
                 self.go(Screen::Garage);
             }
+        }
+    }
+
+    /// Saves the last race into the replay library.
+    fn save_replay(&mut self) {
+        let Some(race) = self.finished.as_ref() else { return };
+        let map = map_of(race);
+        let mode = match race.mode {
+            Mode::Race => "Course",
+            Mode::TimeTrial => "Contre-la-montre",
+            Mode::Training => "Entraînement",
+            Mode::Online => "En ligne",
+        };
+        let place = self.outcome.as_ref().map(|o| format!(" · {} place", ordinal_place(o.position))).unwrap_or_default();
+        let name = all_maps()[map].name;
+        let date = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let file = race.to_replay(map, format!("{name} · {mode}{place}"), date);
+        let saved = ReplayFile::dir().ok_or_else(|| "aucun dossier de données".to_string()).and_then(|dir| file.save_in(&dir, &file.file_name(name)));
+        match saved {
+            Ok(_) => {
+                self.replay_saved = true;
+                self.say("Replay enregistré (menu principal → Replays)");
+            }
+            Err(e) => self.message = (format!("Replay non enregistré : {e}"), 0.0),
+        }
+    }
+
+    fn open_replays(&mut self) {
+        self.replays = ReplayFile::dir().map(|d| list_replays(&d)).unwrap_or_default();
+        self.replay_action = 0;
+        self.go(Screen::Replays);
+    }
+
+    /// The replay library: watch, export to the Downloads folder, delete; import.
+    fn replays_screen(&mut self, nav: Nav) {
+        const SHOWN: usize = 10;
+        const ACTIONS: [&str; 3] = ["Regarder", "Exporter vers Téléchargements", "Supprimer"];
+        let s = scale();
+        title("Replays", "Les courses enregistrées depuis l'écran des résultats");
+        let shown = self.replays.len().min(SHOWN);
+        let sel = self.menu.sel;
+        let mut rows: Vec<Row> = self.replays[..shown]
+            .iter()
+            .enumerate()
+            .map(|(k, e)| {
+                let value = if k == sel { ACTIONS[self.replay_action].to_string() } else { fmt_time(e.duration) };
+                Row::value(format!("{}   {}", short_date(e.date), e.title), value)
+            })
+            .collect();
+        rows.push(Row::button("Importer depuis Téléchargements"));
+        rows.push(Row::button("Retour"));
+        if self.replays.is_empty() {
+            text("Aucun replay : terminez une course, puis « Enregistrer le replay ».", 60.0 * s, 190.0 * s, 20.0 * s, DIM);
+        }
+        let top = if self.replays.is_empty() { 220.0 } else { 170.0 };
+        self.menu.row = 40.0;
+        let action = self.menu.run(&rows, 60.0 * s, top * s, 1000.0 * s, nav);
+        let more = self.replays.len().saturating_sub(SHOWN);
+        if more > 0 {
+            text(&format!("+ {more} plus ancien{} dans le dossier des replays", if more > 1 { "s" } else { "" }), 60.0 * s, (top + 40.0 * rows.len() as f32 + 30.0) * s, 18.0 * s, DIM);
+        }
+        if let Some(dir) = ReplayFile::dir() {
+            text(&format!("Dossier : {}", dir.display()), 60.0 * s, screen_height() - 60.0 * s, 16.0 * s, DIM);
+        }
+        hint("Gauche / droite : action   ·   Entrée : valider   ·   Échap : retour");
+        let Some((i, a)) = action else { return };
+        match (i, a) {
+            (_, Action::Back) => self.go(Screen::Main),
+            (k, Action::Adjust(d)) if k < shown => self.replay_action = (self.replay_action as i32 + d).rem_euclid(ACTIONS.len() as i32) as usize,
+            (k, Action::Activate) if k < shown => {
+                let entry = self.replays[k].clone();
+                match self.replay_action {
+                    0 => match ReplayFile::load(&entry.path) {
+                        Ok(f) => {
+                            let mut race = Race::from_replay(&f, self.profile.settings.quality);
+                            race.fov = self.profile.settings.fov;
+                            race.cam_mode = self.profile.settings.camera;
+                            race.world.view = crate::world::VIEW_DISTANCES[self.profile.settings.view_distance.min(2)];
+                            self.watching = Some(race);
+                            self.replay_speed = 2;
+                            self.replay_paused = false;
+                            self.go(Screen::Replay);
+                        }
+                        Err(e) => self.message = (format!("Replay illisible : {e}"), 0.0),
+                    },
+                    1 => {
+                        let done = downloads_dir().ok_or_else(|| "dossier Téléchargements introuvable".to_string()).and_then(|dl| {
+                            std::fs::create_dir_all(&dl).map_err(|e| e.to_string())?;
+                            let to = dl.join(entry.path.file_name().unwrap_or_default());
+                            std::fs::copy(&entry.path, &to).map_err(|e| e.to_string())?;
+                            Ok(to)
+                        });
+                        match done {
+                            Ok(to) => self.say(format!("Exporté : {}", to.display())),
+                            Err(e) => self.message = (format!("Export impossible : {e}"), 0.0),
+                        }
+                    }
+                    _ => {
+                        match std::fs::remove_file(&entry.path) {
+                            Ok(()) => self.say("Replay supprimé"),
+                            Err(e) => self.message = (format!("Suppression impossible : {e}"), 0.0),
+                        }
+                        self.replays = ReplayFile::dir().map(|d| list_replays(&d)).unwrap_or_default();
+                        self.replay_action = 0;
+                    }
+                }
+            }
+            (k, Action::Activate) if k == shown => {
+                let done = match (downloads_dir(), ReplayFile::dir()) {
+                    (Some(dl), Some(lib)) => import_from(&dl, &lib).map(|n| (n, dl)),
+                    _ => Err("dossier introuvable".into()),
+                };
+                match done {
+                    Ok((0, dl)) => self.say(format!("Aucun nouveau replay (.{REPLAY_EXT}) dans {}", dl.display())),
+                    Ok((n, _)) => self.say(format!("{n} replay{} importé{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" })),
+                    Err(e) => self.message = (format!("Import impossible : {e}"), 0.0),
+                }
+                self.replays = ReplayFile::dir().map(|d| list_replays(&d)).unwrap_or_default();
+            }
+            (_, Action::Activate) => self.go(Screen::Main),
+            _ => {}
         }
     }
 
@@ -2524,7 +2665,9 @@ impl App {
     /// Plays the last race back: any car, any speed, any camera.
     fn replay_frame(&mut self, dt: f32, nav: Nav) {
         let s = scale();
-        let Some(race) = self.finished.as_mut() else {
+        let library = self.watching.is_some();
+        let race = if library { self.watching.as_mut() } else { self.finished.as_mut() };
+        let Some(race) = race else {
             self.go(Screen::Results);
             return;
         };
@@ -2577,7 +2720,12 @@ impl App {
         text(&format!("Gauche / droite : voiture   ·   Haut / bas : vitesse   ·   Espace : pause   ·   C : caméra ({})   ·   R : début   ·   Échap : retour", crate::race::CAMERA_NAMES[race.cam_mode]), 40.0 * s, h - 32.0 * s, 16.0 * s, DIM);
         if nav.back {
             race.replay = None;
-            self.go(Screen::Results);
+            if library {
+                self.watching = None;
+                self.go(Screen::Replays);
+            } else {
+                self.go(Screen::Results);
+            }
         }
     }
 
@@ -2673,6 +2821,15 @@ impl App {
                 None
             }
             1960 => Some("results"),
+            1961 => {
+                self.save_replay();
+                None
+            }
+            1962 => {
+                self.open_replays();
+                None
+            }
+            1964 => Some("replays"),
             1965 => {
                 if let Some(r) = self.finished.as_mut() {
                     r.start_replay();
@@ -2813,7 +2970,22 @@ impl App {
             }
             7400 => Some("film"),
             7900 => Some("film-roadside"),
-            7910 => Some("end"),
+            7910 => {
+                // a replay from the library, played back
+                self.race = None;
+                self.open_replays();
+                if let Some(f) = self.replays.first().and_then(|e| ReplayFile::load(&e.path).ok()) {
+                    let mut race = Race::from_replay(&f, self.profile.settings.quality);
+                    race.replay = Some(20.0);
+                    race.cam_mode = 1;
+                    self.watching = Some(race);
+                    self.replay_speed = 2;
+                    self.go(Screen::Replay);
+                }
+                None
+            }
+            8100 => Some("replay-library"),
+            8110 => Some("end"),
             _ => None,
         }
     }

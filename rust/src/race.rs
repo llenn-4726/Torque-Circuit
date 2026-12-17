@@ -7,7 +7,7 @@ use crate::cars::{all_specs, build_tuned, Handling, Levels, Livery};
 use crate::gfx::{to3, with_alpha, Batch, Billboards};
 use crate::maps::all_maps;
 use crate::physics::{Car, Input, Surface};
-use crate::replay::{Frame, Ghost, LapRecorder, Recording, MAX_RECORDING, SAMPLE_EVERY};
+use crate::replay::{Frame, Ghost, LapRecorder, Recording, ReplayCar, ReplayFile, MAX_RECORDING, REPLAY_VERSION, SAMPLE_EVERY};
 use crate::track::{Layout, Rng, TrackPos, CHECKPOINTS};
 use crate::world::{body_matrix, draw_car, dust_color, grid_slot, CarPose, Cockpit, World, RAIL_GAP};
 use macroquad::prelude::*;
@@ -814,6 +814,58 @@ impl Race {
     }
 
     // ---------------------------------------------------------------- replay
+
+    /// The whole race as a replay file (`map`: index of the circuit).
+    pub fn to_replay(&self, map: usize, title: String, date: u64) -> ReplayFile {
+        ReplayFile {
+            version: REPLAY_VERSION,
+            title,
+            date,
+            map,
+            layout: self.opts.layout,
+            weather: self.opts.weather,
+            laps: self.laps,
+            player: self.player,
+            cars: self
+                .entrants
+                .iter()
+                .map(|e| ReplayCar { name: e.setup.name.clone(), car: e.setup.car, paint: e.setup.paint, livery: e.setup.livery, finish: e.finish_time.filter(|t| *t < f32::MAX) })
+                .collect(),
+            start: self.recording.start,
+            frames: ReplayFile::from_recording(&self.recording),
+        }
+    }
+
+    /// A race to watch a replay file in: the same circuit and cars, played back.
+    pub fn from_replay(f: &ReplayFile, quality: usize) -> Race {
+        let entrants = f
+            .cars
+            .iter()
+            .enumerate()
+            .map(|(i, c)| EntrantSetup {
+                name: c.name.clone(),
+                car: c.car.min(crate::cars::CAR_COUNT - 1),
+                paint: c.paint,
+                livery: c.livery.sanitized(),
+                levels: [0; crate::cars::PART_COUNT],
+                driver: if f.player == Some(i) { Driver::Player } else { Driver::Ai },
+                skill: 0.9,
+                net_id: 0,
+                tune: 0,
+                style: 0,
+            })
+            .collect();
+        let opts = RaceOptions { layout: f.layout, weather: f.weather.min(WEATHERS.len() - 1), ..Default::default() };
+        let setup = RaceSetup { map: f.map.min(crate::maps::MAP_COUNT - 1), laps: f.laps.max(1), mode: Mode::Race, entrants, handling: Handling::default(), quality, opts, ghost: None };
+        let mut race = Race::new(&setup);
+        race.recording = f.recording();
+        for (e, c) in race.entrants.iter_mut().zip(&f.cars) {
+            e.finish_time = c.finish;
+        }
+        race.cinematic_off = true;
+        race.start_replay();
+        race
+    }
 
     /// Switches to playing the recording back from its start.
     pub fn start_replay(&mut self) {
