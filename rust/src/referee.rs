@@ -67,7 +67,7 @@ impl Referee {
             .map(|(slot, p)| {
                 let (idx, lane) = grid_slot(&track, slot);
                 let grid = track.lateral(idx, lane);
-                let spec = &specs()[p.car.min(2)];
+                let spec = &specs()[p.car.min(crate::cars::CAR_COUNT - 1)];
                 let top = measure(&build_params(spec, &[MAX_LEVEL; PART_COUNT], Handling::default())).top_speed_kmh / 3.6;
                 Judged {
                     id: p.id,
@@ -171,7 +171,7 @@ mod tests {
     use crate::physics::{Car, Input};
 
     fn players() -> Vec<PlayerInfo> {
-        vec![PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0 }, PlayerInfo { id: 1, name: "Ana".into(), car: 0, color: 1 }]
+        vec![PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0, livery: Default::default() }, PlayerInfo { id: 1, name: "Ana".into(), car: 0, color: 1, livery: Default::default() }]
     }
 
     /// An honest car driven from its grid box: one lap, timed by the referee

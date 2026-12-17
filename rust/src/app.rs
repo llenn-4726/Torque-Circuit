@@ -6,7 +6,7 @@
 
 use crate::ai::{lap_time, road_grip, AiDriver, STYLES};
 use crate::audio::{Audio, Sfx};
-use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Stats, MAX_LEVEL, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, TUNES, TUNE_EFFECTS};
+use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
 use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
 use crate::hud::{ordinal, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
@@ -63,6 +63,8 @@ enum Screen {
     Solo,
     SoloOptions,
     Garage,
+    /// the car's looks: paints, design, rims, headlights
+    Paint,
     Settings,
     Leaderboards,
     Multi,
@@ -258,6 +260,8 @@ pub struct App {
     champ: Option<Championship>,
     garage_car: usize,
     garage_cursor: [usize; PART_COUNT],
+    /// the paint shop shows the car at night (headlights)
+    paint_night: bool,
     /// circuit of the garage's lap estimate
     garage_map: usize,
     stats_cache: HashMap<(usize, Levels, usize), Stats>,
@@ -326,7 +330,7 @@ fn demo_setup(map: usize, quality: usize) -> RaceSetup {
         laps: 99,
         mode: Mode::Race,
         entrants: (0..6)
-            .map(|k| EntrantSetup { name: AI_NAMES[k % 5].into(), car: k % 3, paint: [0, 4, 3, 1, 2, 8][k], levels: [1; PART_COUNT], driver: Driver::Ai, skill: 0.9 + 0.015 * k as f32, net_id: 0, tune: 0, style: AI_STYLES[k % 5] })
+            .map(|k| EntrantSetup { name: AI_NAMES[k % 5].into(), car: k % CAR_COUNT, paint: [0, 4, 3, 1, 2, 8][k], livery: Livery::for_ai(k), levels: [1; PART_COUNT], driver: Driver::Ai, skill: 0.9 + 0.015 * k as f32, net_id: 0, tune: 0, style: AI_STYLES[k % 5] })
             .collect(),
         handling: Handling::default(),
         quality,
@@ -361,6 +365,7 @@ impl App {
             champ: None,
             garage_car: car,
             garage_cursor: profile.garage[car].equipped,
+            paint_night: false,
             garage_map: 0,
             stats_cache: HashMap::new(),
             estimates: HashMap::new(),
@@ -479,9 +484,15 @@ impl App {
         match self.screen {
             Screen::Race => self.race_frame(dt, nav),
             Screen::Replay => self.replay_frame(dt, nav),
-            Screen::Garage => {
-                draw_turntable(&mut self.batch, self.garage_car, self.profile.garage[self.garage_car].color, self.turn, false);
-                self.garage(nav);
+            Screen::Garage | Screen::Paint => {
+                let g = &self.profile.garage[self.garage_car];
+                let night = self.screen == Screen::Paint && self.paint_night;
+                draw_turntable(&mut self.batch, self.garage_car, g.color, &g.livery, self.turn, night);
+                if self.screen == Screen::Garage {
+                    self.garage(nav);
+                } else {
+                    self.paint_shop(nav);
+                }
             }
             _ => {
                 self.update_demo(dt);
@@ -595,7 +606,7 @@ impl App {
         r.tries += 1;
         let addr = r.addr.clone();
         let car = self.profile.car;
-        let c = Client::connect(&addr, &self.profile.name, car, self.profile.garage[car].color);
+        let c = Client::connect(&addr, &self.profile.name, car, self.profile.garage[car].color, self.profile.garage[car].livery);
         self.lobby_players.clear();
         self.net = Some(Net::Client(c));
     }
@@ -626,7 +637,7 @@ impl App {
     fn update_demo(&mut self, dt: f32) {
         self.demo.update(dt, Input::default());
         if self.demo.clock > 80.0 {
-            self.demo_map = (self.demo_map + 1) % 3;
+            self.demo_map = (self.demo_map + 1) % MAP_COUNT;
             self.demo = Race::new(&demo_setup(self.demo_map, self.profile.settings.quality));
             self.demo.clock = 0.0;
         }
@@ -912,7 +923,7 @@ impl App {
                     let levels: String = sc.levels.iter().map(|l| l.to_string()).collect();
                     text(&(k + 1).to_string(), x + 20.0 * s, y, 19.0 * s, if k == 0 { Color::new(1.0, 0.82, 0.25, 1.0) } else { WHITE });
                     text(&sc.name, x + 70.0 * s, y, 19.0 * s, WHITE);
-                    text(all_specs()[sc.car.min(2)].name, x + 290.0 * s, y, 18.0 * s, DIM);
+                    text(all_specs()[sc.car.min(CAR_COUNT - 1)].name, x + 290.0 * s, y, 18.0 * s, DIM);
                     text(&format!("{levels} · {}", TUNES[sc.tune.min(2)]), x + 450.0 * s, y, 17.0 * s, DIM);
                     text(&ordinal(sc.position.max(1)), x + 620.0 * s, y, 19.0 * s, WHITE);
                     text(&fmt_time(sc.total), x + 720.0 * s, y, 19.0 * s, WHITE);
@@ -937,7 +948,7 @@ impl App {
         let (w, h) = (screen_width(), screen_height());
         let car = self.garage_car;
         let spec = &all_specs()[car];
-        title("Garage", "Améliorations, réglages enregistrés et peinture");
+        title("Garage", "Améliorations, réglages enregistrés et apparence");
         self.money_corner();
         text(spec.name, 60.0 * s, h - 150.0 * s, 44.0 * s, WHITE);
         text(spec.class, 60.0 * s, h - 118.0 * s, 22.0 * s, ACCENT);
@@ -946,7 +957,7 @@ impl App {
             text("✔ Voiture de course", 60.0 * s, h - 60.0 * s, 18.0 * s, Color::new(0.4, 1.0, 0.55, 1.0));
         }
 
-        // rows: 0 car, 1 loadout, 2 preparation, 3..=7 parts, 8 paint, 9 test circuit, 10 choose, 11 back
+        // rows: 0 car, 1 loadout, 2 preparation, 3..=7 parts, 8 looks (paint shop), 9 test circuit, 10 choose, 11 back
         const PART0: usize = 3;
         let save = self.profile.garage[car].clone();
         let tune = save.tune();
@@ -968,7 +979,7 @@ impl App {
             };
             rows.push(Row::value(PART_NAMES[p], state));
         }
-        rows.push(Row::value("Peinture", PAINT_NAMES[save.color]));
+        rows.push(Row::value("Apparence", format!("{} · {} ›", PAINT_NAMES[save.color], DESIGNS[save.livery.design])));
         rows.push(Row::value("Circuit d'essai", all_maps()[self.garage_map].name));
         rows.push(Row::button(if self.profile.car == car { "Retour" } else { "Choisir cette voiture" }));
         rows.push(Row::button("Retour").disabled(self.profile.car == car));
@@ -1008,19 +1019,12 @@ impl App {
             TUNE_EFFECTS[tune]
         } else if sel == 1 {
             "Chaque réglage garde ses pièces montées et sa préparation (ex. Route, Terre)."
+        } else if sel == 8 {
+            "Entrée : peintures, décoration, jantes et phares"
         } else {
             ""
         };
         text(help, px + 10.0 * s, 150.0 * s + rows.len() as f32 * row_h + 14.0 * s, 16.0 * s, DIM);
-        // swatches
-        let sy = 150.0 * s + 8.0 * row_h;
-        for (k, (r, g, b)) in PAINTS.iter().enumerate() {
-            let x = px + 230.0 * s + k as f32 * 20.0 * s;
-            if k == save.color {
-                draw_rectangle(x - 2.0, sy + 4.0 * s, 18.0 * s + 4.0, 26.0 * s + 4.0, WHITE);
-            }
-            draw_rectangle(x, sy + 6.0 * s, 18.0 * s, 26.0 * s, Color::from_rgba(*r, *g, *b, 255));
-        }
 
         // stats with the selected change previewed
         let st = self.stats(car, save.equipped, tune);
@@ -1061,7 +1065,7 @@ impl App {
             text_right(value, ex + 330.0 * s, y, 19.0 * s, WHITE);
             text_right(d, ex + 450.0 * s, y, 18.0 * s, *c);
         }
-        hint("Gauche / droite : choisir un niveau, un réglage ou une couleur   ·   Entrée : acheter / monter   ·   Échap : retour");
+        hint("Gauche / droite : choisir un niveau ou un réglage   ·   Entrée : acheter / monter   ·   Échap : retour");
 
         let Some((i, a)) = action else {
             return;
@@ -1073,7 +1077,7 @@ impl App {
                 self.leave_garage();
             }
             (0, _) => {
-                self.garage_car = (car as i32 + d).rem_euclid(3) as usize;
+                self.garage_car = (car as i32 + d).rem_euclid(CAR_COUNT as i32) as usize;
                 self.garage_cursor = self.profile.garage[self.garage_car].equipped;
             }
             (1, _) => {
@@ -1098,11 +1102,7 @@ impl App {
                     self.garage_cursor[p] = (self.garage_cursor[p] as i32 + d).clamp(0, MAX_LEVEL as i32) as usize;
                 }
             }
-            (8, _) => {
-                let g = &mut self.profile.garage[car];
-                g.color = (g.color as i32 + d).rem_euclid(PAINTS.len() as i32) as usize;
-                self.save();
-            }
+            (8, Action::Activate) => self.go(Screen::Paint),
             (9, _) => self.garage_map = (self.garage_map as i32 + d).rem_euclid(MAP_COUNT as i32) as usize,
             (10, Action::Activate) => {
                 if self.profile.car == car {
@@ -1123,6 +1123,96 @@ impl App {
     }
 
     /// Buys or fits the level under the cursor of part `p` (in the active loadout).
+    /// The paint shop: main and secondary paint, design, rims, rim colour, headlights.
+    fn paint_shop(&mut self, nav: Nav) {
+        let s = scale();
+        let (w, h) = (screen_width(), screen_height());
+        let car = self.garage_car;
+        let spec = &all_specs()[car];
+        title("Apparence", "Peintures, décoration, jantes et phares : enregistrés pour chaque voiture");
+        text(spec.name, 60.0 * s, h - 150.0 * s, 44.0 * s, WHITE);
+        text(spec.class, 60.0 * s, h - 118.0 * s, 22.0 * s, ACCENT);
+        let g = self.profile.garage[car].clone();
+        let l = g.livery;
+        let rows = vec![
+            Row::value("Voiture", spec.name),
+            Row::value("Peinture principale", PAINT_NAMES[g.color]),
+            Row::value("Peinture secondaire", l.secondary_name()),
+            Row::value("Décoration", DESIGNS[l.design]),
+            Row::value("Jantes", RIM_STYLES[l.rims]),
+            Row::value("Couleur des jantes", RIM_COLORS[l.rim_color].0),
+            Row::value("Phares", LIGHTS[l.lights].0),
+            Row::value("Aperçu", if self.paint_night { "Nuit (phares allumés)" } else { "Jour" }),
+            Row::button("Couleurs d'origine"),
+            Row::button("Retour"),
+        ];
+        let px = w - 660.0 * s;
+        let row_h = 38.0 * s;
+        self.menu.row = 38.0;
+        let action = self.menu.run(&rows, px, 150.0 * s, 620.0 * s, nav);
+        // swatches under the paint rows: the main paint, then "auto" and the paints for the secondary
+        let sy = 150.0 * s + rows.len() as f32 * row_h + 16.0 * s;
+        panel(px, sy, 620.0 * s, 104.0 * s, 0.7);
+        for (line, (label, current, offset)) in [("Principale", g.color, 0usize), ("Secondaire", l.paint2, 1)].into_iter().enumerate() {
+            let y = sy + 14.0 * s + line as f32 * 44.0 * s;
+            text(label, px + 20.0 * s, y + 22.0 * s, 17.0 * s, DIM);
+            let count = PAINTS.len() + offset;
+            for k in 0..count {
+                let x = px + 150.0 * s + k as f32 * 38.0 * s;
+                let c = if offset == 1 && k == 0 {
+                    Color::new(0.5, 0.5, 0.5, 1.0)
+                } else {
+                    let (r, g, b) = PAINTS[k - offset];
+                    Color::from_rgba(r, g, b, 255)
+                };
+                if k == current {
+                    draw_rectangle(x - 3.0, y - 3.0, 32.0 * s + 6.0, 30.0 * s + 6.0, WHITE);
+                }
+                draw_rectangle(x, y, 32.0 * s, 30.0 * s, c);
+                if offset == 1 && k == 0 {
+                    text_center("A", x + 16.0 * s, y + 22.0 * s, 16.0 * s, WHITE);
+                }
+            }
+        }
+        hint("Gauche / droite : changer   ·   Échap : retour au garage");
+
+        let Some((i, a)) = action else {
+            return;
+        };
+        let d = if let Action::Adjust(d) = a { d } else { 0 };
+        let step = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
+        let g = &mut self.profile.garage[car];
+        match (i, a) {
+            (_, Action::Back) | (9, Action::Activate) => {
+                self.save();
+                self.go(Screen::Garage);
+                self.menu.sel = 8;
+                return;
+            }
+            (0, _) => {
+                self.garage_car = step(car, CAR_COUNT);
+                self.garage_cursor = self.profile.garage[self.garage_car].equipped;
+                return;
+            }
+            (1, _) => g.color = step(g.color, PAINTS.len()),
+            (2, _) => g.livery.paint2 = step(g.livery.paint2, PAINTS.len() + 1),
+            (3, _) => g.livery.design = step(g.livery.design, DESIGNS.len()),
+            (4, _) => g.livery.rims = step(g.livery.rims, RIM_STYLES.len()),
+            (5, _) => g.livery.rim_color = step(g.livery.rim_color, RIM_COLORS.len()),
+            (6, _) => g.livery.lights = step(g.livery.lights, LIGHTS.len()),
+            (7, _) => {
+                self.paint_night = !self.paint_night;
+                return;
+            }
+            (8, Action::Activate) => {
+                g.color = spec.default_paint;
+                g.livery = Livery::default();
+            }
+            _ => return,
+        }
+        self.save();
+    }
+
     /// Back from the garage: to the championship table between two rounds, else the main menu.
     fn leave_garage(&mut self) {
         let to = if self.champ.as_ref().is_some_and(|c| !c.done()) { Screen::Championship } else { Screen::Main };
@@ -1513,7 +1603,7 @@ impl App {
             (0, Action::Activate) => self.editing = Some(Field::Name),
             (2, Action::Activate) => self.editing = Some(Field::Host),
             (1, Action::Activate) => {
-                let me = PlayerInfo { id: 0, name: self.profile.name.clone(), car: self.profile.car, color: self.profile.garage[self.profile.car].color };
+                let me = PlayerInfo { id: 0, name: self.profile.name.clone(), car: self.profile.car, color: self.profile.garage[self.profile.car].color, livery: self.profile.garage[self.profile.car].livery };
                 match Host::start(me, self.lobby_map, self.lobby_laps, PORT) {
                     Ok(mut h) => {
                         h.opts = self.lobby_opts;
@@ -1540,7 +1630,7 @@ impl App {
     /// Starts joining `addr`: the connection comes up in the background, the lobby shows "Connexion...".
     fn join(&mut self, addr: &str) {
         let car = self.profile.car;
-        let c = Client::connect(addr, &self.profile.name, car, self.profile.garage[car].color);
+        let c = Client::connect(addr, &self.profile.name, car, self.profile.garage[car].color, self.profile.garage[car].livery);
         self.save();
         self.reconnect = None;
         self.lobby_players.clear();
@@ -1592,7 +1682,7 @@ impl App {
             draw_rectangle(80.0 * s, y - 16.0 * s, 8.0 * s, 20.0 * s, Color::from_rgba(r, g, b, 255));
             let me = self.net.as_ref().and_then(|n| n.my_id()) == Some(p.id);
             text(&format!("{}{}", p.name, if p.id == 0 { "  (hôte)" } else { "" }), 100.0 * s, y, 19.0 * s, if me { WHITE } else { DIM });
-            text_right(all_specs()[p.car.min(2)].name, 560.0 * s, y, 17.0 * s, DIM);
+            text_right(all_specs()[p.car.min(CAR_COUNT - 1)].name, 560.0 * s, y, 17.0 * s, DIM);
             // the host sees each player's round trip
             if let Some(rtt) = match &self.net {
                 Some(Net::Host(h)) => h.peer_rtt(p.id),
@@ -1822,6 +1912,7 @@ impl App {
             name: self.profile.name.clone(),
             car,
             paint: c.color,
+            livery: c.livery,
             levels: c.equipped,
             driver,
             skill: 0.95,
@@ -1839,8 +1930,9 @@ impl App {
         (0..count.min(AI_NAMES.len()))
             .map(|k| EntrantSetup {
                 name: AI_NAMES[k].into(),
-                car: (self.profile.car + 1 + k) % 3,
+                car: (self.profile.car + 1 + k) % CAR_COUNT,
                 paint: paints.next().unwrap_or(k),
+                livery: Livery::for_ai(k),
                 levels: [level; PART_COUNT],
                 driver: Driver::Ai,
                 skill: skill - 0.012 * (k % 3) as f32,
@@ -1913,7 +2005,7 @@ impl App {
                 if Some(p.id) == my_id {
                     self.me(Driver::Player)
                 } else {
-                    EntrantSetup { name: p.name.clone(), car: p.car.min(2), paint: p.color % PAINTS.len(), levels: [0; PART_COUNT], driver: Driver::Remote, skill: 0.0, net_id: p.id, tune: 0, style: 0 }
+                    EntrantSetup { name: p.name.clone(), car: p.car.min(CAR_COUNT - 1), paint: p.color % PAINTS.len(), livery: p.livery.sanitized(), levels: [0; PART_COUNT], driver: Driver::Remote, skill: 0.0, net_id: p.id, tune: 0, style: 0 }
                 }
             })
             .collect();
@@ -2374,7 +2466,7 @@ impl App {
             draw_rectangle(x + 64.0 * s, y - 18.0 * s, 8.0 * s, 22.0 * s, Color::from_rgba(pr, pg, pb, 255));
             text(&ordinal(k + 1), x + 20.0 * s, y, 20.0 * s, if k == 0 { Color::new(1.0, 0.82, 0.25, 1.0) } else { WHITE });
             text(&r.name, x + 90.0 * s, y, 20.0 * s, WHITE);
-            text(all_specs()[r.car.min(2)].name, x + 320.0 * s, y, 18.0 * s, DIM);
+            text(all_specs()[r.car.min(CAR_COUNT - 1)].name, x + 320.0 * s, y, 18.0 * s, DIM);
             text(&r.wins.to_string(), x + 500.0 * s, y, 19.0 * s, DIM);
             text(&if r.last > 0 { format!("+{}", r.last) } else { "—".into() }, x + 590.0 * s, y, 19.0 * s, DIM);
             text(&r.points.to_string(), x + 680.0 * s, y, 22.0 * s, WHITE);
@@ -2497,6 +2589,31 @@ impl App {
                 None
             }
             160 => Some("garage"),
+            161 => {
+                // the paint shop: a rally car in a two-colour livery, gravel wheels, yellow lamps
+                self.garage_car = 3;
+                self.profile.garage[3].livery = Livery { paint2: 7, design: 4, rims: 3, rim_color: 4, lights: 2 };
+                self.go(Screen::Paint);
+                self.menu.sel = 3;
+                None
+            }
+            164 => Some("paint"),
+            165 => {
+                self.garage_car = 4;
+                self.profile.garage[4].livery = Livery { paint2: 2, design: 2, rims: 1, rim_color: 3, lights: 1 };
+                None
+            }
+            167 => Some("paint-aster"),
+            168 => {
+                self.garage_car = 5;
+                self.paint_night = true;
+                self.profile.garage[5].livery = Livery { paint2: 8, design: 3, rims: 2, rim_color: 1, lights: 2 };
+                None
+            }
+            169 => {
+                self.paint_night = false;
+                Some("paint-kestrel")
+            }
             170 => {
                 self.go(Screen::Solo);
                 self.solo.map = 1;
@@ -2640,6 +2757,8 @@ impl App {
             3010 => {
                 // the long stages, with the frames per second and the chunks drawn
                 self.profile.settings.show_fps = true;
+                // in the rally car, against the other cars
+                self.profile.car = 3;
                 self.solo = SoloSetup { kind: RACE, map: 3, trace: 0, width: 0, rolling: false, rounds: MAP_COUNT, ..self.solo };
                 self.start_solo();
                 None

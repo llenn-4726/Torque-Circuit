@@ -1,7 +1,7 @@
 //! Menu widgets: a list of rows (keyboard, gamepad and mouse), the map
 //! preview, the car turntable and the stat bars.
 
-use crate::cars::{all_specs, Stats, STAT_NAMES};
+use crate::cars::{all_specs, Livery, Stats, STAT_NAMES};
 use crate::gfx::{fmt_time, panel, text, text_center, text_right, text_width, with_alpha, Batch, Light};
 use crate::input::Nav;
 use crate::maps::all_maps;
@@ -279,7 +279,7 @@ pub fn draw_stats(stats: &Stats, preview: Option<&Stats>, x: f32, y: f32, w: f32
 }
 
 /// A car on a turntable in the left part of the screen (garage, car choice).
-pub fn draw_turntable(b: &mut Batch, car: usize, paint: usize, angle: f32, night: bool) {
+pub fn draw_turntable(b: &mut Batch, car: usize, paint: usize, livery: &Livery, angle: f32, night: bool) {
     let spec = &all_specs()[car];
     // background: dark studio gradient
     clear_background(Color::new(0.09, 0.1, 0.13, 1.0));
@@ -301,7 +301,7 @@ pub fn draw_turntable(b: &mut Batch, car: usize, paint: usize, angle: f32, night
     }
     b.disc(vec3(0.0, 0.002, 0.0), 3.4, 40, Color::new(0.3, 0.31, 0.34, 1.0), Color::new(0.25, 0.26, 0.29, 1.0));
     let pose = CarPose { pos: Vec2::ZERO, heading: 0.0, steer: 0.25, ..Default::default() };
-    draw_car(b, None, spec, paint, &pose, night);
+    draw_car(b, None, spec, paint, livery, &pose, night);
     b.flush();
     b.light = old;
     set_default_camera();

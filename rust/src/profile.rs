@@ -2,7 +2,7 @@
 //! settings, lap records and leaderboards. JSON file.
 //! Older files are migrated on load (see `migrate`).
 
-use crate::cars::{Handling, Levels, PART_COUNT, TUNES};
+use crate::cars::{Handling, Levels, Livery, CAR_COUNT, PART_COUNT, TUNES};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -45,6 +45,8 @@ pub struct CarSave {
     /// level fitted, per part (0..=levels[i]): the active loadout's, kept in step
     pub equipped: Levels,
     pub color: usize,
+    /// secondary paint, design, rims, headlights
+    pub livery: Livery,
     /// missing in a version 1 save: made from `equipped` by sanitize
     #[serde(default = "Vec::new")]
     pub loadouts: Vec<Loadout>,
@@ -54,7 +56,7 @@ pub struct CarSave {
 
 impl Default for CarSave {
     fn default() -> Self {
-        CarSave { levels: [0; PART_COUNT], equipped: [0; PART_COUNT], color: 0, loadouts: default_loadouts([0; PART_COUNT]), active: 0 }
+        CarSave { levels: [0; PART_COUNT], equipped: [0; PART_COUNT], color: 0, livery: Livery::default(), loadouts: default_loadouts([0; PART_COUNT]), active: 0 }
     }
 }
 
@@ -331,8 +333,14 @@ impl Profile {
     /// Repairs values a hand-edited or older file may get wrong.
     fn sanitize(&mut self) {
         self.version = PROFILE_VERSION;
-        self.garage.resize_with(3, CarSave::default);
+        let specs = crate::cars::all_specs();
+        while self.garage.len() < CAR_COUNT {
+            // a car added since the save was written: its own paint
+            self.garage.push(CarSave { color: specs[self.garage.len()].default_paint, ..Default::default() });
+        }
+        self.garage.truncate(CAR_COUNT);
         for c in &mut self.garage {
+            c.livery = c.livery.sanitized();
             for i in 0..PART_COUNT {
                 c.levels[i] = c.levels[i].min(crate::cars::MAX_LEVEL);
                 c.equipped[i] = c.equipped[i].min(c.levels[i]);
@@ -361,11 +369,11 @@ impl Profile {
             b.scores.retain(|s| s.total.is_finite() && s.best.is_finite());
             b.scores.truncate(LEADERBOARD_SIZE);
             for sc in &mut b.scores {
-                sc.car = sc.car.min(2);
+                sc.car = sc.car.min(CAR_COUNT - 1);
                 sc.tune = sc.tune.min(TUNES.len() - 1);
             }
         }
-        self.car = self.car.min(2);
+        self.car = self.car.min(CAR_COUNT - 1);
         let s = &mut self.settings;
         s.quality = s.quality.min(2);
         for v in [&mut s.master_volume, &mut s.engine_volume, &mut s.effects_volume, &mut s.steer_sensitivity, &mut s.assist] {
@@ -488,6 +496,7 @@ mod tests {
         p.money = 4321;
         p.garage[1].levels = [3, 2, 1, 0, 0];
         p.garage[1].equipped = [3, 1, 1, 0, 0];
+        p.garage[4].livery = Livery { paint2: 3, design: 4, rims: 3, rim_color: 4, lights: 2 };
         let key = Profile::record_key("2", 1, &[3, 1, 1, 0, 0], 2);
         assert_eq!(key, "2-1-31100-2");
         p.offer_record(&key, 61.5);
@@ -495,15 +504,19 @@ mod tests {
         let back: Profile = serde_json::from_str(&text).unwrap();
         assert_eq!(back.money, 4321);
         assert_eq!(back.garage[1].equipped, [3, 1, 1, 0, 0]);
+        assert_eq!(back.garage[4].livery, p.garage[4].livery);
         assert_eq!(back.record(&key), Some(61.5));
         assert_eq!(back.best_record("2", 1), Some(61.5));
 
         // broken values are fixed, missing fields get their defaults
-        let mut odd: Profile = serde_json::from_str(r#"{"money": 10, "garage": [{"levels": [9,0,0,0,0], "equipped": [9,1,0,0,0]}], "name": "  "}"#).unwrap();
+        let mut odd: Profile = serde_json::from_str(r#"{"money": 10, "garage": [{"levels": [9,0,0,0,0], "equipped": [9,1,0,0,0], "livery": {"design": 99, "lights": 7}}], "name": "  "}"#).unwrap();
         odd.sanitize();
-        assert_eq!(odd.garage.len(), 3);
+        assert_eq!(odd.garage.len(), CAR_COUNT);
         assert_eq!(odd.garage[0].levels[0], 3);
         assert_eq!(odd.garage[0].equipped, [3, 0, 0, 0, 0]);
+        assert_eq!((odd.garage[0].livery.design, odd.garage[0].livery.lights, odd.garage[0].livery.rims), (crate::cars::DESIGNS.len() - 1, crate::cars::LIGHTS.len() - 1, 0));
+        // cars added since the save keep their own paint
+        assert_eq!(odd.garage[5].color, crate::cars::all_specs()[5].default_paint);
         assert_eq!(odd.name, "Pilote");
         assert_eq!(odd.settings.quality, 2);
     }

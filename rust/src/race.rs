@@ -3,7 +3,7 @@
 //! dust and skid marks, and the camera.
 
 use crate::ai::{road_grip, wrap_angle, AiDriver};
-use crate::cars::{all_specs, build_tuned, Handling, Levels};
+use crate::cars::{all_specs, build_tuned, Handling, Levels, Livery};
 use crate::gfx::{to3, with_alpha, Batch, Billboards};
 use crate::maps::all_maps;
 use crate::physics::{Car, Input, Surface};
@@ -172,6 +172,8 @@ pub struct EntrantSetup {
     pub name: String,
     pub car: usize,
     pub paint: usize,
+    /// secondary paint, design, rims, headlights
+    pub livery: Livery,
     pub levels: Levels,
     pub driver: Driver,
     pub skill: f32,
@@ -1241,7 +1243,7 @@ impl Race {
             if e.car.pos.distance_squared(vec2(cam.x, cam.z)) > 700.0 * 700.0 {
                 continue;
             }
-            draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.pose(), night);
+            draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.setup.livery, &e.pose(), night);
         }
         // braking hint: a band across the road where braking must start
         if self.opts.markers && self.replay.is_none() {
@@ -1263,7 +1265,7 @@ impl Race {
         if let Some((pose, car, paint)) = self.ghost_pose() {
             b.flush();
             b.fade = 0.35;
-            draw_car(b, None, &all_specs()[car], paint, &pose, night);
+            draw_car(b, None, &all_specs()[car], paint, &Livery::default(), &pose, night);
             b.flush();
             b.fade = 1.0;
         }
@@ -1362,7 +1364,7 @@ pub(crate) mod tests {
     }
 
     fn ai(name: &str, car: usize, skill: f32) -> EntrantSetup {
-        EntrantSetup { name: name.into(), car, paint: car, levels: [0; PART_COUNT], driver: Driver::Ai, skill, net_id: 0, tune: 0, style: 0 }
+        EntrantSetup { name: name.into(), car, paint: car, livery: Livery::default(), levels: [0; PART_COUNT], driver: Driver::Ai, skill, net_id: 0, tune: 0, style: 0 }
     }
 
     /// A full 2-lap race with 6 AI cars on every map: everybody finishes, in a sane time.
@@ -1373,7 +1375,7 @@ pub(crate) mod tests {
                 map,
                 laps: 2,
                 mode: Mode::Race,
-                entrants: (0..6).map(|k| EntrantSetup { style: k % STYLES.len(), ..ai(&format!("IA {k}"), k % 3, 0.86 + 0.025 * k as f32) }).collect(),
+                entrants: (0..6).map(|k| EntrantSetup { style: k % STYLES.len(), ..ai(&format!("IA {k}"), k % crate::cars::CAR_COUNT, 0.86 + 0.025 * k as f32) }).collect(),
                 handling: Handling::default(),
                 quality: 0,
                 opts: RaceOptions::default(),

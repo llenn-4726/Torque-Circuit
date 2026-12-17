@@ -1,7 +1,7 @@
 //! The 3D world of a map: ground, road, kerbs, guard rails, scenery (baked
 //! once into static meshes), the start gantry, and the car models.
 
-use crate::cars::{paint, wheel_layout, CarModel, CarSpec, Role, Station};
+use crate::cars::{paint, wheel_layout, CarModel, CarSpec, Livery, Role, Station, LIGHTS, PAINTS, RIM_COLORS};
 use crate::gfx::{fog_off, fog_on, rgb, rgba, to3, with_alpha, Batch, Billboards, Fog, Light};
 use crate::maps::{MapSpec, Scenery};
 use crate::track::{generate_props, Layout, Prop, PropKind, Rng, Track, TrackPos, CHECKPOINTS};
@@ -744,18 +744,42 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
     }
 }
 
-fn role_color(role: Role, body: Color, braking: bool, night: bool) -> (Color, bool) {
+/// The colours a livery gives: body, secondary, headlights.
+struct Palette {
+    body: Color,
+    second: Color,
+    head: Color,
+}
+
+impl Palette {
+    fn new(paint_index: usize, livery: &Livery) -> Palette {
+        let (pr, pg, pb) = paint(paint_index);
+        let body = Color::from_rgba(pr, pg, pb, 255);
+        let second = if livery.paint2 == 0 {
+            // a lighter or darker shade of the paint, so it always shows
+            let lum = body.r * 0.3 + body.g * 0.55 + body.b * 0.15;
+            if lum > 0.55 { Color::new(0.1, 0.1, 0.12, 1.0) } else { Color::new(0.95, 0.95, 0.95, 1.0) }
+        } else {
+            let (r, g, b) = PAINTS[(livery.paint2 - 1) % PAINTS.len()];
+            Color::from_rgba(r, g, b, 255)
+        };
+        let (r, g, b) = LIGHTS[livery.lights % LIGHTS.len()].1;
+        Palette { body, second, head: Color::from_rgba(r, g, b, 255) }
+    }
+}
+
+fn role_color(role: Role, pal: &Palette, braking: bool, night: bool) -> (Color, bool) {
     match role {
-        Role::Paint => (body, false),
+        Role::Paint => (pal.body, false),
         Role::Dark => (Color::new(0.09, 0.09, 0.11, 1.0), false),
         Role::Glass => (Color::new(0.12, 0.17, 0.24, 1.0), false),
         Role::Chrome => (Color::new(0.80, 0.82, 0.86, 1.0), false),
-        // a lighter or darker shade of the paint, so it always shows
-        Role::Stripe => {
-            let lum = body.r * 0.3 + body.g * 0.55 + body.b * 0.15;
-            if lum > 0.55 { (Color::new(0.1, 0.1, 0.12, 1.0), false) } else { (Color::new(0.95, 0.95, 0.95, 1.0), false) }
+        Role::Stripe => (pal.second, false),
+        // the lamp's colour, a little paler by day
+        Role::Head => {
+            let h = pal.head;
+            if night { (h, true) } else { (Color::new(0.35 + 0.6 * h.r, 0.35 + 0.6 * h.g, 0.35 + 0.6 * h.b, 1.0), false) }
         }
-        Role::Head => (if night { Color::new(1.0, 0.97, 0.85, 1.0) } else { Color::new(0.95, 0.93, 0.85, 1.0) }, night),
         Role::Tail => {
             if braking {
                 (Color::new(1.0, 0.1, 0.1, 1.0), true)
@@ -780,6 +804,8 @@ struct LoftStyle {
     under: Option<Color>,
     /// stripes on the flat parts of the top: offsets from the middle, colour
     stripes: Option<((f32, f32), Color)>,
+    /// a band along the lower sides, from one fraction of their height to another
+    band: Option<((f32, f32), Color)>,
 }
 
 /// Normal of a quad from its diagonals, turned to the side of `hint`.
@@ -837,10 +863,15 @@ fn loft(b: &mut Batch, m: &Mat4, st: &[Station], style: &LoftStyle) {
             let fix = |v: Vec3| if side > 0.0 { v } else { mirror(v) };
             for (t, c, j0) in [(0usize, style.lower, 0usize), (1, style.upper, 1)] {
                 let (nf, nb) = (fix(front(t)), fix(back(t)));
-                b.quad_colors(
-                    [tp(p(k, j0, side)), tp(p(k + 1, j0, side)), tp(p(k + 1, j0 + 1, side)), tp(p(k, j0 + 1, side))],
-                    [lit(c, nf), lit(c, nb), lit(c, nb), lit(c, nf)],
-                );
+                // the lower side in up to three pieces when it carries a band
+                let pieces: Vec<(f32, f32, Color)> = match style.band {
+                    Some(((f0, f1), bc)) if t == 0 => vec![(0.0, f0, c), (f0, f1, bc), (f1, 1.0, c)],
+                    _ => vec![(0.0, 1.0, c)],
+                };
+                for (u0, u1, pc) in pieces {
+                    let at = |kk: usize, u: f32| p(kk, j0, side).lerp(p(kk, j0 + 1, side), u);
+                    b.quad_colors([tp(at(k, u0)), tp(at(k + 1, u0)), tp(at(k + 1, u1)), tp(at(k, u1))], [lit(pc, nf), lit(pc, nb), lit(pc, nb), lit(pc, nf)]);
+                }
             }
         }
         // the top, in strips across when it carries stripes
@@ -935,7 +966,7 @@ fn draw_arch(b: &mut Batch, m: &Mat4, model: &CarModel, wheel: Vec3, r: f32, lip
 /// does not turn: `hub` has the steering but not the spin). Local y is the
 /// axle; `outer` is the sign of y on the outer face.
 #[allow(clippy::too_many_arguments)]
-fn draw_wheel(b: &mut Batch, m: &Mat4, hub: &Mat4, r: f32, ww: f32, outer: f32, spokes: usize, rim: Color, caliper: bool) {
+fn draw_wheel(b: &mut Batch, m: &Mat4, hub: &Mat4, r: f32, ww: f32, outer: f32, rim_style: RimStyle, rim: Color, caliper: bool) {
     let tyre = Color::new(0.07, 0.07, 0.08, 1.0);
     b.cylinder(m, vec3(0.0, -ww * 0.5, 0.0), r, r, ww, 14, tyre, true);
     // a slab from d0 to d1 outside the tyre face
@@ -944,19 +975,47 @@ fn draw_wheel(b: &mut Batch, m: &Mat4, hub: &Mat4, r: f32, ww: f32, outer: f32, 
     let rr = r * 0.68;
     b.cylinder(m, vec3(0.0, slab(0.0, 0.006), 0.0), rr, rr, 0.006, 12, Color::new(0.05, 0.05, 0.06, 1.0), true);
     b.cylinder(m, vec3(0.0, slab(-0.01, 0.012), 0.0), rr + 0.015, rr + 0.015, 0.022, 14, rim, false);
-    if caliper {
+    if caliper && !rim_style.dish {
         let c = Color::new(0.75, 0.1, 0.08, 1.0);
         b.cube(hub, vec3(rr * 0.55, face + outer * 0.003, -rr * 0.42), vec3(0.11, 0.012, 0.15), c, false);
     }
-    for k in 0..spokes {
-        let a = k as f32 / spokes as f32 * TAU;
-        let ms = *m * Mat4::from_rotation_y(a);
-        b.cube(&ms, vec3(0.0, face + outer * 0.012, rr * 0.5), vec3(0.06, 0.014, rr * 0.92), rim, false);
+    if rim_style.dish {
+        // a solid gravel wheel: a flat face with a ring of small dark holes
+        b.cylinder(m, vec3(0.0, slab(0.004, 0.012), 0.0), rr, rr, 0.008, 14, rim, true);
+        for k in 0..6 {
+            let ms = *m * Mat4::from_rotation_y(k as f32 / 6.0 * TAU);
+            b.cube(&ms, vec3(0.0, face + outer * 0.014, rr * 0.62), vec3(0.05, 0.004, 0.07), Color::new(0.04, 0.04, 0.05, 1.0), false);
+        }
+    } else {
+        let width = if rim_style.spokes > 7 { 0.035 } else { 0.06 };
+        for k in 0..rim_style.spokes {
+            let a = k as f32 / rim_style.spokes as f32 * TAU;
+            let ms = *m * Mat4::from_rotation_y(a);
+            b.cube(&ms, vec3(0.0, face + outer * 0.012, rr * 0.5), vec3(width, 0.014, rr * 0.92), rim, false);
+        }
     }
     b.cylinder(m, vec3(0.0, slab(0.0, 0.03), 0.0), 0.06, 0.05, 0.03, 8, rim, true);
 }
 
-pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, paint_index: usize, pose: &CarPose, night: bool) {
+/// How the rims are drawn: spokes, or a solid face.
+#[derive(Clone, Copy)]
+struct RimStyle {
+    spokes: usize,
+    dish: bool,
+}
+
+impl RimStyle {
+    fn new(model: &CarModel, rims: usize) -> RimStyle {
+        match rims {
+            1 => RimStyle { spokes: 5, dish: false },
+            2 => RimStyle { spokes: 10, dish: false },
+            3 => RimStyle { spokes: 0, dish: true },
+            _ => RimStyle { spokes: model.spokes, dish: model.dish },
+        }
+    }
+}
+
+pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, paint_index: usize, livery: &Livery, pose: &CarPose, night: bool) {
     let model = spec.model;
     // the car stands on the ground and leans with it; local x is left, z forward
     let base = Mat4::from_translation(to3(pose.pos, pose.y)) * Mat4::from_rotation_y(pose.heading) * Mat4::from_rotation_x(pose.ground_pitch) * Mat4::from_rotation_z(pose.ground_roll);
@@ -968,21 +1027,23 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, p
     // contact shadow
     b.quad([local(half_w, 0.04, half_len), local(-half_w, 0.04, half_len), local(-half_w, 0.04, -half_len), local(half_w, 0.04, -half_len)], Color::new(0.0, 0.0, 0.0, 0.38));
 
+    let pal = Palette::new(paint_index, livery);
     // headlight beams on the road
     if night {
+        let beam = |a: f32| Color::new(pal.head.r, pal.head.g, pal.head.b, a);
         for side in [-1.0f32, 1.0] {
             let x = side * 3.6;
-            b.tri_colors(
-                [local(side * 0.6, 0.035, half_len), local(x + 5.5, 0.035, half_len + 26.0), local(x - 5.5, 0.035, half_len + 26.0)],
-                [Color::new(1.0, 0.95, 0.8, 0.30), Color::new(1.0, 0.95, 0.8, 0.0), Color::new(1.0, 0.95, 0.8, 0.0)],
-            );
+            b.tri_colors([local(side * 0.6, 0.035, half_len), local(x + 5.5, 0.035, half_len + 26.0), local(x - 5.5, 0.035, half_len + 26.0)], [beam(0.30), beam(0.0), beam(0.0)]);
         }
     }
 
-    let (pr, pg, pb) = paint(paint_index);
-    let body_color = Color::from_rgba(pr, pg, pb, 255);
-    let colour = |role: Role| role_color(role, body_color, pose.braking, night).0;
-    let rim = colour(model.rim);
+    let colour = |role: Role| role_color(role, &pal, pose.braking, night).0;
+    let rim = match RIM_COLORS[livery.rim_color % RIM_COLORS.len()] {
+        (_, Some((r, g, b))) => Color::from_rgba(r, g, b, 255),
+        _ if livery.rim_color == RIM_COLORS.len() - 1 => pal.body,
+        _ => colour(model.rim),
+    };
+    let rim_style = RimStyle::new(model, livery.rims);
 
     // wheels (they do not roll with the body)
     let r = spec.wheel_radius;
@@ -992,7 +1053,7 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, p
         let m = base * Mat4::from_translation(*w) * Mat4::from_rotation_y(steer) * Mat4::from_rotation_x(pose.wheel_spin) * Mat4::from_rotation_z(FRAC_PI_2);
         // Rz(90°) maps local +y to model -x: the outer face of a left wheel is at -y
         let outer = if w.x > 0.0 { -1.0 } else { 1.0 };
-        draw_wheel(b, &m, &hub, r, spec.wheel_width, outer, model.spokes, rim, model.caliper);
+        draw_wheel(b, &m, &hub, r, spec.wheel_width, outer, rim_style, rim, model.caliper);
     }
 
     // body, rolled and pitched around a pivot at axle height
@@ -1004,32 +1065,44 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, p
     for w in wheel_layout(spec) {
         draw_arch(b, &body, model, w, r, colour(model.lip.0));
     }
-    let stripes = model.stripes.map(|s| (s, colour(Role::Stripe)));
-    loft(b, &body, model.body, &LoftStyle { lower: paint_c, upper: paint_c, flat: paint_c, steep: paint_c, cap: Some(paint_c), under: Some(dark), stripes });
-    loft(b, &body, model.cabin, &LoftStyle { lower: glass, upper: paint_c, flat: paint_c, steep: glass, cap: Some(glass), under: None, stripes });
+    // the design: where the secondary paint goes (stripes, roof, a band along the sides)
+    let second = colour(Role::Stripe);
+    let own = model.stripes.map(|s| (s, second));
+    let wide = Some((model.stripes.map_or((0.1, 0.28), |s| s), second));
+    let (stripes, roof, band) = match livery.design {
+        1 => (None, paint_c, None),
+        2 => (wide, paint_c, None),
+        3 => (None, second, Some(((0.0, 0.3), second))),
+        4 => (wide, second, Some(((0.38, 0.68), second))),
+        _ => (own, paint_c, None),
+    };
+    loft(b, &body, model.body, &LoftStyle { lower: paint_c, upper: paint_c, flat: paint_c, steep: paint_c, cap: Some(paint_c), under: Some(dark), stripes, band });
+    let roof_stripes = if livery.design >= 3 { None } else { stripes };
+    loft(b, &body, model.cabin, &LoftStyle { lower: glass, upper: roof, flat: roof, steep: glass, cap: Some(glass), under: None, stripes: roof_stripes, band: None });
     let seam = Color::new(0.04, 0.04, 0.05, 1.0);
     for &z in model.seams {
         side_band(b, &body, &model.body_at(z), 0, 1, 0.006, 0.004, seam);
     }
-    let pillar = b.light.shade(colour(model.pillar), body.transform_vector3(Vec3::Y).normalize());
+    let pillar_c = if model.pillar == Role::Paint { roof } else { colour(model.pillar) };
+    let pillar = b.light.shade(pillar_c, body.transform_vector3(Vec3::Y).normalize());
     for &z in model.pillars {
         side_band(b, &body, &model.cabin_at(z), 0, 1, 0.05, 0.006, pillar);
     }
     for mb in model.details {
-        let (c, glow) = role_color(mb.role, body_color, pose.braking, night);
+        let (c, glow) = role_color(mb.role, &pal, pose.braking, night);
         b.cube(&body, Vec3::from(mb.center), Vec3::from(mb.size), c, glow);
     }
     if let Some((c, sr)) = model.spare {
         let m = body * Mat4::from_translation(Vec3::from(c)) * Mat4::from_rotation_x(FRAC_PI_2);
         // Rx(90°) maps local +y to model +z: the outer face looks back, at -y
-        draw_wheel(b, &m, &m, sr, 0.24, -1.0, model.spokes, rim, false);
+        draw_wheel(b, &m, &m, sr, 0.24, -1.0, rim_style, rim, false);
     }
 
     if let Some(g) = glows {
         for mb in model.details {
             let center = body.transform_point3(Vec3::from(mb.center));
             match mb.role {
-                Role::Head if night => g.push(center + to3(f, 0.0) * 0.2, 2.2, Color::new(1.0, 0.96, 0.85, 0.85)),
+                Role::Head if night => g.push(center + to3(f, 0.0) * 0.2, 2.2, Color::new(pal.head.r, pal.head.g, pal.head.b, 0.85)),
                 Role::Tail if night || pose.braking => g.push(center - to3(f, 0.0) * 0.2, if pose.braking { 1.6 } else { 0.9 }, Color::new(1.0, 0.1, 0.08, 0.8)),
                 _ => {}
             }

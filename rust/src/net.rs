@@ -5,10 +5,10 @@
 //! and is the only one to announce finish times.
 //!
 //! Messages are JSON text frames tagged by "t":
-//!   hello   {name, car, color, version}        client -> host
+//!   hello   {name, car, color, livery, version} client -> host
 //!   welcome {id}                               host -> client
 //!   reject  {reason}                           host -> client
-//!   lobby   {players: [{id,name,car,color}], map, laps}
+//!   lobby   {players: [{id,name,car,color,livery}], map, laps}
 //!   start   {players, map, laps}               host -> all
 //!   state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
 //!   finish  {id, time}                         host -> all (official; ignored from clients)
@@ -27,6 +27,7 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+use crate::cars::{Livery, CAR_COUNT};
 use crate::race::COUNTDOWN;
 use crate::referee::{Referee, Verdict};
 use crate::track::Layout;
@@ -59,6 +60,9 @@ pub struct PlayerInfo {
     pub name: String,
     pub car: usize,
     pub color: usize,
+    /// secondary paint, design, rims, headlights (missing: the car's own look)
+    #[serde(default)]
+    pub livery: Livery,
 }
 
 /// What the host chose besides the circuit and the laps.
@@ -80,7 +84,14 @@ impl Default for NetOptions {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
-    Hello { name: String, car: usize, color: usize, version: u32 },
+    Hello {
+        name: String,
+        car: usize,
+        color: usize,
+        #[serde(default)]
+        livery: Livery,
+        version: u32,
+    },
     Welcome { id: u8 },
     Reject { reason: String },
     Lobby {
@@ -456,7 +467,7 @@ impl Host {
                         let _ = self.peers[k].tx.send(encode(&Msg::Pong { ms }));
                     }
                     Msg::Pong { ms } => self.peers[k].rtt = fold_rtt(self.peers[k].rtt, self.epoch, ms),
-                    Msg::Hello { name, car, color, version } if self.peers[k].info.is_none() => {
+                    Msg::Hello { name, car, color, livery, version } if self.peers[k].info.is_none() => {
                         let count = self.players().len();
                         let reason = if version != VERSION {
                             Some("version différente du jeu".to_string())
@@ -475,7 +486,7 @@ impl Host {
                         let id = self.next_id;
                         self.next_id = self.next_id.wrapping_add(1).max(1);
                         let name = crate::profile::clean_name(&name);
-                        self.peers[k].info = Some(PlayerInfo { id, name, car: car.min(2), color: color % crate::cars::PAINTS.len() });
+                        self.peers[k].info = Some(PlayerInfo { id, name, car: car.min(CAR_COUNT - 1), color: color % crate::cars::PAINTS.len(), livery: livery.sanitized() });
                         let _ = self.peers[k].tx.send(encode(&Msg::Welcome { id }));
                         // a first ping right away: the round trip is known before the start
                         let _ = self.peers[k].tx.send(encode(&Msg::Ping { ms: ms_since(self.epoch) }));
@@ -563,12 +574,12 @@ fn open_socket(addr: &str) -> Result<WebSocket<TcpStream>, String> {
 impl Client {
     /// Starts joining `addr` ("192.168.1.20" or "host:port") without waiting:
     /// poll() reports Joined, or Disconnected with the reason.
-    pub fn connect(addr: &str, name: &str, car: usize, color: usize) -> Client {
+    pub fn connect(addr: &str, name: &str, car: usize, color: usize, livery: Livery) -> Client {
         let (out_tx, out_rx) = channel();
         let (in_tx, in_rx) = channel();
         let addr = addr.trim().to_string();
         // queued now, sent as soon as the socket is up
-        let _ = out_tx.send(encode(&Msg::Hello { name: name.to_string(), car, color, version: VERSION }));
+        let _ = out_tx.send(encode(&Msg::Hello { name: name.to_string(), car, color, livery, version: VERSION }));
         thread::spawn(move || match open_socket(&addr) {
             Ok(ws) => {
                 let _ = in_tx.send(Wire::Open);
@@ -796,7 +807,7 @@ mod tests {
         assert_eq!(old, m);
         assert_eq!(encode(&Msg::Ping { ms: 1234 }), r#"{"t":"ping","ms":1234}"#);
         let hello: Msg = serde_json::from_str(r#"{"name":"Ana","t":"hello","car":1,"color":4,"version":1}"#).unwrap();
-        assert_eq!(hello, Msg::Hello { name: "Ana".into(), car: 1, color: 4, version: 1 });
+        assert_eq!(hello, Msg::Hello { name: "Ana".into(), car: 1, color: 4, livery: Livery::default(), version: 1 });
         // race options: the layout in full, missing fields get their defaults
         let opts = NetOptions { layout: Layout { reverse: true, width: -1, alt: false }, weather: 3, collisions: false };
         let start = encode(&Msg::Start { players: vec![], map: 2, laps: 4, opts });
@@ -811,17 +822,19 @@ mod tests {
     #[test]
     fn host_and_clients_talk_over_loopback() {
         let port = 47900;
-        let me = PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0 };
+        let me = PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0, livery: Livery::default() };
         let mut host = Net::Host(Host::start(me, 1, 3, port).unwrap());
         let addr = format!("127.0.0.1:{port}");
-        let mut a = Net::Client(Client::connect(&addr, "Alice", 1, 2));
+        let mut a = Net::Client(Client::connect(&addr, "Alice", 1, 2, Livery { design: 4, rims: 3, lights: 2, ..Default::default() }));
         assert_eq!(wait_for(&mut host, &mut a, |e| matches!(e, NetEvent::Joined(_))), Some(NetEvent::Joined(1)));
-        let mut b = Net::Client(Client::connect(&addr, "Bob", 2, 5));
+        let mut b = Net::Client(Client::connect(&addr, "Bob", 2, 5, Livery::default()));
         assert_eq!(wait_for(&mut host, &mut b, |e| matches!(e, NetEvent::Joined(_))), Some(NetEvent::Joined(2)));
         let lobby = wait_for(&mut host, &mut a, |e| matches!(e, NetEvent::Lobby { players, .. } if players.len() == 3)).expect("lobby");
         if let NetEvent::Lobby { players, map, laps, .. } = lobby {
             assert_eq!((map, laps), (1, 3));
             assert_eq!(players[2].name, "Bob");
+            // each player's livery reaches the others
+            assert_eq!((players[1].livery.design, players[1].livery.rims, players[1].livery.lights), (4, 3, 2));
         }
         if let Net::Host(h) = &mut host {
             h.start_race();
@@ -855,7 +868,7 @@ mod tests {
         assert!(!finish);
 
         // a late player is turned away during the race
-        let mut late = Net::Client(Client::connect(&addr, "Tard", 0, 0));
+        let mut late = Net::Client(Client::connect(&addr, "Tard", 0, 0, Livery::default()));
         let t0 = Instant::now();
         let mut rejected = false;
         while !rejected && t0.elapsed() < Duration::from_secs(3) {
@@ -903,7 +916,7 @@ mod tests {
         drop(host);
         drop(a);
         thread::sleep(Duration::from_millis(100));
-        let me = PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0 };
+        let me = PlayerInfo { id: 0, name: "Hôte".into(), car: 0, color: 0, livery: Livery::default() };
         assert!(Host::start(me, 1, 3, port).is_ok(), "port still taken");
     }
 
@@ -911,7 +924,7 @@ mod tests {
     #[test]
     fn failed_join_is_reported() {
         let t0 = Instant::now();
-        let mut c = Client::connect("127.0.0.1:1", "Ana", 0, 0);
+        let mut c = Client::connect("127.0.0.1:1", "Ana", 0, 0, Livery::default());
         assert!(t0.elapsed() < Duration::from_millis(100), "connect blocked");
         let mut why = None;
         while why.is_none() && t0.elapsed() < Duration::from_secs(5) {
@@ -937,7 +950,7 @@ mod tests {
     }
 
     fn probe_host(port: u16) -> bool {
-        let me = PlayerInfo { id: 0, name: "Rust".into(), car: 0, color: 0 };
+        let me = PlayerInfo { id: 0, name: "Rust".into(), car: 0, color: 0, livery: Livery::default() };
         let mut host = Net::Host(Host::start(me, 2, 1, port).unwrap());
         // a reversed, wide layout in the rain: the grid boxes must agree on both sides
         if let Net::Host(h) = &mut host {
@@ -982,7 +995,7 @@ mod tests {
     }
 
     fn probe_join(addr: &str) -> bool {
-        let mut net = Net::Client(Client::connect(addr, "Rust", 1, 3));
+        let mut net = Net::Client(Client::connect(addr, "Rust", 1, 3, Livery::default()));
         let t0 = Instant::now();
         let (mut racing, mut got_state) = (false, false);
         while t0.elapsed() < Duration::from_secs(20) && !got_state {
