@@ -371,7 +371,11 @@ impl Billboards {
         let fwd = (cam.target - cam.position).normalize();
         let right = fwd.cross(cam.up).normalize_or_zero();
         let up = right.cross(fwd);
-        self.items.sort_by(|a, b| b.0.distance_squared(cam.position).total_cmp(&a.0.distance_squared(cam.position)));
+        // nothing behind the camera; then back to front (distances are never
+        // negative, so their bits sort like the numbers)
+        let eye = cam.position;
+        self.items.retain(|it| (it.0 - eye).dot(fwd) > -it.1);
+        self.items.sort_by_cached_key(|it| std::cmp::Reverse(it.0.distance_squared(eye).to_bits()));
         for chunk in self.items.chunks(MAX_INDICES / 6) {
             let mut mesh = Mesh {
                 vertices: Vec::with_capacity(chunk.len() * 4),

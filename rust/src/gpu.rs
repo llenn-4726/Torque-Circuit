@@ -36,8 +36,7 @@ pub struct CarVertex {
 /// Lamp groups of the car material: they glow when their lamps are on.
 pub const LAMP_HEAD: u8 = 1;
 pub const LAMP_TAIL: u8 = 2;
-/// always lit (dials, the light bar of the gantry)
-pub const LAMP_GLOW: u8 = 3;
+// group 3 is always lit (the shader keeps it for glowing parts)
 
 /// Scenery baked on the CPU, to be sent to the graphics card on its first
 /// draw: one list of triangles cut in groups drawn or skipped together.

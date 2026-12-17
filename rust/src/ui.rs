@@ -176,6 +176,25 @@ pub fn shade_left(width: f32) {
     });
 }
 
+thread_local! {
+    static PREVIEW: std::cell::RefCell<Option<((usize, Layout), std::rc::Rc<Track>)>> = const { std::cell::RefCell::new(None) };
+}
+
+// the track of a map preview, built once while the same one is shown
+fn preview_track(map_index: usize, layout: Layout) -> std::rc::Rc<Track> {
+    PREVIEW.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        match &*slot {
+            Some((key, t)) if *key == (map_index, layout) => t.clone(),
+            _ => {
+                let t = std::rc::Rc::new(Track::for_map(&all_maps()[map_index], layout));
+                *slot = Some(((map_index, layout), t.clone()));
+                t
+            }
+        }
+    })
+}
+
 /// Track outline of a map, fitted into a box.
 pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32, h: f32, record: Option<f32>) {
     let s = scale();
@@ -184,7 +203,7 @@ pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32
     panel(x, y, w, h, 0.7);
     text(map.name, x + 20.0 * s, y + 40.0 * s, 30.0 * s, WHITE);
     text(map.subtitle, x + 20.0 * s, y + 66.0 * s, 18.0 * s, accent);
-    let track = Track::for_map(map, layout);
+    let track = preview_track(map_index, layout);
     text_right(&layout.label(), x + w - 20.0 * s, y + 40.0 * s, 18.0 * s, DIM);
     let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
     for p in &track.center {

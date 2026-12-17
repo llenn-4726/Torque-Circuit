@@ -490,8 +490,13 @@ impl World {
         fog_on(&fog, cam);
         self.drawn.set((shown, self.chunks.len() + self.cells.len()));
         if self.map.night {
+            // only the stars in front of the camera
+            let ahead = look.normalize_or_zero();
+            let min_dot = (half_fov + 0.35).min(PI).cos();
             for (p, s) in &self.stars {
-                glows.push(*p + vec3(cam.x, 0.0, cam.z), *s, Color::new(1.0, 1.0, 1.0, 0.8));
+                if p.normalize_or_zero().dot(ahead) > min_dot {
+                    glows.push(*p + vec3(cam.x, 0.0, cam.z), *s, Color::new(1.0, 1.0, 1.0, 0.8));
+                }
             }
             for l in &self.lamps {
                 if l.distance_squared(cam) < 500.0 * 500.0 {
@@ -980,7 +985,7 @@ fn look(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: bool, coa
 }
 
 /// Beyond this distance (m) a car is drawn with its lighter look.
-const FAR_LOOK: f32 = 24.0;
+const FAR_LOOK: f32 = 14.0;
 
 /// Whether a sphere is at least partly inside the camera's view.
 fn sphere_in_view(mvp: &Mat4, c: Vec3, r: f32) -> bool {

@@ -5,7 +5,7 @@
 //! built once (car, paint, livery) and kept on the graphics card.
 
 use crate::cars::{paint, CarSpec, Livery, LIGHTS, PAINTS, RIM_COLORS};
-use crate::gpu::{CarVertex, LAMP_GLOW, LAMP_HEAD, LAMP_TAIL};
+use crate::gpu::{CarVertex, LAMP_HEAD, LAMP_TAIL};
 use crate::models::{Arch, CarModel, Station};
 use macroquad::prelude::{vec2, vec3, Color, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
@@ -42,8 +42,6 @@ pub enum Role {
     Under,
     Rim,
     Caliper,
-    /// always lit (dials)
-    Glow,
     /// race number roundel and its digits
     Plate,
     Digit,
@@ -143,7 +141,6 @@ impl Palette {
                 }
             }
             Role::Caliper => finish(self.caliper, 0.6, 0.0, 0, 0.5),
-            Role::Glow => finish(rgb(1.0, 0.5, 0.12), 0.0, 0.0, LAMP_GLOW, 0.0),
             Role::Plate => paint(rgb(0.96, 0.96, 0.95)),
             Role::Digit => finish(rgb(0.05, 0.05, 0.06), 0.6, 0.0, 0, 0.6),
         }
@@ -185,10 +182,6 @@ impl MeshBuilder {
             self.tri(first, prev, cur);
             prev = cur;
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.i.is_empty()
     }
 }
 
@@ -358,17 +351,6 @@ pub fn circle(cx: f32, cy: f32, r: f32) -> Vec<Vec2> {
 
 pub fn poly(pts: &[(f32, f32)]) -> Vec<Vec2> {
     pts.iter().map(|&(x, y)| vec2(x, y)).collect()
-}
-
-/// Pieces of a ring (not convex as a whole): `n` quads from angle a0 to a1.
-pub fn arc_band(cx: f32, cy: f32, r0: f32, r1: f32, a0: f32, a1: f32, n: usize) -> Vec<Vec<Vec2>> {
-    (0..n)
-        .map(|k| {
-            let (u, v) = (a0 + (a1 - a0) * k as f32 / n as f32, a0 + (a1 - a0) * (k + 1) as f32 / n as f32);
-            let at = |r: f32, a: f32| vec2(cx + a.cos() * r, cy + a.sin() * r);
-            vec![at(r0, u), at(r1, u), at(r1, v), at(r0, v)]
-        })
-        .collect()
 }
 
 fn area(p: &[Vec2]) -> f32 {
@@ -923,10 +905,6 @@ pub struct Kit<'a> {
 }
 
 impl Kit<'_> {
-    pub fn mat(&self, role: Role) -> Mat {
-        self.pal.mat(role)
-    }
-
     /// Lays a convex sticker; returns the centre of what was laid.
     pub fn decal(&mut self, proj: Proj, shape: &[Vec2], role: Role, layer: u8) -> Option<Vec3> {
         if shape.len() < 3 {
@@ -1478,7 +1456,7 @@ mod tests {
                     assert!(m.body.i.len() > 3000, "{} has too few triangles", spec.name);
                     assert!(m.body.v.iter().all(|v| v.pos.iter().chain(&v.normal).all(|c| c.is_finite())), "{}: bad vertex", spec.name);
                     assert!(m.body.i.iter().all(|&i| (i as usize) < m.body.v.len()));
-                    assert!(!m.wheel.is_empty());
+                    assert!(!m.wheel.i.is_empty());
                     if !interior {
                         assert!(m.heads.len() >= 2 && m.tails.len() >= 2, "{}: lamps {} / {}", spec.name, m.heads.len(), m.tails.len());
                     }
