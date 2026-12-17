@@ -46,6 +46,8 @@ pub struct Menu {
     last_mouse: Vec2,
     /// row height at scale 1 (46 by default)
     pub row: f32,
+    /// the highlight glides to the selected row: its place, in rows (-1: not drawn yet)
+    bar: f32,
 }
 
 impl Default for Menu {
@@ -56,7 +58,7 @@ impl Default for Menu {
 
 impl Menu {
     pub fn new() -> Menu {
-        Menu { sel: 0, last_mouse: vec2(-1.0, -1.0), row: 46.0 }
+        Menu { sel: 0, last_mouse: vec2(-1.0, -1.0), row: 46.0, bar: -1.0 }
     }
 
     /// Draws the rows in a column and returns the action of this frame, if any.
@@ -119,17 +121,25 @@ impl Menu {
             }
         }
 
+        // the highlight slides to the selected row
+        let target = self.sel as f32;
+        self.bar = if self.bar < 0.0 { target } else { self.bar + (target - self.bar) * (1.0 - (-get_frame_time() * 18.0).exp()) };
+        if (self.bar - target).abs() < 0.01 {
+            self.bar = target;
+        }
+        for i in 0..count {
+            draw_rectangle(x, y + i as f32 * row_h, w, row_h - 4.0, Color::new(0.02, 0.03, 0.06, 0.6));
+        }
+        let by = y + self.bar * row_h;
+        draw_rectangle(x, by, w, row_h - 4.0, with_alpha(ACCENT, 0.85));
+        draw_rectangle(x, by, 5.0 * s, row_h - 4.0, WHITE);
         for (i, r) in rows.iter().enumerate() {
             let ry = y + i as f32 * row_h;
             let selected = i == self.sel;
-            if selected {
-                draw_rectangle(x, ry, w, row_h - 4.0, with_alpha(ACCENT, 0.85));
-                draw_rectangle(x, ry, 5.0 * s, row_h - 4.0, WHITE);
-            } else {
-                draw_rectangle(x, ry, w, row_h - 4.0, Color::new(0.02, 0.03, 0.06, 0.6));
-            }
+            // the selected label steps right as the bar arrives
+            let near = (1.0 - (self.bar - i as f32).abs()).clamp(0.0, 1.0);
             let c = if !r.enabled { with_alpha(DIM, 0.4) } else if selected { WHITE } else { DIM };
-            text(&r.label, x + 20.0 * s, ry + row_h * 0.62, 22.0 * s, c);
+            text(&r.label, x + (20.0 + 6.0 * near) * s, ry + row_h * 0.62, 22.0 * s, c);
             if let Some(v) = &r.value {
                 let label = if selected { format!("‹  {v}  ›") } else { v.clone() };
                 text_right(&label, x + w - 18.0 * s, ry + row_h * 0.62, 21.0 * s, c);

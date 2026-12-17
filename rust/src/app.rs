@@ -275,6 +275,8 @@ pub struct App {
     finished: Option<Race>,
     replay_speed: usize,
     replay_paused: bool,
+    /// 1 right after a change of screen, down to 0: the fade from black
+    fade: f32,
     /// a replay from the library being watched (else the last race's)
     watching: Option<Race>,
     /// the saved replays, newest first, and what Entrée does on one
@@ -382,6 +384,7 @@ impl App {
             finished: None,
             replay_speed: 2,
             replay_paused: false,
+            fade: 1.0,
             watching: None,
             replays: Vec::new(),
             replay_action: 0,
@@ -431,6 +434,10 @@ impl App {
     }
 
     fn go(&mut self, screen: Screen) {
+        // a short fade from black on every change of screen
+        if screen != self.screen {
+            self.fade = 1.0;
+        }
         self.screen = screen;
         self.menu = Menu::new();
         self.editing = None;
@@ -530,6 +537,11 @@ impl App {
             self.audio.set_car(false, 0.0, 0.0, 0.0);
             self.controls.set_rumble(0.0, 0.0);
         }
+        // fade from black after a change of screen (not in the screenshot tour)
+        if self.fade > 0.0 && self.autopilot.is_none() {
+            draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, self.fade.powf(1.5) * 0.85));
+        }
+        self.fade = (self.fade - dt * 4.5).max(0.0);
         self.prompt_box();
         toast(&self.message.0, self.message.1);
         self.alert_box();
@@ -670,7 +682,7 @@ impl App {
         let s = scale();
         text("TORQUE", 60.0 * s, 150.0 * s, 96.0 * s, WHITE);
         text("CIRCUIT", 60.0 * s, 238.0 * s, 96.0 * s, ACCENT);
-        text("Course automobile · solo, IA et en ligne", 64.0 * s, 276.0 * s, 20.0 * s, DIM);
+        text("Rallye et circuit · solo, IA et en ligne", 64.0 * s, 276.0 * s, 20.0 * s, DIM);
         self.money_corner();
         let rows = vec![Row::button("Solo"), Row::button("Multijoueur"), Row::button("Garage"), Row::button("Replays"), Row::button("Paramètres"), Row::button("Quitter")];
         let car = &all_specs()[self.profile.car];
@@ -2040,6 +2052,7 @@ impl App {
         let first = |id: &str| self.profile.settings.keys.get(id).and_then(|l| l.first()).map_or("—", |n| key_label(n)).to_string();
         race.key_hints = (first("camera"), first("respawn"));
         self.race = Some(race);
+        self.fade = 1.0;
         self.record_key = record_key;
         self.finished = None;
         self.hud = Hud::new();
