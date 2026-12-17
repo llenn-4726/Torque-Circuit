@@ -37,7 +37,7 @@ pub const PORT: u16 = 47820;
 /// 2: the host referees positions and finish times.
 /// 3: pings, timeouts, and the sender's clock in each state.
 /// 4: race options (layout, weather, collisions) in the lobby and start messages.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// UDP port where hosts answer "who is there?" on the local network.
 pub const DISCOVERY_PORT: u16 = 47821;
 /// A player silent this long (seconds) is shown to the host as not answering.

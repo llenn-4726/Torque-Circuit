@@ -6,7 +6,7 @@
 
 use crate::ai::{lap_time, road_grip, AiDriver, STYLES};
 use crate::audio::{Audio, Sfx};
-use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
+use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, MAX_NUMBER, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
 use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
 use crate::hud::{ordinal, ordinal_place, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
@@ -1169,6 +1169,7 @@ impl App {
             Row::value("Jantes", RIM_STYLES[l.rims]),
             Row::value("Couleur des jantes", RIM_COLORS[l.rim_color].0),
             Row::value("Phares", LIGHTS[l.lights].0),
+            Row::value("Numéro", if l.number == 0 { "Aucun".to_string() } else { l.number.to_string() }),
             Row::value("Aperçu", if self.paint_night { "Nuit (phares allumés)" } else { "Jour" }),
             Row::button("Couleurs d'origine"),
             Row::button("Retour"),
@@ -1210,7 +1211,7 @@ impl App {
         let step = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
         let g = &mut self.profile.garage[car];
         match (i, a) {
-            (_, Action::Back) | (9, Action::Activate) => {
+            (_, Action::Back) | (10, Action::Activate) => {
                 self.save();
                 self.go(Screen::Garage);
                 self.menu.sel = 8;
@@ -1227,13 +1228,14 @@ impl App {
             (4, _) => g.livery.rims = step(g.livery.rims, RIM_STYLES.len()),
             (5, _) => g.livery.rim_color = step(g.livery.rim_color, RIM_COLORS.len()),
             (6, _) => g.livery.lights = step(g.livery.lights, LIGHTS.len()),
-            (7, _) => {
+            (7, Action::Adjust(_)) => g.livery.number = step(g.livery.number as usize, MAX_NUMBER as usize + 1) as u8,
+            (8, _) => {
                 self.paint_night = !self.paint_night;
                 return;
             }
-            (8, Action::Activate) => {
+            (9, Action::Activate) => {
                 g.color = spec.default_paint;
-                g.livery = Livery::default();
+                g.livery = Livery { number: g.livery.number, ..Livery::default() };
             }
             _ => return,
         }
