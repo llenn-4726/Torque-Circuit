@@ -136,6 +136,8 @@ pub struct Settings {
     pub pad_sensitivity: f32,
     /// keyboard: action id -> key names (see `input::ACTIONS`)
     pub keys: BTreeMap<String, Vec<String>>,
+    /// gamepad: action id -> button names (see `input::PAD_BUTTONS`)
+    pub pad_buttons: BTreeMap<String, Vec<String>>,
     /// a steering wheel (or any pad) read on raw axes instead of the stick and triggers
     pub wheel: bool,
     /// axis indices (see `input::AXES`) of the wheel and the pedals
@@ -170,6 +172,7 @@ impl Default for Settings {
             view_distance: 2,
             pad_sensitivity: 0.5,
             keys: crate::input::default_keys(),
+            pad_buttons: crate::input::default_buttons(),
             wheel: false,
             wheel_axis: 0,
             throttle_axis: 5,
@@ -375,6 +378,7 @@ impl Profile {
         s.view_distance = s.view_distance.min(2);
         s.pad_sensitivity = if s.pad_sensitivity.is_finite() { s.pad_sensitivity.clamp(0.0, 1.0) } else { 0.5 };
         crate::input::sanitize_keys(&mut s.keys);
+        crate::input::sanitize_buttons(&mut s.pad_buttons);
         let axes = crate::input::AXES.len();
         s.wheel_axis = s.wheel_axis.min(axes - 1);
         s.throttle_axis = s.throttle_axis.min(axes - 1);

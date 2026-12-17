@@ -1,7 +1,9 @@
 //! Keyboard and gamepad: driving controls and menu navigation.
 //! The driving keys can be remapped (Paramètres > Touches); by default QWERTY
 //! (WASD) and AZERTY (ZQSD) both work. Échap (pause / back), Entrée and the
-//! arrows in menus, and F11 stay fixed.
+//! arrows in menus, and F11 stay fixed. The gamepad buttons of the same actions
+//! can be remapped too (Paramètres > Boutons de la manette); in menus the
+//! D-pad, A (ok), B (back) and Start (ok) stay fixed.
 //! Port twin: ../csharp/Controls.cs.
 
 use crate::physics::Input;
@@ -123,30 +125,82 @@ pub(crate) const KEYS: &[(&str, &str, KeyCode)] = &[
     ("KpEnter", "Pavé Entrée", KeyCode::KpEnter),
 ];
 
-pub fn default_keys() -> BTreeMap<String, Vec<String>> {
-    ACTIONS.iter().zip(DEFAULT_KEYS).map(|((id, _), keys)| (id.to_string(), keys.iter().map(|k| k.to_string()).collect())).collect()
+/// Gamepad buttons that can be bound: (name in the save file, label, button).
+/// The names are the same in the C# port. LT and RT read how far they are pressed.
+pub const PAD_BUTTONS: [(&str, &str, Button); 16] = [
+    ("South", "A / Croix", Button::South),
+    ("East", "B / Rond", Button::East),
+    ("West", "X / Carré", Button::West),
+    ("North", "Y / Triangle", Button::North),
+    ("LB", "LB / L1", Button::LeftTrigger),
+    ("RB", "RB / R1", Button::RightTrigger),
+    ("LT", "LT / L2", Button::LeftTrigger2),
+    ("RT", "RT / R2", Button::RightTrigger2),
+    ("Select", "Select", Button::Select),
+    ("Start", "Start", Button::Start),
+    ("LStick", "Clic stick gauche", Button::LeftThumb),
+    ("RStick", "Clic stick droit", Button::RightThumb),
+    ("DPadUp", "Croix dir. ↑", Button::DPadUp),
+    ("DPadDown", "Croix dir. ↓", Button::DPadDown),
+    ("DPadLeft", "Croix dir. ←", Button::DPadLeft),
+    ("DPadRight", "Croix dir. →", Button::DPadRight),
+];
+/// Buttons per action.
+pub const MAX_BUTTONS: usize = 2;
+/// Steering stays on the stick (or the wheel) unless buttons are bound to it.
+const DEFAULT_BUTTONS: [&[&str]; 8] = [&["RT"], &["LT"], &[], &[], &["South", "RB"], &["North"], &["Select"], &["Start"]];
+
+fn defaults(table: &[&[&str]; 8]) -> BTreeMap<String, Vec<String>> {
+    ACTIONS.iter().zip(table).map(|((id, _), names)| (id.to_string(), names.iter().map(|k| k.to_string()).collect())).collect()
 }
 
-/// Keeps known actions and key names only, at most `MAX_KEYS` each, no key
-/// used twice; a missing action gets its default keys.
-pub fn sanitize_keys(keys: &mut BTreeMap<String, Vec<String>>) {
+pub fn default_keys() -> BTreeMap<String, Vec<String>> {
+    defaults(&DEFAULT_KEYS)
+}
+
+pub fn default_buttons() -> BTreeMap<String, Vec<String>> {
+    defaults(&DEFAULT_BUTTONS)
+}
+
+/// Keeps known actions and names only, at most `max` each, no name used
+/// twice; a missing action gets its defaults.
+fn sanitize(binds: &mut BTreeMap<String, Vec<String>>, table: &[&[&str]; 8], known: impl Fn(&str) -> bool, max: usize) {
     let mut used: Vec<String> = Vec::new();
     let mut clean = BTreeMap::new();
     for (k, (id, _)) in ACTIONS.iter().enumerate() {
-        let list = match keys.get(*id) {
+        let list = match binds.get(*id) {
             Some(list) => list.clone(),
-            None => DEFAULT_KEYS[k].iter().map(|s| s.to_string()).collect(),
+            None => table[k].iter().map(|s| s.to_string()).collect(),
         };
         let mut kept = Vec::new();
         for name in list {
-            if kept.len() < MAX_KEYS && KEYS.iter().any(|(n, _, _)| *n == name) && !used.contains(&name) {
+            if kept.len() < max && known(&name) && !used.contains(&name) {
                 used.push(name.clone());
                 kept.push(name);
             }
         }
         clean.insert(id.to_string(), kept);
     }
-    *keys = clean;
+    *binds = clean;
+}
+
+/// Keeps known actions and key names only, at most `MAX_KEYS` each, no key
+/// used twice; a missing action gets its default keys.
+pub fn sanitize_keys(keys: &mut BTreeMap<String, Vec<String>>) {
+    sanitize(keys, &DEFAULT_KEYS, |name| KEYS.iter().any(|(n, _, _)| *n == name), MAX_KEYS);
+}
+
+/// The same for the gamepad buttons, at most `MAX_BUTTONS` each.
+pub fn sanitize_buttons(buttons: &mut BTreeMap<String, Vec<String>>) {
+    sanitize(buttons, &DEFAULT_BUTTONS, |name| PAD_BUTTONS.iter().any(|(n, _, _)| *n == name), MAX_BUTTONS);
+}
+
+pub fn button_label(name: &str) -> &'static str {
+    PAD_BUTTONS.iter().find(|(n, _, _)| *n == name).map_or("?", |(_, l, _)| *l)
+}
+
+fn button(name: &str) -> Option<Button> {
+    PAD_BUTTONS.iter().find(|(n, _, _)| *n == name).map(|(_, _, b)| *b)
 }
 
 pub fn key_label(name: &str) -> &'static str {
@@ -221,6 +275,10 @@ pub struct Controls {
     pad_handbrake: bool,
     /// keys of each action, in the order of `ACTIONS`
     binds: Vec<Vec<KeyCode>>,
+    /// gamepad buttons of each action, in the order of `ACTIONS`
+    pad_binds: Vec<Vec<Button>>,
+    /// bindable gamepad buttons pressed this frame (for "press a button")
+    pad_pressed: Vec<Button>,
     /// raw values of `AXES` (shown in the settings, to set up a wheel)
     pub axes: [f32; 6],
     /// vibration: a strong (low) and a weak (high) motor, made once a pad that has them is seen
@@ -255,18 +313,31 @@ impl Controls {
             pad_brake: 0.0,
             pad_handbrake: false,
             binds: Vec::new(),
+            pad_binds: Vec::new(),
+            pad_pressed: Vec::new(),
             axes: [0.0; 6],
             rumble: None,
             rumble_tried: false,
             rumble_now: (0.0, 0.0),
         };
-        c.set_bindings(&default_keys());
+        c.set_bindings(&Settings::default());
         c
     }
 
-    /// Uses the keys of the profile (`settings.keys`).
-    pub fn set_bindings(&mut self, keys: &BTreeMap<String, Vec<String>>) {
-        self.binds = ACTIONS.iter().map(|(id, _)| keys.get(*id).map_or(Vec::new(), |l| l.iter().filter_map(|n| key_code(n)).collect())).collect();
+    /// Uses the keys and gamepad buttons of the profile (`settings.keys`, `settings.pad_buttons`).
+    pub fn set_bindings(&mut self, st: &Settings) {
+        self.binds = ACTIONS.iter().map(|(id, _)| st.keys.get(*id).map_or(Vec::new(), |l| l.iter().filter_map(|n| key_code(n)).collect())).collect();
+        self.pad_binds = ACTIONS.iter().map(|(id, _)| st.pad_buttons.get(*id).map_or(Vec::new(), |l| l.iter().filter_map(|n| button(n)).collect())).collect();
+    }
+
+    /// The bindable gamepad button pressed this frame, if any (for "press a button").
+    pub fn pressed_button_name(&self) -> Option<&'static str> {
+        let b = self.pad_pressed.first()?;
+        PAD_BUTTONS.iter().find(|(_, _, x)| x == b).map(|(n, _, _)| *n)
+    }
+
+    fn pad_hit(&self, action: usize) -> bool {
+        self.pad_binds[action].iter().any(|b| self.pad_pressed.contains(b))
     }
 
     fn down(&self, action: usize) -> bool {
@@ -301,6 +372,7 @@ impl Controls {
         let (deadzone, sensitivity) = (st.deadzone, st.pad_sensitivity);
         self.pad_nav = Nav::default();
         self.pad_keys = RaceKeys::default();
+        self.pad_pressed.clear();
         let Some(g) = self.gilrs.as_mut() else { return };
         if !self.rumble_tried {
             let ids: Vec<_> = g.gamepads().filter(|(_, gp)| gp.is_ff_supported()).map(|(id, _)| id).collect();
@@ -317,23 +389,23 @@ impl Controls {
                 self.rumble_tried = self.rumble.is_some();
             }
             if let EventType::ButtonPressed(button, _) = ev.event {
+                if PAD_BUTTONS.iter().any(|(_, _, b)| *b == button) && !self.pad_pressed.contains(&button) {
+                    self.pad_pressed.push(button);
+                }
+                // menus: fixed buttons
                 match button {
                     Button::DPadUp => self.pad_nav.up = true,
                     Button::DPadDown => self.pad_nav.down = true,
                     Button::DPadLeft => self.pad_nav.left = true,
                     Button::DPadRight => self.pad_nav.right = true,
-                    Button::South => self.pad_nav.ok = true,
+                    Button::South | Button::Start => self.pad_nav.ok = true,
                     Button::East => self.pad_nav.back = true,
-                    Button::Start => {
-                        self.pad_keys.pause = true;
-                        self.pad_nav.ok = true;
-                    }
-                    Button::North => self.pad_keys.camera = true,
-                    Button::Select => self.pad_keys.respawn = true,
                     _ => {}
                 }
             }
         }
+        self.pad_keys = RaceKeys { pause: self.pad_hit(PAUSE), camera: self.pad_hit(CAMERA), respawn: self.pad_hit(RESPAWN) };
+        let g = self.gilrs.as_mut().expect("checked above");
         self.pad_connected = false;
         if let Some((_, gp)) = g.gamepads().next() {
             self.pad_connected = true;
@@ -342,18 +414,37 @@ impl Controls {
             }
             let x = gp.value(Axis::LeftStickX);
             let y = gp.value(Axis::LeftStickY);
-            if st.wheel {
+            // how far the buttons of an action are pressed: LT/RT in part (not on a
+            // wheel, whose pedals are axes), any other button fully
+            let wheel = st.wheel;
+            let amount = |binds: &[Button]| {
+                binds.iter().fold(0f32, |m, b| {
+                    let v = match b {
+                        Button::LeftTrigger2 | Button::RightTrigger2 if wheel => 0.0,
+                        Button::LeftTrigger2 | Button::RightTrigger2 => gp.button_data(*b).map_or(0.0, |d| d.value()),
+                        _ if gp.is_pressed(*b) => 1.0,
+                        _ => 0.0,
+                    };
+                    m.max(v)
+                })
+            };
+            let (throttle, brake) = (amount(&self.pad_binds[THROTTLE]), amount(&self.pad_binds[BRAKE]));
+            let buttons_steer = amount(&self.pad_binds[RIGHT]) - amount(&self.pad_binds[LEFT]);
+            self.pad_handbrake = amount(&self.pad_binds[HANDBRAKE]) > 0.5;
+            if wheel {
                 // a wheel: raw axes, no curve; full lock at a share of the wheel's travel
                 self.pad_steer = wheel_steer(self.axes[st.wheel_axis.min(5)], st.wheel_range);
-                self.pad_throttle = pedal(self.axes[st.throttle_axis.min(5)], st.pedals_inverted);
-                self.pad_brake = pedal(self.axes[st.brake_axis.min(5)], st.pedals_inverted);
+                self.pad_throttle = pedal(self.axes[st.throttle_axis.min(5)], st.pedals_inverted).max(throttle);
+                self.pad_brake = pedal(self.axes[st.brake_axis.min(5)], st.pedals_inverted).max(brake);
             } else {
                 let past_deadzone = if x.abs() < deadzone { 0.0 } else { (x.abs() - deadzone) / (1.0 - deadzone) * x.signum() };
                 self.pad_steer = stick_curve(past_deadzone, sensitivity);
-                self.pad_throttle = gp.button_data(Button::RightTrigger2).map_or(0.0, |d| d.value());
-                self.pad_brake = gp.button_data(Button::LeftTrigger2).map_or(0.0, |d| d.value());
+                self.pad_throttle = throttle;
+                self.pad_brake = brake;
             }
-            self.pad_handbrake = gp.is_pressed(Button::South) || gp.is_pressed(Button::RightTrigger);
+            if buttons_steer != 0.0 {
+                self.pad_steer = buttons_steer;
+            }
             // the stick also moves through menus, one step per push
             let sx = if x > 0.6 { 1 } else if x < -0.6 { -1 } else { 0 };
             let sy = if y > 0.6 { 1 } else if y < -0.6 { -1 } else { 0 };
@@ -445,5 +536,15 @@ mod tests {
         assert!((pedal(0.0, true) - 0.5).abs() < 1e-6);
         assert!((wheel_steer(0.25, 0.5) - 0.5).abs() < 1e-6);
         assert_eq!(wheel_steer(-0.9, 0.5), -1.0);
+        // gamepad buttons: same rules, two per action, steering free by default
+        let mut pad = default_buttons();
+        assert_eq!(pad["handbrake"], ["South", "RB"]);
+        assert!(pad["left"].is_empty());
+        pad.insert("camera".into(), vec!["RB".into(), "Nope".into(), "West".into(), "East".into()]);
+        pad.remove("pause");
+        sanitize_buttons(&mut pad);
+        assert_eq!(pad["camera"], ["West", "East"], "RB belongs to the handbrake already");
+        assert_eq!(pad["pause"], ["Start"]);
+        assert_eq!(button_label("RT"), "RT / R2");
     }
 }

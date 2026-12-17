@@ -104,6 +104,8 @@ public sealed class Settings
     public float PadSensitivity { get; set; } = 0.5f;
     /// <summary>keyboard: action id -> key names (see Controls.Actions)</summary>
     public SortedDictionary<string, List<string>> Keys { get; set; } = Controls.DefaultKeys();
+    /// <summary>gamepad: action id -> button names (see Controls.PadButtons)</summary>
+    public SortedDictionary<string, List<string>> PadButtons { get; set; } = Controls.DefaultButtons();
     /// <summary>a steering wheel (or any pad) read on raw axes instead of the stick and triggers</summary>
     public bool Wheel { get; set; }
     /// <summary>axis indices (see Controls.Axes) of the wheel and the pedals</summary>
@@ -393,6 +395,7 @@ public sealed class Profile
         s.ViewDistance = Math.Clamp(s.ViewDistance, 0, 2);
         s.PadSensitivity = float.IsFinite(s.PadSensitivity) ? Math.Clamp(s.PadSensitivity, 0f, 1f) : 0.5f;
         s.Keys = Controls.SanitizeKeys(s.Keys);
+        s.PadButtons = Controls.SanitizeButtons(s.PadButtons);
         int axes = Controls.Axes.Length;
         s.WheelAxis = Math.Clamp(s.WheelAxis, 0, axes - 1);
         s.ThrottleAxis = Math.Clamp(s.ThrottleAxis, 0, axes - 1);

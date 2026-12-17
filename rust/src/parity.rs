@@ -11,7 +11,7 @@ mod tests {
     use crate::maps::maps;
     use crate::net::{NetOptions, DISCOVERY_PORT, HELLO_TIMEOUT, MAX_ONE_WAY, MAX_PLAYERS, PING_EVERY, PORT, SEND_EVERY, SILENT_AFTER, TIMEOUT, VERSION};
     use crate::physics::{CarParams, Surface};
-    use crate::input::{default_keys, ACTIONS, AXES, KEYS, MAX_KEYS};
+    use crate::input::{default_buttons, default_keys, ACTIONS, AXES, KEYS, MAX_BUTTONS, MAX_KEYS, PAD_BUTTONS};
     use crate::profile::{Profile, Settings, LEADERBOARD_SIZE, LOADOUTS, PROFILE_VERSION, RESOLUTIONS, START_MONEY};
     use crate::race::{race_prize, sample_remote, tests::circle_snaps, RaceOptions, Weather, COUNTDOWN, INTERP_DELAY, LINE_WIDTH, MAX_EXTRAPOLATION, PHYSICS_DT, PRIZES, ROLLING_BACK, ROLLING_SPEED, SECTORS, WEATHERS};
     use crate::referee::{GRID_SLACK, MAX_STRIKES, SLACK, SPEED_MARGIN};
@@ -27,7 +27,7 @@ mod tests {
         [
             p.mass, p.inertia, p.cg_front, p.cg_rear, p.cg_height, p.mu_front, p.mu_rear, p.power, p.max_drive, p.reverse_drive, p.brake_force,
             p.brake_front, p.transfer_grip, p.drag, p.rolling, p.drive_front, p.max_steer, p.steer_falloff, p.steer_rate, p.max_lock,
-            p.counter_steer_assist, p.offroad,
+            p.counter_steer_assist, p.offroad, p.engine_brake,
         ]
         .iter()
         .map(|&v| f(v))
@@ -108,9 +108,10 @@ mod tests {
         }
         out.push(format!("resolutions {}", RESOLUTIONS.map(|(w, h)| format!("{w}x{h}")).join(" ")));
         for (id, label) in ACTIONS {
-            out.push(format!("action {id} {label} keys={}", default_keys()[id].join(",")));
+            out.push(format!("action {id} {label} keys={} buttons={}", default_keys()[id].join(","), default_buttons()[id].join(",")));
         }
         out.push(format!("keys max={MAX_KEYS} {}", KEYS.iter().map(|k| format!("{}={}", k.0, k.1)).collect::<Vec<_>>().join(" ")));
+        out.push(format!("buttons max={MAX_BUTTONS} {}", PAD_BUTTONS.iter().map(|k| format!("{}={}", k.0, k.1)).collect::<Vec<_>>().join(" ")));
         for (name, skill, level, factor) in DIFFICULTIES {
             out.push(format!("difficulty {name} skill={} level={level} prize={}", f(skill), f(factor)));
             for laps in [1, 3, 5, 10] {

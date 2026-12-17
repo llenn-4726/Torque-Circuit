@@ -35,6 +35,8 @@ public sealed class CarParams
     public float CounterSteerAssist;
     /// <summary>0..1, share of the grip lost on loose ground that the tyres keep</summary>
     public float Offroad;
+    /// <summary>N, engine braking on the driven wheels when the throttle is released</summary>
+    public float EngineBrake;
 
     public CarParams Clone() => (CarParams)MemberwiseClone();
 
@@ -45,7 +47,7 @@ public sealed class CarParams
         MuFront = 1.08f, MuRear = 0.96f, Power = 150_000f, MaxDrive = 8_500f, ReverseDrive = 3_500f,
         BrakeForce = 11_000f, BrakeFront = 0.62f, TransferGrip = 1f, Drag = 0.5f, Rolling = 14f,
         DriveFront = 0f, MaxSteer = 0.60f, SteerFalloff = 0.012f, SteerRate = 3.5f, MaxLock = 0.85f,
-        CounterSteerAssist = 0.75f, Offroad = 0f,
+        CounterSteerAssist = 0.75f, Offroad = 0f, EngineBrake = 0f,
     };
 }
 
@@ -87,6 +89,10 @@ public sealed class Car
     /// <summary>0..1+, how much the driven wheels spin or lock</summary>
     public float Wheelspin;
     public bool Handbrake;
+    /// <summary>anti-lock brakes: without them a wheel braked past its grip locks and slides</summary>
+    public bool Abs = true;
+    /// <summary>a braked axle is locked this step (skid marks, screech)</summary>
+    public bool Locked;
 
     public Car(Vector2 pos, float heading, CarParams p)
     {
@@ -108,8 +114,24 @@ public sealed class Car
         return Speed < 1f ? 0f : MathF.Atan2(vy, vx);
     }
 
-    /// <summary>Simplified Pacejka "magic formula": peaks near 10° then falls off to ~85 %.</summary>
-    static float TyreCurve(float slipAngle) => MathF.Sin(1.45f * MathF.Atan(10f * slipAngle));
+    /// <summary>Simplified Pacejka "magic formula": on a paved road it peaks near 10° then
+    /// falls off to ~80 %; on loose ground (loose 1) it rises more softly, peaks
+    /// near 12° and keeps ~95 % past the peak, so a slide holds and can be steered.</summary>
+    static float TyreCurve(float slipAngle, float loose)
+    {
+        float paved = MathF.Sin(1.45f * MathF.Atan(10f * slipAngle));
+        if (loose <= 0f) return paved;
+        float gravel = MathF.Sin(1.4f * MathF.Atan(9.5f * slipAngle));
+        return paved + (gravel - paved) * loose;
+    }
+
+    /// <summary>A locked wheel: it slides, pushing against its own sliding direction (lat, lon).</summary>
+    static (float, float) LockedWheel(float lonV, float latV, float max, float loose)
+    {
+        // a locked tyre grips less than a rolling one; on gravel it digs in a little
+        float k = max * (0.85f + 0.1f * loose) / MathF.Max(MathF.Sqrt(lonV * lonV + latV * latV), 0.1f);
+        return (-latV * k, -lonV * k);
+    }
 
     /// <summary>Scales (a, b) so that its length does not exceed max.</summary>
     static (float, float) FrictionCircle(float a, float b, float max)
@@ -167,6 +189,9 @@ public sealed class Car
             if (vx > 0.5f) brakeForce = Brake * p.BrakeForce;
             else drive -= Brake * p.ReverseDrive;
         }
+        // engine braking: lifting off slows the driven wheels (and moves the weight forward)
+        if (Throttle < 0.05f && vx > 1f && p.EngineBrake > 0f)
+            drive -= p.EngineBrake * MathF.Min(vx / 20f, 1f) * (1f - Throttle * 20f);
         float driveFront = drive * p.DriveFront;
         float driveRear = drive - driveFront;
 
@@ -178,8 +203,10 @@ public sealed class Car
         float alphaFront = MathF.Atan2(frontLatV, MathF.Max(MathF.Abs(frontLonV), 3f));
         float frontMax = p.MuFront * grip * loadFront;
         float frontLonReq = driveFront - MathF.Tanh(frontLonV * 2f) * brakeForce * p.BrakeFront;
-        float frontLatReq = -frontMax * TyreCurve(alphaFront);
-        var (fLat, fLon) = FrictionCircle(frontLatReq, frontLonReq, frontMax);
+        float frontLatReq = -frontMax * TyreCurve(alphaFront, surface.Loose);
+        // braked past its grip without ABS: the front locks and stops steering
+        bool frontLocked = !Abs && brakeForce > 0f && MathF.Abs(frontLonReq) > frontMax && MathF.Abs(frontLonV) > 1f;
+        var (fLat, fLon) = frontLocked ? LockedWheel(frontLonV, frontLatV, frontMax, surface.Loose) : FrictionCircle(frontLatReq, frontLonReq, frontMax);
 
         // --- rear axle; when the demand is too high, both components shrink together
         float vrY = vy - YawRate * p.CgRear;
@@ -187,12 +214,16 @@ public sealed class Car
         float rearMax = p.MuRear * grip * loadRear;
         float rearLonReq = driveRear - MathF.Tanh(vx * 2f) * brakeForce * (1f - p.BrakeFront);
         if (Handbrake) rearLonReq -= MathF.Tanh(vx * 2f) * rearMax * 0.65f;
-        float rearLatReq = -rearMax * TyreCurve(alphaRear);
+        float rearLatReq = -rearMax * TyreCurve(alphaRear, surface.Loose);
+        bool rearLocked = !Abs && brakeForce > 0f && MathF.Abs(rearLonReq) > rearMax && MathF.Abs(vx) > 1f;
+        Locked = frontLocked || rearLocked;
         Wheelspin = MathF.Max(MathF.Abs(rearLonReq) - rearMax, 0f) / rearMax
             + MathF.Max(MathF.Abs(frontLonReq) - frontMax, 0f) / frontMax
             + (Handbrake && speed > 2f ? 0.6f : 0f);
         var (rLon, rLat) = FrictionCircle(rearLonReq, rearLatReq, rearMax);
-        if (Handbrake) rLat = Math.Clamp(rLat, -rearMax * 0.45f, rearMax * 0.45f);
+        // locked rear wheels: the tail has nothing left to hold it
+        if (rearLocked) (rLat, rLon) = LockedWheel(vx, vrY, rearMax, surface.Loose);
+        if (Handbrake && !rearLocked) rLat = Math.Clamp(rLat, -rearMax * 0.45f, rearMax * 0.45f);
         RearSlide = MathF.Abs(vrY);
 
         // --- sum forces in the car frame

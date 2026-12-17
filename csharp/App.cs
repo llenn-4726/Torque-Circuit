@@ -26,9 +26,13 @@ public sealed class App : IDisposable
     public static readonly int[] AiStyles = [3, 1, 2, 0, 3];
     static readonly string[] QualityNames = ["Basse", "Moyenne", "Haute"];
     static readonly string[] ViewDistances = ["Courte", "Moyenne", "Longue"];
-    static readonly string[] SettingsPages = ["Graphismes", "Audio", "Conduite et manette", "Volant et vibrations", "Touches du clavier", "Profil"];
+    static readonly string[] SettingsPages = ["Graphismes", "Audio", "Conduite et manette", "Volant et vibrations", "Touches du clavier", "Boutons de la manette", "Profil"];
     /// <summary>Settings page of the keys (1-based, as settingsPage).</summary>
     const int KeysPage = 5;
+    /// <summary>Settings page of the gamepad buttons.</summary>
+    const int PadPage = 6;
+    /// <summary>Settings page of the profile.</summary>
+    const int ProfilePage = 7;
     /// <summary>Solo modes in the order the "Mode" row cycles through them.</summary>
     static readonly string[] SoloModes = ["Course contre l'IA", "Contre-la-montre", "Entraînement", "Championnat"];
     const int RaceKind = 0, TimeTrialKind = 1, TrainingKind = 2, ChampionshipKind = 3;
@@ -232,9 +236,9 @@ public sealed class App : IDisposable
     string? alert;
     /// <summary>settings: 0 = list of pages, then one page per entry of SettingsPages</summary>
     int settingsPage;
-    /// <summary>keys page: (action, slot) waiting for a key press</summary>
+    /// <summary>keys or buttons page: (action, slot) waiting for a key or button press</summary>
     (int action, int slot)? binding;
-    /// <summary>keys page: slot under the cursor (0..MaxKeys)</summary>
+    /// <summary>keys or buttons page: slot under the cursor (0..MaxKeys or MaxButtons)</summary>
     int bindSlot;
 
     static RaceSetup DemoSetup(int map, int quality)
@@ -259,7 +263,7 @@ public sealed class App : IDisposable
         garageCursor = (int[])profile.Garage[garageCar].Equipped.Clone();
         tracks = Maps.All.Select(m => Track.ForMap(m, new Layout())).ToArray();
         lanIp = Net.LanIp();
-        controls.SetBindings(profile.Settings.Keys);
+        controls.SetBindings(profile.Settings);
     }
 
     public void Dispose()
@@ -1065,24 +1069,29 @@ public sealed class App : IDisposable
                     Row.Button("Retour"),
                 ];
                 break;
-            case KeysPage:
+            case KeysPage or PadPage:
+            {
+                bool pad = page == PadPage;
+                var map = pad ? st.PadButtons : st.Keys;
+                int slots = pad ? Controls.MaxButtons : Controls.MaxKeys;
                 rows = [];
                 for (int a = 0; a < Controls.Actions.Length; a++)
                 {
                     var (id, label) = Controls.Actions[a];
-                    var keys = st.Keys.TryGetValue(id, out var l) ? l : [];
+                    var keys = map.TryGetValue(id, out var l) ? l : [];
                     string value = binding?.action == a
-                        ? "Appuyez sur une touche..."
-                        : string.Join("  ", Enumerable.Range(0, Controls.MaxKeys).Select(k =>
+                        ? (pad ? "Appuyez sur un bouton... (Échap : annuler)" : "Appuyez sur une touche...")
+                        : string.Join("  ", Enumerable.Range(0, slots).Select(k =>
                         {
-                            string name = k < keys.Count ? Controls.KeyLabel(keys[k]) : "—";
+                            string name = k < keys.Count ? (pad ? Controls.ButtonLabel(keys[k]) : Controls.KeyLabel(keys[k])) : "—";
                             return menu.Sel == a && k == bindSlot ? $"[{name}]" : name;
                         }));
                     rows.Add(Row.Val(label, value));
                 }
-                rows.Add(Row.Button("Touches par défaut"));
+                rows.Add(Row.Button(pad ? "Boutons par défaut" : "Touches par défaut"));
                 rows.Add(Row.Button("Retour"));
                 break;
+            }
             default:
             {
                 string name = editing == Field.Name ? $"{profile.Name}_" : profile.Name;
@@ -1092,15 +1101,18 @@ public sealed class App : IDisposable
         }
         int last = rows.Count - 1;
 
-        // keys page: Entrée waits for a key, Suppr clears the slot, ←/→ pick the slot
-        if (page == KeysPage)
+        // keys and buttons pages: Entrée waits for a key (or button), Suppr clears
+        // the slot (X too on the buttons page), ←/→ pick the slot
+        if (page is KeysPage or PadPage)
         {
+            bool pad = page == PadPage;
             if (binding is var (ba, bs))
             {
+                string? pressed = pad ? Controls.PressedButtonName() : Controls.PressedKeyName();
                 if (IsKeyPressed(KeyboardKey.Escape)) binding = null;
-                else if (Controls.PressedKeyName() is { } name)
+                else if (pressed is { } name)
                 {
-                    BindKey(ba, bs, name);
+                    Bind(pad, ba, bs, name);
                     binding = null;
                 }
                 nav = default;
@@ -1112,10 +1124,11 @@ public sealed class App : IDisposable
                     binding = (menu.Sel, bindSlot);
                     nav.Ok = false;
                 }
-                if (IsKeyPressed(KeyboardKey.Delete))
+                if (IsKeyPressed(KeyboardKey.Delete) || (pad && Controls.PressedButtonName() == "West"))
                 {
-                    if (st.Keys.TryGetValue(Controls.Actions[menu.Sel].id, out var list) && bindSlot < list.Count) list.RemoveAt(bindSlot);
-                    controls.SetBindings(st.Keys);
+                    var map = pad ? st.PadButtons : st.Keys;
+                    if (map.TryGetValue(Controls.Actions[menu.Sel].id, out var list) && bindSlot < list.Count) list.RemoveAt(bindSlot);
+                    controls.SetBindings(st);
                     Save();
                 }
             }
@@ -1126,7 +1139,8 @@ public sealed class App : IDisposable
         {
             1 => ["Qualité : densité du décor et lissage (la qualité de l'antialiasing s'applique au prochain lancement).", "Distance d'affichage : brouillard et décor lointain ; plus courte, plus fluide."],
             3 => ["Direction : à quel point elle reste vive à haute vitesse (progressive).", "Aide : contre-braque un peu pour vous quand l'arrière glisse.", "Stick : 50 % = linéaire ; moins = plus doux au centre ; plus = plus vif."],
-            KeysPage => ["Entrée : changer la touche choisie   ·   ← → : choisir l'emplacement   ·   Suppr : effacer", "Échap met toujours en pause. Une touche déjà utilisée est retirée de l'autre action.", "Manette : gâchettes RT/LT, stick gauche, A frein à main, Y caméra, Select replacer."],
+            KeysPage => ["Entrée : changer la touche choisie   ·   ← → : choisir l'emplacement   ·   Suppr : effacer", "Échap met toujours en pause. Une touche déjà utilisée est retirée de l'autre action.", "Manette : voir « Boutons de la manette »."],
+            PadPage => ["A / Entrée : changer le bouton choisi   ·   ← → : choisir l'emplacement   ·   X / Suppr : effacer", "LT et RT dosent l'accélérateur et le frein. Sans bouton, la direction suit le stick gauche (ou le volant).", "Menus : croix directionnelle, A valider, B retour, Start valider (fixes)."],
             _ => [],
         };
         for (int k = 0; k < help.Length; k++) Text(help[k], 60f * s, 720f * s + k * 24f * s, 17f * s, Ui.Dim);
@@ -1210,16 +1224,21 @@ public sealed class App : IDisposable
             case (4, 4): st.PedalsInverted = !st.PedalsInverted; break;
             case (4, 5): st.WheelRange = Math.Clamp(st.WheelRange + d * 0.05f, 0.2f, 1f); break;
             case (4, 6): st.Rumble = Math.Clamp(st.Rumble + d * 0.1f, 0f, 1f); break;
-            case (KeysPage, var k) when k < Controls.Actions.Length:
-                // ←/→ (or a click on either side) moves between the key slots
-                bindSlot = Math.Clamp(bindSlot + d, 0, Controls.MaxKeys - 1);
+            case (KeysPage or PadPage, var k) when k < Controls.Actions.Length:
+                // ←/→ (or a click on either side) moves between the slots
+                bindSlot = Math.Clamp(bindSlot + d, 0, (page == PadPage ? Controls.MaxButtons : Controls.MaxKeys) - 1);
                 return;
             case (KeysPage, var k) when k == Controls.Actions.Length:
                 st.Keys = Controls.DefaultKeys();
-                controls.SetBindings(st.Keys);
+                controls.SetBindings(st);
                 Say("Touches par défaut rétablies");
                 break;
-            case (6, 0) when Activated(act): editing = Field.Name; break;
+            case (PadPage, var k) when k == Controls.Actions.Length:
+                st.PadButtons = Controls.DefaultButtons();
+                controls.SetBindings(st);
+                Say("Boutons par défaut rétablis");
+                break;
+            case (ProfilePage, 0) when Activated(act): editing = Field.Name; break;
         }
         audio.SetVolumes(st.MasterVolume, st.EngineVolume, st.EffectsVolume);
         // opened from the pause menu: the race takes the new view at once
@@ -1231,10 +1250,11 @@ public sealed class App : IDisposable
         Save();
     }
 
-    /// <summary>Puts key name in slot of action; it leaves any other action that had it.</summary>
-    void BindKey(int action, int slot, string name)
+    /// <summary>Puts key (or gamepad button, pad) name in slot of action; it leaves any
+    /// other action that had it.</summary>
+    void Bind(bool pad, int action, int slot, string name)
     {
-        var keys = profile.Settings.Keys;
+        var keys = pad ? profile.Settings.PadButtons : profile.Settings.Keys;
         string? takenFrom = null;
         for (int k = 0; k < Controls.Actions.Length; k++)
         {
@@ -1249,9 +1269,9 @@ public sealed class App : IDisposable
         if (!keys.TryGetValue(aid, out var mine)) keys[aid] = mine = [];
         if (slot < mine.Count) mine[slot] = name;
         else mine.Add(name);
-        controls.SetBindings(keys);
+        controls.SetBindings(profile.Settings);
         Save();
-        if (takenFrom is not null) Say($"{Controls.KeyLabel(name)} retirée de « {takenFrom} »");
+        if (takenFrom is not null) Say(pad ? $"{Controls.ButtonLabel(name)} retiré de « {takenFrom} »" : $"{Controls.KeyLabel(name)} retirée de « {takenFrom} »");
     }
 
     /// <summary>Window size and fullscreen from the settings.</summary>
@@ -2328,6 +2348,12 @@ public sealed class App : IDisposable
                 bindSlot = 1;
                 return null;
             case 2100: return "settings-keys";
+            case 2102:
+                settingsPage = PadPage;
+                menu.Sel = 4;
+                bindSlot = 1;
+                return null;
+            case 2108: return "settings-pad";
             case 2110:
                 Go(Screen.Settings);
                 settingsPage = 1;

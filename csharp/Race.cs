@@ -292,7 +292,8 @@ public sealed class Race : IDisposable
             var (idx, lane) = World.GridSlot(track, slot);
             idx = (idx + n - rollingBack) % n;
             var pos = track.Lateral(idx, lane);
-            var car = new Car(pos, track.HeadingAt(idx), p.Clone());
+            // the AI brakes like a driver with anti-lock brakes; the player only with the assist
+            var car = new Car(pos, track.HeadingAt(idx), p.Clone()) { Abs = e.Driver != Driver.Player || Opts.Abs };
             if (Opts.Rolling) car.Vel = car.Forward * RollingSpeed * 0.8f;
             var tp = track.Locate(pos);
             float topKmh = 0.9f * MathF.Cbrt(p.Power / p.Drag) * 3.6f;
@@ -368,7 +369,7 @@ public sealed class Race : IDisposable
         var e = Entrants[i];
         int idx = e.LastCpIndex % N;
         var pos = World.Track.Lateral(idx, e.Ai.Lane);
-        e.Car = new Car(pos, World.Track.HeadingAt(idx), e.Car.P.Clone());
+        e.Car = new Car(pos, World.Track.HeadingAt(idx), e.Car.P.Clone()) { Abs = e.Car.Abs };
         e.Tp = World.Track.Locate(pos);
         e.LastSkid[0] = e.LastSkid[1] = null;
         e.Stuck = 0f;
@@ -410,10 +411,9 @@ public sealed class Race : IDisposable
                 case Driver.Player when moving && !finished:
                 {
                     var input = playerInput;
-                    // assists: traction control and anti-lock brakes ease off when the wheels spin or lock
+                    // traction control eases off when the wheels spin (ABS is in the car: Car.Abs)
                     if (Opts.Tc && input.Throttle > 0f && e.Car.Wheelspin > 0.15f)
                         input.Throttle *= Math.Clamp(1f - (e.Car.Wheelspin - 0.15f) * 3f, 0.3f, 1f);
-                    if (Opts.Abs && input.Brake > 0f && e.Car.Wheelspin > 0.1f) input.Brake *= 0.7f;
                     e.Input = input;
                     break;
                 }

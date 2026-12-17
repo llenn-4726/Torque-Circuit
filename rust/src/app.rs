@@ -10,7 +10,7 @@ use crate::audio::{Audio, Sfx};
 use crate::cars::{all_specs, build_tuned, measure, Handling, Levels, Stats, MAX_LEVEL, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, TUNES, TUNE_EFFECTS};
 use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
 use crate::hud::{ordinal, Hud};
-use crate::input::{default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_KEYS};
+use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
 use crate::maps::all_maps;
 use crate::net::{lan_ip, Client, Finder, Host, Msg, Net, NetEvent, NetOptions, PlayerInfo, PORT, SEND_EVERY};
 use crate::physics::Input;
@@ -32,9 +32,13 @@ pub const AI_NAMES: [&str; 5] = ["Marco", "Yuki", "Sofia", "Kofi", "Lena"];
 pub const AI_STYLES: [usize; 5] = [3, 1, 2, 0, 3];
 const QUALITY: [&str; 3] = ["Basse", "Moyenne", "Haute"];
 const VIEW_DISTANCES: [&str; 3] = ["Courte", "Moyenne", "Longue"];
-const SETTINGS_PAGES: [&str; 6] = ["Graphismes", "Audio", "Conduite et manette", "Volant et vibrations", "Touches du clavier", "Profil"];
+const SETTINGS_PAGES: [&str; 7] = ["Graphismes", "Audio", "Conduite et manette", "Volant et vibrations", "Touches du clavier", "Boutons de la manette", "Profil"];
 /// Settings page of the keys (1-based, as `settings_page`).
 const KEYS_PAGE: usize = 5;
+/// Settings page of the gamepad buttons.
+const PAD_PAGE: usize = 6;
+/// Settings page of the profile.
+const PROFILE_PAGE: usize = 7;
 /// Solo modes in the order the "Mode" row cycles through them.
 const SOLO_MODES: [&str; 4] = ["Course contre l'IA", "Contre-la-montre", "Entraînement", "Championnat"];
 const RACE: usize = 0;
@@ -300,9 +304,9 @@ pub struct App {
     alert: Option<String>,
     /// settings: 0 = list of pages, then one page per entry of SETTINGS_PAGES
     settings_page: usize,
-    /// keys page: (action, slot) waiting for a key press
+    /// keys or buttons page: (action, slot) waiting for a key or button press
     binding: Option<(usize, usize)>,
-    /// keys page: slot under the cursor (0..MAX_KEYS)
+    /// keys or buttons page: slot under the cursor (0..MAX_KEYS or MAX_BUTTONS)
     bind_slot: usize,
 }
 
@@ -394,7 +398,7 @@ impl App {
             bind_slot: 0,
             profile,
         };
-        app.controls.set_bindings(&app.profile.settings.keys);
+        app.controls.set_bindings(&app.profile.settings);
         app
     }
 
@@ -1210,18 +1214,20 @@ impl App {
                 Row::value("Vibrations / retour de force", pct(st.rumble)),
                 Row::button("Retour"),
             ],
-            KEYS_PAGE => {
+            KEYS_PAGE | PAD_PAGE => {
+                let pad = page == PAD_PAGE;
+                let (map, slots) = if pad { (&st.pad_buttons, MAX_BUTTONS) } else { (&st.keys, MAX_KEYS) };
                 let mut rows: Vec<Row> = ACTIONS
                     .iter()
                     .enumerate()
                     .map(|(a, (id, label))| {
-                        let keys = st.keys.get(*id).cloned().unwrap_or_default();
+                        let keys = map.get(*id).cloned().unwrap_or_default();
                         let value = if self.binding.map(|(b, _)| b) == Some(a) {
-                            "Appuyez sur une touche...".to_string()
+                            if pad { "Appuyez sur un bouton... (Échap : annuler)" } else { "Appuyez sur une touche..." }.to_string()
                         } else {
-                            (0..MAX_KEYS)
+                            (0..slots)
                                 .map(|k| {
-                                    let name = keys.get(k).map_or("—", |n| key_label(n));
+                                    let name = keys.get(k).map_or("—", |n| if pad { button_label(n) } else { key_label(n) });
                                     if self.menu.sel == a && k == self.bind_slot { format!("[{name}]") } else { name.to_string() }
                                 })
                                 .collect::<Vec<_>>()
@@ -1230,7 +1236,7 @@ impl App {
                         Row::value(*label, value)
                     })
                     .collect();
-                rows.push(Row::button("Touches par défaut"));
+                rows.push(Row::button(if pad { "Boutons par défaut" } else { "Touches par défaut" }));
                 rows.push(Row::button("Retour"));
                 rows
             }
@@ -1241,14 +1247,17 @@ impl App {
         };
         let last = rows.len() - 1;
 
-        // keys page: Entrée waits for a key, Suppr clears the slot, ←/→ pick the slot
+        // keys and buttons pages: Entrée waits for a key (or button), Suppr clears
+        // the slot (X too on the buttons page), ←/→ pick the slot
         let mut nav = nav;
-        if page == KEYS_PAGE {
+        if page == KEYS_PAGE || page == PAD_PAGE {
+            let pad = page == PAD_PAGE;
             if let Some((a, slot)) = self.binding {
+                let pressed = if pad { self.controls.pressed_button_name() } else { pressed_key_name() };
                 if is_key_pressed(KeyCode::Escape) {
                     self.binding = None;
-                } else if let Some(name) = pressed_key_name() {
-                    self.bind_key(a, slot, name);
+                } else if let Some(name) = pressed {
+                    self.bind(pad, a, slot, name);
                     self.binding = None;
                 }
                 nav = Nav::default();
@@ -1257,14 +1266,15 @@ impl App {
                     self.binding = Some((self.menu.sel, self.bind_slot));
                     nav.ok = false;
                 }
-                if is_key_pressed(KeyCode::Delete) {
+                if is_key_pressed(KeyCode::Delete) || (pad && self.controls.pressed_button_name() == Some("West")) {
                     let id = ACTIONS[self.menu.sel].0;
-                    if let Some(list) = self.profile.settings.keys.get_mut(id) {
+                    let st = &mut self.profile.settings;
+                    if let Some(list) = if pad { st.pad_buttons.get_mut(id) } else { st.keys.get_mut(id) } {
                         if self.bind_slot < list.len() {
                             list.remove(self.bind_slot);
                         }
                     }
-                    self.controls.set_bindings(&self.profile.settings.keys);
+                    self.controls.set_bindings(&self.profile.settings);
                     self.save();
                 }
             }
@@ -1274,7 +1284,8 @@ impl App {
         let help: &[&str] = match page {
             1 => &["Qualité : densité du décor et lissage (la qualité de l'antialiasing s'applique au prochain lancement).", "Distance d'affichage : brouillard et décor lointain ; plus courte, plus fluide."],
             3 => &["Direction : à quel point elle reste vive à haute vitesse (progressive).", "Aide : contre-braque un peu pour vous quand l'arrière glisse.", "Stick : 50 % = linéaire ; moins = plus doux au centre ; plus = plus vif."],
-            KEYS_PAGE => &["Entrée : changer la touche choisie   ·   ← → : choisir l'emplacement   ·   Suppr : effacer", "Échap met toujours en pause. Une touche déjà utilisée est retirée de l'autre action.", "Manette : gâchettes RT/LT, stick gauche, A frein à main, Y caméra, Select replacer."],
+            KEYS_PAGE => &["Entrée : changer la touche choisie   ·   ← → : choisir l'emplacement   ·   Suppr : effacer", "Échap met toujours en pause. Une touche déjà utilisée est retirée de l'autre action.", "Manette : voir « Boutons de la manette »."],
+            PAD_PAGE => &["A / Entrée : changer le bouton choisi   ·   ← → : choisir l'emplacement   ·   X / Suppr : effacer", "LT et RT dosent l'accélérateur et le frein. Sans bouton, la direction suit le stick gauche (ou le volant).", "Menus : croix directionnelle, A valider, B retour, Start valider (fixes)."],
             _ => &[],
         };
         for (k, l) in help.iter().enumerate() {
@@ -1362,17 +1373,23 @@ impl App {
             (3, 1) => st.assist = (st.assist + df * 0.25).clamp(0.0, 1.0),
             (3, 2) => st.pad_sensitivity = (st.pad_sensitivity + df * 0.1).clamp(0.0, 1.0),
             (3, 3) => st.deadzone = (st.deadzone + df * 0.02).clamp(0.0, 0.4),
-            (KEYS_PAGE, k) if k < ACTIONS.len() => {
-                // ←/→ (or a click on either side) moves between the key slots
-                self.bind_slot = (self.bind_slot as i32 + d).clamp(0, MAX_KEYS as i32 - 1) as usize;
+            (KEYS_PAGE | PAD_PAGE, k) if k < ACTIONS.len() => {
+                // ←/→ (or a click on either side) moves between the slots
+                let slots = if page == PAD_PAGE { MAX_BUTTONS } else { MAX_KEYS };
+                self.bind_slot = (self.bind_slot as i32 + d).clamp(0, slots as i32 - 1) as usize;
                 return;
             }
             (KEYS_PAGE, k) if k == ACTIONS.len() => {
                 st.keys = default_keys();
-                self.controls.set_bindings(&st.keys);
+                self.controls.set_bindings(st);
                 self.say("Touches par défaut rétablies");
             }
-            (6, 0) if a == Action::Activate => self.editing = Some(Field::Name),
+            (PAD_PAGE, k) if k == ACTIONS.len() => {
+                st.pad_buttons = default_buttons();
+                self.controls.set_bindings(st);
+                self.say("Boutons par défaut rétablis");
+            }
+            (PROFILE_PAGE, 0) if a == Action::Activate => self.editing = Some(Field::Name),
             _ => {}
         }
         let st = &self.profile.settings;
@@ -1385,11 +1402,14 @@ impl App {
         self.save();
     }
 
-    /// Puts key `name` in `slot` of `action`; it leaves any other action that had it.
-    fn bind_key(&mut self, action: usize, slot: usize, name: &str) {
+    /// Puts key (or gamepad button, `pad`) `name` in `slot` of `action`; it
+    /// leaves any other action that had it.
+    fn bind(&mut self, pad: bool, action: usize, slot: usize, name: &str) {
         let mut taken_from = None;
+        let st = &mut self.profile.settings;
+        let map = if pad { &mut st.pad_buttons } else { &mut st.keys };
         for (k, (id, label)) in ACTIONS.iter().enumerate() {
-            if let Some(list) = self.profile.settings.keys.get_mut(*id) {
+            if let Some(list) = map.get_mut(*id) {
                 if let Some(pos) = list.iter().position(|n| n == name) {
                     list.remove(pos);
                     if k != action {
@@ -1398,16 +1418,20 @@ impl App {
                 }
             }
         }
-        let list = self.profile.settings.keys.entry(ACTIONS[action].0.to_string()).or_default();
+        let list = map.entry(ACTIONS[action].0.to_string()).or_default();
         if slot < list.len() {
             list[slot] = name.to_string();
         } else {
             list.push(name.to_string());
         }
-        self.controls.set_bindings(&self.profile.settings.keys);
+        self.controls.set_bindings(&self.profile.settings);
         self.save();
         if let Some(label) = taken_from {
-            self.say(format!("{} retirée de « {label} »", key_label(name)));
+            if pad {
+                self.say(format!("{} retiré de « {label} »", button_label(name)));
+            } else {
+                self.say(format!("{} retirée de « {label} »", key_label(name)));
+            }
         }
     }
 
@@ -2548,6 +2572,13 @@ impl App {
                 None
             }
             2100 => Some("settings-keys"),
+            2102 => {
+                self.settings_page = PAD_PAGE;
+                self.menu.sel = 4;
+                self.bind_slot = 1;
+                None
+            }
+            2108 => Some("settings-pad"),
             2110 => {
                 self.go(Screen::Settings);
                 self.settings_page = 1;

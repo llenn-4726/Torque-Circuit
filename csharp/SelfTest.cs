@@ -26,6 +26,7 @@ public static class SelfTest
         {
             ("same_numbers_as_drift_yard", SameNumbersAsDriftYard),
             ("steering_right_turns_right_on_screen", SteeringRight),
+            ("abs_keeps_steering_and_locked_wheels_slide", AbsSteering),
             ("cars_are_distinct_and_upgrades_help", CarsDistinct),
             ("ai_laps_every_map_with_every_car", AiLaps),
             ("ai_laps_every_layout", AiLapsEveryLayout),
@@ -95,6 +96,27 @@ public static class SelfTest
         var car = new Car(Vector2.Zero, 0f, CarParams.DriftYard()) { Vel = new Vector2(0f, 12f) };
         RunCar(car, new Input { Throttle = 0.3f, Steer = 1f }, 1f);
         Check(car.YawRate < 0f, "steer +1 gives a negative yaw rate");
+    }
+
+    static void AbsSteering()
+    {
+        // full brake and full lock at 25 m/s: without ABS the wheels lock and the car ploughs on
+        (float heading, bool locked) Turn(bool abs)
+        {
+            var car = new Car(Vector2.Zero, 0f, Cars.BuildParams(Cars.Specs[0], new int[Cars.PartCount], new Handling())) { Abs = abs, Vel = new Vector2(0f, 25f) };
+            bool locked = false;
+            var input = new Input { Brake = 1f, Steer = 1f };
+            for (int i = 0; i < (int)(0.8f / Dt); i++)
+            {
+                car.Step(input, Surface.Asphalt, Dt);
+                locked |= car.Locked;
+            }
+            return (MathF.Abs(car.Heading), locked);
+        }
+        var (withAbs, absLocked) = Turn(true);
+        var (without, locks) = Turn(false);
+        Console.WriteLine($"  abs: heading {withAbs:F3} rad with ABS, {without:F3} rad locked");
+        Check(!absLocked && locks && withAbs > without * 1.5f, "ABS steers, locked wheels slide");
     }
 
     static void CarsDistinct()
@@ -241,7 +263,7 @@ public static class SelfTest
     {
         p.Mass, p.Inertia, p.CgFront, p.CgRear, p.CgHeight, p.MuFront, p.MuRear, p.Power, p.MaxDrive, p.ReverseDrive, p.BrakeForce,
         p.BrakeFront, p.TransferGrip, p.Drag, p.Rolling, p.DriveFront, p.MaxSteer, p.SteerFalloff, p.SteerRate, p.MaxLock,
-        p.CounterSteerAssist, p.Offroad,
+        p.CounterSteerAssist, p.Offroad, p.EngineBrake,
     }.Select(P4));
 
     static string B(bool b) => b ? "true" : "false";
@@ -312,8 +334,10 @@ public static class SelfTest
         }
         o.Add($"resolutions {string.Join(" ", Settings.Resolutions.Select(r => $"{r.w}x{r.h}"))}");
         var defaults = Controls.DefaultKeys();
-        foreach (var (id, label) in Controls.Actions) o.Add($"action {id} {label} keys={string.Join(",", defaults[id])}");
+        var defaultButtons = Controls.DefaultButtons();
+        foreach (var (id, label) in Controls.Actions) o.Add($"action {id} {label} keys={string.Join(",", defaults[id])} buttons={string.Join(",", defaultButtons[id])}");
         o.Add($"keys max={Controls.MaxKeys} {string.Join(" ", Controls.Keys.Select(k => $"{k.name}={k.label}"))}");
+        o.Add($"buttons max={Controls.MaxButtons} {string.Join(" ", Controls.PadButtons.Select(k => $"{k.name}={k.label}"))}");
         int[] lapCounts = [1, 3, 5, 10];
         foreach (var (name, skill, level, factor) in App.Difficulties)
         {
@@ -437,6 +461,15 @@ public static class SelfTest
         Check(Controls.Pedal(-1f, false) == 0f && Controls.Pedal(1f, false) == 1f && Controls.Pedal(1f, true) == 0f, "pedal ends");
         Check(MathF.Abs(Controls.Pedal(0f, true) - 0.5f) < 1e-6f, "pedal half way");
         Check(MathF.Abs(Controls.WheelSteer(0.25f, 0.5f) - 0.5f) < 1e-6f && Controls.WheelSteer(-0.9f, 0.5f) == -1f, "wheel range");
+        // gamepad buttons: same rules, two per action, steering free by default
+        var pad = Controls.DefaultButtons();
+        Check(pad["handbrake"].SequenceEqual(["South", "RB"]) && pad["left"].Count == 0, "default buttons");
+        pad["camera"] = ["RB", "Nope", "West", "East"];
+        pad.Remove("pause");
+        pad = Controls.SanitizeButtons(pad);
+        Check(pad["camera"].SequenceEqual(["West", "East"]), "RB belongs to the handbrake already");
+        Check(pad["pause"].SequenceEqual(["Start"]), "missing action gets its default buttons");
+        Check(Controls.ButtonLabel("RT") == "RT / R2", "button label");
     }
 
     static void Training()

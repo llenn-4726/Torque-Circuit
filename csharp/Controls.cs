@@ -1,7 +1,9 @@
 // Keyboard and gamepad: driving controls and menu navigation.
 // The driving keys can be remapped (Paramètres > Touches); by default QWERTY
 // (WASD) and AZERTY (ZQSD) both work. Échap (pause / back), Entrée and the
-// arrows in menus, and F11 stay fixed.
+// arrows in menus, and F11 stay fixed. The gamepad buttons of the same actions
+// can be remapped too (Paramètres > Boutons de la manette); in menus the
+// D-pad, A (ok), B (back) and Start (ok) stay fixed.
 // Port twin: ../rust/src/input.rs.
 
 using Raylib_cs;
@@ -130,28 +132,80 @@ public sealed class Controls
         ("KpEnter", "Pavé Entrée", KeyboardKey.KpEnter),
     ];
 
-    public static SortedDictionary<string, List<string>> DefaultKeys()
+    /// <summary>Gamepad buttons that can be bound: (name in the save file, label, button).
+    /// The names are the same in the Rust port. LT and RT read how far they are pressed.</summary>
+    public static readonly (string name, string label, GamepadButton button)[] PadButtons =
+    [
+        ("South", "A / Croix", GamepadButton.RightFaceDown),
+        ("East", "B / Rond", GamepadButton.RightFaceRight),
+        ("West", "X / Carré", GamepadButton.RightFaceLeft),
+        ("North", "Y / Triangle", GamepadButton.RightFaceUp),
+        ("LB", "LB / L1", GamepadButton.LeftTrigger1),
+        ("RB", "RB / R1", GamepadButton.RightTrigger1),
+        ("LT", "LT / L2", GamepadButton.LeftTrigger2),
+        ("RT", "RT / R2", GamepadButton.RightTrigger2),
+        ("Select", "Select", GamepadButton.MiddleLeft),
+        ("Start", "Start", GamepadButton.MiddleRight),
+        ("LStick", "Clic stick gauche", GamepadButton.LeftThumb),
+        ("RStick", "Clic stick droit", GamepadButton.RightThumb),
+        ("DPadUp", "Croix dir. ↑", GamepadButton.LeftFaceUp),
+        ("DPadDown", "Croix dir. ↓", GamepadButton.LeftFaceDown),
+        ("DPadLeft", "Croix dir. ←", GamepadButton.LeftFaceLeft),
+        ("DPadRight", "Croix dir. →", GamepadButton.LeftFaceRight),
+    ];
+    /// <summary>Buttons per action.</summary>
+    public const int MaxButtons = 2;
+    /// <summary>Steering stays on the stick (or the wheel) unless buttons are bound to it.</summary>
+    static readonly string[][] DefaultButtonNames = [["RT"], ["LT"], [], [], ["South", "RB"], ["North"], ["Select"], ["Start"]];
+
+    static SortedDictionary<string, List<string>> Defaults(string[][] table)
     {
         var d = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
-        for (int k = 0; k < Actions.Length; k++) d[Actions[k].id] = [.. DefaultKeyNames[k]];
+        for (int k = 0; k < Actions.Length; k++) d[Actions[k].id] = [.. table[k]];
         return d;
     }
 
-    /// <summary>Keeps known actions and key names only, at most MaxKeys each, no key
-    /// used twice; a missing action gets its default keys.</summary>
-    public static SortedDictionary<string, List<string>> SanitizeKeys(IDictionary<string, List<string>>? keys)
+    public static SortedDictionary<string, List<string>> DefaultKeys() => Defaults(DefaultKeyNames);
+    public static SortedDictionary<string, List<string>> DefaultButtons() => Defaults(DefaultButtonNames);
+
+    /// <summary>Keeps known actions and names only, at most max each, no name used
+    /// twice; a missing action gets its defaults.</summary>
+    static SortedDictionary<string, List<string>> Sanitize(IDictionary<string, List<string>>? binds, string[][] table, Func<string, bool> known, int max)
     {
         var used = new HashSet<string>(StringComparer.Ordinal);
         var clean = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
         for (int k = 0; k < Actions.Length; k++)
         {
-            var list = keys is not null && keys.TryGetValue(Actions[k].id, out var l) && l is not null ? l : [.. DefaultKeyNames[k]];
+            var list = binds is not null && binds.TryGetValue(Actions[k].id, out var l) && l is not null ? l : [.. table[k]];
             var kept = new List<string>();
             foreach (var name in list)
-                if (kept.Count < MaxKeys && name is not null && Keys.Any(x => x.name == name) && used.Add(name)) kept.Add(name);
+                if (kept.Count < max && name is not null && known(name) && used.Add(name)) kept.Add(name);
             clean[Actions[k].id] = kept;
         }
         return clean;
+    }
+
+    /// <summary>Keeps known actions and key names only, at most MaxKeys each, no key
+    /// used twice; a missing action gets its default keys.</summary>
+    public static SortedDictionary<string, List<string>> SanitizeKeys(IDictionary<string, List<string>>? keys) =>
+        Sanitize(keys, DefaultKeyNames, name => Keys.Any(x => x.name == name), MaxKeys);
+
+    /// <summary>The same for the gamepad buttons, at most MaxButtons each.</summary>
+    public static SortedDictionary<string, List<string>> SanitizeButtons(IDictionary<string, List<string>>? buttons) =>
+        Sanitize(buttons, DefaultButtonNames, name => PadButtons.Any(x => x.name == name), MaxButtons);
+
+    public static string ButtonLabel(string name)
+    {
+        foreach (var b in PadButtons) if (b.name == name) return b.label;
+        return "?";
+    }
+
+    /// <summary>The bindable gamepad button pressed this frame, if any (for "press a button").</summary>
+    public static string? PressedButtonName()
+    {
+        if (!IsGamepadAvailable(0)) return null;
+        foreach (var b in PadButtons) if (IsGamepadButtonPressed(0, b.button)) return b.name;
+        return null;
     }
 
     public static string KeyLabel(string name)
@@ -223,14 +277,23 @@ public sealed class Controls
 
     /// <summary>keys of each action, in the order of Actions</summary>
     KeyboardKey[][] binds = [];
+    /// <summary>gamepad buttons of each action, in the order of Actions</summary>
+    GamepadButton[][] padBinds = [];
 
-    public Controls() => SetBindings(DefaultKeys());
+    public Controls() => SetBindings(new Settings());
 
-    /// <summary>Uses the keys of the profile (settings.keys).</summary>
-    public void SetBindings(IDictionary<string, List<string>> keys) =>
-        binds = Actions.Select(a => keys.TryGetValue(a.id, out var l)
+    /// <summary>Uses the keys and gamepad buttons of the profile (settings.keys, settings.pad_buttons).</summary>
+    public void SetBindings(Settings st)
+    {
+        binds = Actions.Select(a => st.Keys.TryGetValue(a.id, out var l)
             ? l.SelectMany(n => Keys.Where(k => k.name == n).Select(k => k.key)).ToArray()
             : []).ToArray();
+        padBinds = Actions.Select(a => st.PadButtons.TryGetValue(a.id, out var l)
+            ? l.SelectMany(n => PadButtons.Where(b => b.name == n).Select(b => b.button)).ToArray()
+            : []).ToArray();
+    }
+
+    bool PadHit(int a) => padBinds[a].Any(b => IsGamepadButtonPressed(0, b));
 
     bool ActionDown(int a) => binds[a].Any(k => IsKeyDown(k));
     bool ActionPressed(int a) => binds[a].Any(k => IsKeyPressed(k));
@@ -257,15 +320,12 @@ public sealed class Controls
         padNav.Down = P(GamepadButton.LeftFaceDown);
         padNav.Left = P(GamepadButton.LeftFaceLeft);
         padNav.Right = P(GamepadButton.LeftFaceRight);
-        padNav.Ok = P(GamepadButton.RightFaceDown);
+        // menus: fixed buttons
+        padNav.Ok = P(GamepadButton.RightFaceDown) || P(GamepadButton.MiddleRight);
         padNav.Back = P(GamepadButton.RightFaceRight);
-        if (P(GamepadButton.MiddleRight))
-        {
-            padKeys.Pause = true;
-            padNav.Ok = true;
-        }
-        padKeys.Camera = P(GamepadButton.RightFaceUp);
-        padKeys.Respawn = P(GamepadButton.MiddleLeft);
+        padKeys.Pause = PadHit(Pause);
+        padKeys.Camera = PadHit(Camera);
+        padKeys.Respawn = PadHit(Respawn);
 
         float x = GetGamepadAxisMovement(0, GamepadAxis.LeftX);
         // raylib's stick Y grows downward
@@ -275,21 +335,46 @@ public sealed class Controls
         float lt = GetGamepadAxisMovement(0, GamepadAxis.LeftTrigger);
         rtSeen |= rt < -0.5f;
         ltSeen |= lt < -0.5f;
-        if (st.Wheel)
+        // how far the buttons of an action are pressed: LT/RT in part (not on a
+        // wheel, whose pedals are axes), any other button fully
+        bool wheel = st.Wheel;
+        float rtValue = rtSeen ? Math.Clamp((rt + 1f) * 0.5f, 0f, 1f) : 0f;
+        float ltValue = ltSeen ? Math.Clamp((lt + 1f) * 0.5f, 0f, 1f) : 0f;
+        float Amount(GamepadButton[] list)
+        {
+            float m = 0f;
+            foreach (var b in list)
+            {
+                float v = b switch
+                {
+                    GamepadButton.LeftTrigger2 or GamepadButton.RightTrigger2 when wheel => 0f,
+                    GamepadButton.LeftTrigger2 => ltValue,
+                    GamepadButton.RightTrigger2 => rtValue,
+                    _ when IsGamepadButtonDown(0, b) => 1f,
+                    _ => 0f,
+                };
+                m = MathF.Max(m, v);
+            }
+            return m;
+        }
+        float throttle = Amount(padBinds[Throttle]), brake = Amount(padBinds[Brake]);
+        float buttonsSteer = Amount(padBinds[Right]) - Amount(padBinds[Left]);
+        padHandbrake = Amount(padBinds[Handbrake]) > 0.5f;
+        if (wheel)
         {
             // a wheel: raw axes, no curve; full lock at a share of the wheel's travel
             padSteer = WheelSteer(AxisValues[Math.Clamp(st.WheelAxis, 0, 5)], st.WheelRange);
-            padThrottle = Pedal(AxisValues[Math.Clamp(st.ThrottleAxis, 0, 5)], st.PedalsInverted);
-            padBrake = Pedal(AxisValues[Math.Clamp(st.BrakeAxis, 0, 5)], st.PedalsInverted);
+            padThrottle = MathF.Max(Pedal(AxisValues[Math.Clamp(st.ThrottleAxis, 0, 5)], st.PedalsInverted), throttle);
+            padBrake = MathF.Max(Pedal(AxisValues[Math.Clamp(st.BrakeAxis, 0, 5)], st.PedalsInverted), brake);
         }
         else
         {
             float pastDeadzone = MathF.Abs(x) < deadzone ? 0f : (MathF.Abs(x) - deadzone) / (1f - deadzone) * MathF.Sign(x);
             padSteer = StickCurve(pastDeadzone, sensitivity);
-            padThrottle = rtSeen ? Math.Clamp((rt + 1f) * 0.5f, 0f, 1f) : 0f;
-            padBrake = ltSeen ? Math.Clamp((lt + 1f) * 0.5f, 0f, 1f) : 0f;
+            padThrottle = throttle;
+            padBrake = brake;
         }
-        padHandbrake = IsGamepadButtonDown(0, GamepadButton.RightFaceDown) || IsGamepadButtonDown(0, GamepadButton.RightTrigger1);
+        if (buttonsSteer != 0f) padSteer = buttonsSteer;
         // the stick also moves through menus, one step per push
         int sx = x > 0.6f ? 1 : x < -0.6f ? -1 : 0;
         int sy = y > 0.6f ? 1 : y < -0.6f ? -1 : 0;

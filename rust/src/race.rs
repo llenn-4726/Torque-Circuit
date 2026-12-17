@@ -397,6 +397,8 @@ impl Race {
             let idx = (idx + n - rolling_back) % n;
             let pos = world.track.lateral(idx, lane);
             let mut car = Car::new(pos, world.track.heading_at(idx), params.clone());
+            // the AI brakes like a driver with anti-lock brakes; the player only with the assist
+            car.abs = e.driver != Driver::Player || setup.opts.abs;
             if setup.opts.rolling {
                 car.vel = car.forward() * ROLLING_SPEED * 0.8;
             }
@@ -535,7 +537,9 @@ impl Race {
         let idx = e.last_cp_index % n;
         let pos = self.world.track.lateral(idx, e.ai.lane);
         let params = e.car.params.clone();
+        let abs = e.car.abs;
         e.car = Car::new(pos, self.world.track.heading_at(idx), params);
+        e.car.abs = abs;
         e.tp = self.world.track.locate(pos);
         e.last_skid = [None, None];
         e.stuck = 0.0;
@@ -574,12 +578,9 @@ impl Race {
             e.input = match e.setup.driver {
                 Driver::Player if moving && !finished => {
                     let mut input = player_input;
-                    // assists: traction control and anti-lock brakes ease off when the wheels spin or lock
+                    // traction control eases off when the wheels spin (ABS is in the car: `car.abs`)
                     if self.opts.tc && input.throttle > 0.0 && e.car.wheelspin > 0.15 {
                         input.throttle *= (1.0 - (e.car.wheelspin - 0.15) * 3.0).clamp(0.3, 1.0);
-                    }
-                    if self.opts.abs && input.brake > 0.0 && e.car.wheelspin > 0.1 {
-                        input.brake *= 0.7;
                     }
                     input
                 }

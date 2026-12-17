@@ -50,6 +50,8 @@ pub struct CarParams {
     pub counter_steer_assist: f32,
     /// 0..1, how well the tyres cope with loose ground (dirt, sand, grass)
     pub offroad: f32,
+    /// N, engine braking on the driven wheels when the throttle is released
+    pub engine_brake: f32,
 }
 
 impl CarParams {
@@ -79,6 +81,7 @@ impl CarParams {
             max_lock: 0.85,
             counter_steer_assist: 0.75,
             offroad: 0.0,
+            engine_brake: 0.0,
         }
     }
 }
@@ -124,11 +127,29 @@ pub struct Car {
     /// 0..1+, how much the driven wheels spin or lock
     pub wheelspin: f32,
     pub handbrake: bool,
+    /// anti-lock brakes: without them a wheel braked past its grip locks and slides
+    pub abs: bool,
+    /// a braked axle is locked this step (skid marks, screech)
+    pub locked: bool,
 }
 
-/// Simplified Pacejka "magic formula": peaks near 10° then falls off to ~85 %.
-fn tyre_curve(slip_angle: f32) -> f32 {
-    (1.45 * (10.0 * slip_angle).atan()).sin()
+/// Simplified Pacejka "magic formula": on a paved road it peaks near 10° then
+/// falls off to ~80 %; on loose ground (`loose` 1) it rises more softly, peaks
+/// near 12° and keeps ~95 % past the peak, so a slide holds and can be steered.
+fn tyre_curve(slip_angle: f32, loose: f32) -> f32 {
+    let paved = (1.45 * (10.0 * slip_angle).atan()).sin();
+    if loose <= 0.0 {
+        return paved;
+    }
+    let gravel = (1.4 * (9.5 * slip_angle).atan()).sin();
+    paved + (gravel - paved) * loose
+}
+
+/// A locked wheel: it slides, pushing against its own sliding direction (lat, lon).
+fn locked_wheel(lon_v: f32, lat_v: f32, max: f32, loose: f32) -> (f32, f32) {
+    // a locked tyre grips less than a rolling one; on gravel it digs in a little
+    let k = max * (0.85 + 0.1 * loose) / (lon_v * lon_v + lat_v * lat_v).sqrt().max(0.1);
+    (-lat_v * k, -lon_v * k)
 }
 
 /// Scales (a, b) so that its length does not exceed `max`.
@@ -158,6 +179,8 @@ impl Car {
             rear_slide: 0.0,
             wheelspin: 0.0,
             handbrake: false,
+            abs: true,
+            locked: false,
         }
     }
 
@@ -236,6 +259,10 @@ impl Car {
                 drive -= self.brake * p.reverse_drive;
             }
         }
+        // engine braking: lifting off slows the driven wheels (and moves the weight forward)
+        if self.throttle < 0.05 && vx > 1.0 && p.engine_brake > 0.0 {
+            drive -= p.engine_brake * (vx / 20.0).min(1.0) * (1.0 - self.throttle * 20.0);
+        }
         let drive_front = drive * p.drive_front;
         let drive_rear = drive - drive_front;
 
@@ -247,8 +274,10 @@ impl Car {
         let alpha_front = front_lat_v.atan2(front_lon_v.abs().max(3.0));
         let front_max = p.mu_front * grip * load_front;
         let front_lon_req = drive_front - (front_lon_v * 2.0).tanh() * brake_force * p.brake_front;
-        let front_lat_req = -front_max * tyre_curve(alpha_front);
-        let (f_lat, f_lon) = friction_circle(front_lat_req, front_lon_req, front_max);
+        let front_lat_req = -front_max * tyre_curve(alpha_front, surface.loose);
+        // braked past its grip without ABS: the front locks and stops steering
+        let front_locked = !self.abs && brake_force > 0.0 && front_lon_req.abs() > front_max && front_lon_v.abs() > 1.0;
+        let (f_lat, f_lon) = if front_locked { locked_wheel(front_lon_v, front_lat_v, front_max, surface.loose) } else { friction_circle(front_lat_req, front_lon_req, front_max) };
 
         // --- rear axle; when the demand is too high, both components shrink
         // together, so a spinning tyre loses side grip without losing all of it
@@ -259,12 +288,18 @@ impl Car {
         if self.handbrake {
             rear_lon_req -= (vx * 2.0).tanh() * rear_max * 0.65;
         }
-        let rear_lat_req = -rear_max * tyre_curve(alpha_rear);
+        let rear_lat_req = -rear_max * tyre_curve(alpha_rear, surface.loose);
+        let rear_locked = !self.abs && brake_force > 0.0 && rear_lon_req.abs() > rear_max && vx.abs() > 1.0;
+        self.locked = front_locked || rear_locked;
         self.wheelspin = (rear_lon_req.abs() - rear_max).max(0.0) / rear_max
             + (front_lon_req.abs() - front_max).max(0.0) / front_max
             + if self.handbrake && speed > 2.0 { 0.6 } else { 0.0 };
-        let (r_lon, mut r_lat) = friction_circle(rear_lon_req, rear_lat_req, rear_max);
-        if self.handbrake {
+        let (mut r_lon, mut r_lat) = friction_circle(rear_lon_req, rear_lat_req, rear_max);
+        if rear_locked {
+            // locked rear wheels: the tail has nothing left to hold it
+            (r_lat, r_lon) = locked_wheel(vx, vr_y, rear_max, surface.loose);
+        }
+        if self.handbrake && !rear_locked {
             r_lat = r_lat.clamp(-rear_max * 0.45, rear_max * 0.45);
         }
         self.rear_slide = vr_y.abs();
@@ -330,6 +365,26 @@ pub mod tests {
         let slip = hb.slip_angle().to_degrees();
         println!("drift yard car: {v5:.1} km/h after 5 s, top {top:.1} km/h, handbrake slip {slip:.1}°");
         assert!((v5 - 92.2).abs() < 0.2 && (top - 209.1).abs() < 0.2 && (slip - 24.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn abs_keeps_steering_and_locked_wheels_slide() {
+        // full brake and full lock at 25 m/s: without ABS the wheels lock and the car ploughs on
+        let turn = |abs: bool| {
+            let mut car = Car::new(Vec2::ZERO, 0.0, crate::cars::build_params(&crate::cars::specs()[0], &[0; crate::cars::PART_COUNT], Default::default()));
+            car.abs = abs;
+            car.vel = vec2(0.0, 25.0);
+            let mut locked = false;
+            for _ in 0..(0.8 / DT) as usize {
+                car.step(&Input { brake: 1.0, steer: 1.0, ..Default::default() }, Surface::ASPHALT, DT);
+                locked |= car.locked;
+            }
+            (car.heading.abs(), locked)
+        };
+        let (with_abs, abs_locked) = turn(true);
+        let (without, locks) = turn(false);
+        println!("abs: heading {with_abs:.3} rad with ABS, {without:.3} rad locked");
+        assert!(!abs_locked && locks && with_abs > without * 1.5);
     }
 
     #[test]
