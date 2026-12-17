@@ -428,9 +428,9 @@ pub const VORTEX: CarModel = CarModel {
 
 const ASTER_BODY: &[Station] = &[
     st(1.95, [0.2, 0.38, 0.46], [0.76, 0.82, 0.7]),
-    st(1.8, [0.16, 0.48, 0.56], [0.88, 0.92, 0.78]),
-    st(1.0, [0.16, 0.6, 0.68], [0.92, 0.94, 0.8]),
-    st(0.3, [0.16, 0.66, 0.74], [0.92, 0.94, 0.8]),
+    st(1.8, [0.16, 0.56, 0.64], [0.88, 0.92, 0.78]),
+    st(1.0, [0.16, 0.68, 0.76], [0.92, 0.95, 0.8]),
+    st(0.3, [0.16, 0.68, 0.76], [0.92, 0.94, 0.8]),
     st(-1.2, [0.16, 0.74, 0.84], [0.94, 0.97, 0.82]),
     st(-1.8, [0.18, 0.76, 0.86], [0.92, 0.94, 0.8]),
     st(-1.95, [0.24, 0.74, 0.84], [0.86, 0.88, 0.76]),
@@ -449,17 +449,18 @@ fn aster_dress(k: &mut Kit) {
     // slim lamps, a pod of four spot lamps on the nose
     k.laid(Proj::Front, &rrect(0.55, 0.47, 0.17, 0.035, 0.015), Role::Head, 4, true);
     k.laid(Proj::Front, &rrect(0.0, 0.28, 0.5, 0.06, 0.02), Role::Dark, 3, false);
-    k.part([0.0, 0.62, 1.5], [0.98, 0.06, 0.1], 0.02, Role::Dark, false);
+    k.laid(Proj::Front, &rrect(0.66, 0.37, 0.06, 0.018, 0.01), Role::Amber, 3, true);
+    k.part([0.0, 0.73, 1.52], [0.98, 0.05, 0.1], 0.02, Role::Dark, false);
     for x in [0.13f32, 0.37] {
-        k.spot([x, 0.7, 1.58], 0.08, 0.07, true);
+        k.spot([x, 0.81, 1.6], 0.08, 0.08, true);
     }
     // louvres over the engine, a ducktail, side intakes
     for i in 0..4 {
         k.decal(Proj::Top, &rect(0.0, -0.75 - i as f32 * 0.13, 0.45, 0.03), Role::Black, 3);
     }
-    k.part([0.0, 0.96, -1.88], [1.66, 0.04, 0.22], 0.015, Role::Paint, false);
-    k.part([0.6, 0.91, -1.86], [0.04, 0.08, 0.12], 0.01, Role::Dark, true);
-    k.sides(&poly(&[(-0.4, 0.42), (-0.6, 0.42), (-0.72, 0.62), (-0.45, 0.62)]), Role::Black, 3);
+    k.part([0.0, 0.96, -1.86], [1.5, 0.035, 0.24], 0.015, Role::Paint, false);
+    k.part([0.6, 0.91, -1.84], [0.04, 0.09, 0.14], 0.01, Role::Dark, true);
+    k.sides(&poly(&[(-0.3, 0.36), (-0.62, 0.36), (-0.74, 0.66), (-0.42, 0.66)]), Role::Black, 3);
     // round tail lamps, twin exhausts, mirrors
     for x in [0.42f32, 0.68] {
         k.laid(Proj::Back, &circle(x, 0.62, 0.075), Role::Black, 3, true);
@@ -475,7 +476,7 @@ fn aster_dress(k: &mut Kit) {
 fn aster_livery(k: &mut Kit) {
     // three thin bands along the sides
     for (f0, f1) in [(0.36, 0.44), (0.5, 0.58), (0.64, 0.72)] {
-        k.side_strip(1.85, -1.85, f0, f1, Role::Second, 0);
+        k.side_strip(1.85, -0.36, f0, f1, Role::Second, 0);
     }
 }
 
@@ -496,7 +497,7 @@ pub const ASTER: CarModel = CarModel {
     caliper: Some(YELLOW_CALIPER),
     lugs: false,
     spare: None,
-    arch: Arch { gap: 0.05, lip: 0.08, out: 0.035, role: Role::Paint, flare: true },
+    arch: Arch { gap: 0.04, lip: 0.08, out: 0.035, role: Role::Paint, flare: true },
 };
 
 // ================================================================== Kestrel 1600: classic RWD rally saloon
