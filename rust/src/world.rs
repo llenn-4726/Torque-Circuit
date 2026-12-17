@@ -3,6 +3,7 @@
 
 use crate::cars::{paint, wheel_layout, CarModel, CarSpec, Livery, Role, Station, LIGHTS, PAINTS, RIM_COLORS};
 use crate::gfx::{fog_off, fog_on, rgb, rgba, to3, with_alpha, Batch, Billboards, Fog, Light};
+use crate::gpu::{draw_scenery, SceneData, Scenery as GpuScenery};
 use crate::maps::{MapSpec, Scenery};
 use crate::track::{generate_props, Layout, Prop, PropKind, Rng, Track, TrackPos, CHECKPOINTS};
 use macroquad::prelude::*;
@@ -20,11 +21,12 @@ pub const ROAD_CHUNK: usize = 40;
 /// Extra half angle (radians) around the view, so nothing pops in at the edges.
 pub const VIEW_MARGIN: f32 = 0.12;
 
-/// Something baked and culled as a whole: a sphere around it, its meshes.
+/// Something baked and culled as a whole: a sphere around it, its group of
+/// the scenery.
 struct Chunk {
     center: Vec3,
     radius: f32,
-    meshes: Vec<Mesh>,
+    group: usize,
 }
 
 /// Whether a sphere (centre, radius) may be on screen: closer than `reach`
@@ -55,12 +57,14 @@ pub struct World {
     pub track: Track,
     pub light: Light,
     pub props: Vec<Prop>,
-    /// the start line, the grid, the lamp pools: always drawn
-    static_meshes: Vec<Mesh>,
+    /// everything baked, until it goes to the graphics card (first draw)
+    scene: std::cell::RefCell<Option<SceneData>>,
+    gpu: std::cell::OnceCell<GpuScenery>,
+    /// groups always drawn: the start line, the grid, the lamp pools, and the
+    /// mountains, mesas, skyline and dunes (in the fog)
+    always: usize,
     /// ground and road (with its edges and rails) in chunks
     chunks: Vec<Chunk>,
-    /// mountains, mesas, the skyline, dunes: always drawn (in the fog)
-    far_meshes: Vec<Mesh>,
     /// the rest of the scenery by cell
     cells: Vec<Chunk>,
     /// chunks and cells drawn in the last frame, and how many there are (for the i/s line)
@@ -114,9 +118,10 @@ impl World {
             track,
             light,
             props,
-            static_meshes: Vec::new(),
+            scene: std::cell::RefCell::new(None),
+            gpu: std::cell::OnceCell::new(),
+            always: 0,
             chunks: Vec::new(),
-            far_meshes: Vec::new(),
             cells: Vec::new(),
             drawn: std::cell::Cell::new((0, 0)),
             view: VIEW_DISTANCES[2],
@@ -163,7 +168,10 @@ impl World {
             let normal = vec3(h(ix - 1, iz) - h(ix + 1, iz), 2.0 * cell, h(ix, iz - 1) - h(ix, iz + 1)).normalize();
             (vec3(x, h(ix, iz) - 0.05, z), self.light.shade(tone(x, z), normal))
         };
-        let mut chunks = Vec::new();
+        // the groups always drawn come first (start line, lamp pools, then far
+        // scenery), so the chunks after them can be drawn in runs
+        let mut data = SceneData::default();
+        let mut ground: Vec<(Vec3, f32, Vec<Mesh>)> = Vec::new();
         let mut cz = -gz;
         while cz < gz {
             let mut cx = -gx;
@@ -184,7 +192,7 @@ impl World {
                 let (x0, z0, x1, z1) = (cx as f32 * cell, cz as f32 * cell, ex as f32 * cell, ez as f32 * cell);
                 let center = vec3((x0 + x1) * 0.5, (lo + hi) * 0.5, (z0 + z1) * 0.5);
                 let radius = vec3(x1 - x0, hi - lo, z1 - z0).length() * 0.5;
-                chunks.push(Chunk { center, radius, meshes: b.into_meshes() });
+                ground.push((center, radius, b.into_meshes()));
                 cx = ex;
             }
             cz += GROUND_CHUNK;
@@ -209,6 +217,7 @@ impl World {
         };
         let up = |p: Vec2, i: usize, y: f32| vec3(p.x, track.height[i % n] + y, p.y);
         let loose = map.road.loose > 0.5;
+        let mut road: Vec<(Vec3, f32, Vec<Mesh>)> = Vec::new();
         let mut start = 0;
         while start < n {
             let end = (start + ROAD_CHUNK).min(n);
@@ -295,10 +304,9 @@ impl World {
                     hi = hi.max(p + Vec3::Y);
                 }
             }
-            chunks.push(Chunk { center: (lo + hi) * 0.5, radius: (hi - lo).length() * 0.5, meshes: b.into_meshes() });
+            road.push(((lo + hi) * 0.5, (hi - lo).length() * 0.5, b.into_meshes()));
             start = end;
         }
-        self.chunks = chunks;
 
         let mut b = Batch::capture(self.light);
         // chequered start line
@@ -344,7 +352,7 @@ impl World {
             }
         }
 
-        self.static_meshes = b.into_meshes();
+        data.add_group(b.into_meshes());
 
         // scenery: the horizon pieces apart, the rest by cell
         let mut far = Batch::capture(self.light);
@@ -356,7 +364,12 @@ impl World {
                 by_cell.entry(((p.pos.x / CELL).floor() as i32, (p.pos.y / CELL).floor() as i32)).or_default().push(k);
             }
         }
-        self.far_meshes = far.into_meshes();
+        data.add_group(far.into_meshes());
+        self.always = data.groups.len();
+        for (center, radius, meshes) in ground.into_iter().chain(road) {
+            let group = data.add_group(meshes);
+            self.chunks.push(Chunk { center, radius, group });
+        }
         for ((cx, cz), list) in by_cell {
             let mut cb = Batch::capture(self.light);
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -367,8 +380,15 @@ impl World {
                 draw_prop(&mut cb, p, map);
             }
             let center = vec3((cx as f32 + 0.5) * CELL, (lo + hi) * 0.5, (cz as f32 + 0.5) * CELL);
-            self.cells.push(Chunk { center, radius: vec3(CELL, hi - lo, CELL).length() * 0.5 + 10.0, meshes: cb.into_meshes() });
+            let group = data.add_group(cb.into_meshes());
+            self.cells.push(Chunk { center, radius: vec3(CELL, hi - lo, CELL).length() * 0.5 + 10.0, group });
         }
+        self.scene = std::cell::RefCell::new(Some(data));
+    }
+
+    /// Size of the baked scenery: vertices and triangles (before it is sent).
+    pub fn scene_size(&self) -> (usize, usize) {
+        self.scene.borrow().as_ref().map_or((0, 0), |d| (d.vertices.len(), d.indices.len() / 3))
     }
 
     /// The colour of the sky at the horizon (the fog fades into it).
@@ -422,23 +442,28 @@ impl World {
     /// Call with the 3D camera set and the batch flushed.
     pub fn draw_static(&self, glows: &mut Billboards, camera: &Camera3D) {
         let cam = camera.position;
-        fog_on(&self.fog(), cam);
-        for m in self.static_meshes.iter().chain(&self.far_meshes) {
-            draw_mesh(m);
-        }
+        let fog = self.fog();
+        let scenery = self.gpu.get_or_init(|| {
+            // sent once; the copy in memory is not needed any more
+            let data = self.scene.borrow_mut().take().unwrap_or_default();
+            GpuScenery::upload(&data)
+        });
         let aspect = screen_width() / screen_height().max(1.0);
         let half_fov = ((camera.fovy * 0.5).tan() * aspect).atan() + VIEW_MARGIN;
         let look = camera.target - cam;
         let reach = self.view * 1.25;
+        let mut visible = vec![false; self.always + self.chunks.len() + self.cells.len()];
+        visible[..self.always].fill(true);
         let mut shown = 0;
         for c in self.chunks.iter().chain(&self.cells) {
             if in_view(cam, look, half_fov, c.center, c.radius, reach) {
                 shown += 1;
-                for m in &c.meshes {
-                    draw_mesh(m);
-                }
+                visible[c.group] = true;
             }
         }
+        draw_scenery(scenery, camera, &fog, |g| visible.get(g).copied().unwrap_or(false));
+        // the cars and the rest go on in the fog
+        fog_on(&fog, cam);
         self.drawn.set((shown, self.chunks.len() + self.cells.len()));
         if self.map.night {
             for (p, s) in &self.stars {

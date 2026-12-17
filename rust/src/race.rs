@@ -1363,8 +1363,15 @@ impl Race {
     pub fn draw(&self, b: &mut Batch, glows: &mut Billboards, sprite: &Texture2D) {
         b.light = self.world.light;
         set_camera(&self.camera);
-        self.world.draw_sky(b, self.camera.position);
-        self.world.draw_static(glows, &self.camera);
+        {
+            let _t = crate::bench::step("ciel");
+            self.world.draw_sky(b, self.camera.position);
+        }
+        {
+            let _t = crate::bench::step("décor");
+            self.world.draw_static(glows, &self.camera);
+        }
+        let cars_step = crate::bench::step("voitures");
         for (quad, a) in &self.skids {
             b.quad(*quad, Color::new(0.05, 0.05, 0.06, 0.5 * a));
         }
@@ -1380,6 +1387,8 @@ impl Race {
             let pose = CarPose { interior: inside == Some(i), ..e.pose() };
             draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.setup.livery, &pose, night);
         }
+        drop(cars_step);
+        let _rest = crate::bench::step("reste 3D");
         // braking hint: a band across the road where braking must start
         if self.opts.markers && self.replay.is_none() {
             if let (Some(h), Some(p)) = (self.corner_hint(), self.player) {

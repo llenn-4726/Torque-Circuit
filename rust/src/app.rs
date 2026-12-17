@@ -2098,6 +2098,7 @@ impl App {
         }
         // offline races stop while paused; online the world keeps going
         if !self.paused || online {
+            let _t = crate::bench::step("physique");
             race.update(dt, input);
         } else {
             race.events.clear();
@@ -2162,6 +2163,7 @@ impl App {
         }
 
         race.draw(&mut self.batch, &mut self.glows, &self.sprite);
+        let _hud = crate::bench::step("HUD");
         let record_time = self.profile.record(&self.record_key);
         match race.cinematic() {
             Some(t) if !self.paused => self.hud.draw_film(race, t),
@@ -2740,6 +2742,29 @@ impl App {
                 self.go(Screen::Results);
             }
         }
+    }
+
+    // ================================================================ benchmark
+
+    /// TORQUE_BENCH: a race on circuit `map` with the AI driving, chase camera;
+    /// returns the size of its scenery (vertices, triangles).
+    pub fn bench_race(&mut self, map: usize) -> (usize, usize) {
+        self.autopilot.get_or_insert_with(|| AiDriver::new(0.95, 0.0));
+        self.solo = SoloSetup { kind: RACE, map, trace: 0, width: 0, rolling: false, opponents: 5, weather: 0, ..self.solo };
+        self.start_solo();
+        if let Some(r) = self.race.as_mut() {
+            r.cam_mode = 0;
+        }
+        self.race.as_ref().map_or((0, 0), |r| r.world.scene_size())
+    }
+
+    /// TORQUE_BENCH: car `car` on the garage turntable.
+    pub fn bench_garage(&mut self, car: usize) {
+        if self.screen != Screen::Garage {
+            self.race = None;
+            self.go(Screen::Garage);
+        }
+        self.garage_car = car;
     }
 
     // ================================================================ screenshots

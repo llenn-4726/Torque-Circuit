@@ -72,7 +72,7 @@ impl Light {
 
 /// Distance fog: the world fades into the horizon colour from `start` to
 /// `end` metres, up to `max` (far mountains stay as hazy outlines).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Fog {
     pub color: Color,
     pub start: f32,

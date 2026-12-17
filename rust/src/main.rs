@@ -8,8 +8,10 @@
 mod ai;
 mod app;
 mod audio;
+mod bench;
 mod cars;
 mod gfx;
+mod gpu;
 mod hud;
 mod input;
 mod maps;
@@ -35,9 +37,15 @@ fn window_conf() -> Conf {
         fullscreen: p.settings.fullscreen,
         sample_count: if p.settings.quality >= 1 { 4 } else { 1 },
         window_resizable: true,
-        platform: miniquad::conf::Platform { swap_interval: Some(1), ..Default::default() },
+        // the benchmark runs without vsync, to see how fast a frame really is
+        platform: miniquad::conf::Platform { swap_interval: Some(if bench_seconds().is_some() { 0 } else { 1 }), ..Default::default() },
         ..Default::default()
     }
+}
+
+/// TORQUE_BENCH=seconds: frame times of a race on every circuit and of the garage.
+fn bench_seconds() -> Option<f32> {
+    std::env::var("TORQUE_BENCH").ok().map(|v| v.parse().unwrap_or(10.0))
 }
 
 #[macroquad::main(window_conf)]
@@ -51,10 +59,17 @@ async fn main() {
     if shot.is_some() {
         app.autopilot = Some(ai::AiDriver::new(0.95, 0.0));
     }
+    let mut bench = bench_seconds().map(bench::Bench::new);
     let mut frame = 0u32;
     loop {
+        let start = std::time::Instant::now();
         app.frame();
         opaque.apply();
+        if let Some(b) = bench.as_mut() {
+            if b.tick(&mut app, start.elapsed()) {
+                break;
+            }
+        }
         if let Some(prefix) = &shot {
             match app.script(frame) {
                 Some("end") => break,
