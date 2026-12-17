@@ -1,9 +1,13 @@
 //! The 3D world of a map: ground, road, kerbs, guard rails, scenery (baked
 //! once into static meshes), the start gantry, and the car models.
 
-use crate::cars::{paint, wheel_layout, CarModel, CarSpec, Livery, Role, Station, LIGHTS, PAINTS, RIM_COLORS};
+use crate::carmesh::build_car;
+use crate::cars::{paint, wheel_layout, CarSpec, Livery, LIGHTS, PAINTS};
 use crate::gfx::{fog_off, fog_on, rgb, rgba, to3, with_alpha, Batch, Billboards, Fog, Light};
-use crate::gpu::{draw_scenery, SceneData, Scenery as GpuScenery};
+use crate::gpu::{draw_scenery, CarDraw, Env, GpuMesh, Lamps, SceneData, Scenery as GpuScenery};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use crate::maps::{MapSpec, Scenery};
 use crate::track::{generate_props, Layout, Prop, PropKind, Rng, Track, TrackPos, CHECKPOINTS};
 use macroquad::prelude::*;
@@ -412,6 +416,26 @@ impl World {
         Fog { color: self.horizon(), start: view * 0.3, end: view, max: max + (0.97 - max) * self.overcast }
     }
 
+    /// The light the cars are drawn with on this map.
+    pub fn car_view(&self, camera: &Camera3D) -> CarView {
+        let l = &self.light;
+        let ground = rgb(self.map.ground.0);
+        let k = if self.map.night { 0.25 } else { 0.55 + 0.4 * l.sun };
+        let env = Env {
+            sun_dir: l.dir,
+            sun: l.sun,
+            sun_color: l.color,
+            ambient: l.ambient,
+            sky_up: l.sky,
+            sky_down: l.ground,
+            env_top: self.sky_top(),
+            env_horizon: self.horizon(),
+            env_ground: Color::new(ground.r * k, ground.g * k, ground.b * k, 1.0),
+            fog: self.fog(),
+        };
+        CarView::new(camera, env)
+    }
+
     /// Sky: a gradient dome around the camera, drawn first in the 3D pass
     /// (a 2D gradient would fill the depth buffer and hide the world).
     pub fn draw_sky(&self, b: &mut Batch, cam: Vec3) {
@@ -771,283 +795,6 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
     }
 }
 
-/// The colours a livery gives: body, secondary, headlights.
-struct Palette {
-    body: Color,
-    second: Color,
-    head: Color,
-}
-
-impl Palette {
-    fn new(paint_index: usize, livery: &Livery) -> Palette {
-        let (pr, pg, pb) = paint(paint_index);
-        let body = Color::from_rgba(pr, pg, pb, 255);
-        let second = if livery.paint2 == 0 {
-            // a lighter or darker shade of the paint, so it always shows
-            let lum = body.r * 0.3 + body.g * 0.55 + body.b * 0.15;
-            if lum > 0.55 { Color::new(0.1, 0.1, 0.12, 1.0) } else { Color::new(0.95, 0.95, 0.95, 1.0) }
-        } else {
-            let (r, g, b) = PAINTS[(livery.paint2 - 1) % PAINTS.len()];
-            Color::from_rgba(r, g, b, 255)
-        };
-        let (r, g, b) = LIGHTS[livery.lights % LIGHTS.len()].1;
-        Palette { body, second, head: Color::from_rgba(r, g, b, 255) }
-    }
-}
-
-fn role_color(role: Role, pal: &Palette, braking: bool, night: bool) -> (Color, bool) {
-    match role {
-        Role::Paint => (pal.body, false),
-        Role::Dark => (Color::new(0.09, 0.09, 0.11, 1.0), false),
-        Role::Glass => (Color::new(0.12, 0.17, 0.24, 1.0), false),
-        Role::Chrome => (Color::new(0.80, 0.82, 0.86, 1.0), false),
-        Role::Stripe => (pal.second, false),
-        // the lamp's colour, a little paler by day
-        Role::Head => {
-            let h = pal.head;
-            if night { (h, true) } else { (Color::new(0.35 + 0.6 * h.r, 0.35 + 0.6 * h.g, 0.35 + 0.6 * h.b, 1.0), false) }
-        }
-        Role::Tail => {
-            if braking {
-                (Color::new(1.0, 0.1, 0.1, 1.0), true)
-            } else if night {
-                (Color::new(0.75, 0.05, 0.05, 1.0), true)
-            } else {
-                (Color::new(0.5, 0.06, 0.06, 1.0), false)
-            }
-        }
-    }
-}
-
-/// Draws a car model with its paint, wheels, shadow and (at night) headlights.
-/// Colours of a lofted shape: sides below and above the shoulder, the top
-/// where it is flat or steep (a windscreen), the end caps and the underside.
-struct LoftStyle {
-    lower: Color,
-    upper: Color,
-    flat: Color,
-    steep: Color,
-    cap: Option<Color>,
-    under: Option<Color>,
-    /// stripes on the flat parts of the top: offsets from the middle, colour
-    stripes: Option<((f32, f32), Color)>,
-    /// a band along the lower sides, from one fraction of their height to another
-    band: Option<((f32, f32), Color)>,
-    /// no top between these two z (front, back): the cabin seen from inside
-    open: Option<(f32, f32)>,
-}
-
-/// Normal of a quad from its diagonals, turned to the side of `hint`.
-fn face_normal(p: [Vec3; 4], hint: Vec3) -> Vec3 {
-    let n = (p[2] - p[0]).cross(p[3] - p[1]).normalize_or_zero();
-    if n == Vec3::ZERO {
-        hint
-    } else if n.dot(hint) < 0.0 {
-        -n
-    } else {
-        n
-    }
-}
-
-/// Smooth along the length unless the surface folds there.
-fn blend(a: Vec3, b: Vec3) -> Vec3 {
-    if a.dot(b) > 0.85 {
-        (a + b).normalize_or_zero()
-    } else {
-        b
-    }
-}
-
-/// A surface lofted through cross-sections (front to back), mirrored left and
-/// right: smooth along the car, creased at the sill, the shoulder and the top edge.
-fn loft(b: &mut Batch, m: &Mat4, st: &[Station], style: &LoftStyle) {
-    let n = st.len();
-    if n < 2 {
-        return;
-    }
-    let light = b.light;
-    let p = |k: usize, j: usize, side: f32| vec3(side * st[k].w[j], st[k].y[j], st[k].z);
-    let lit = |c: Color, nrm: Vec3| light.shade(c, m.transform_vector3(nrm).normalize_or_zero());
-    let tp = |v: Vec3| m.transform_point3(v);
-    // face normals on the left side (x > 0), per segment: lower, upper, top, under
-    let hints = [vec3(1.0, 0.0, 0.0), vec3(1.0, 1.0, 0.0), Vec3::Y, Vec3::NEG_Y];
-    let mut normals = vec![[Vec3::ZERO; 4]; n - 1];
-    for k in 0..n - 1 {
-        let quads = [
-            [p(k, 0, 1.0), p(k + 1, 0, 1.0), p(k + 1, 1, 1.0), p(k, 1, 1.0)],
-            [p(k, 1, 1.0), p(k + 1, 1, 1.0), p(k + 1, 2, 1.0), p(k, 2, 1.0)],
-            [p(k, 2, 1.0), p(k, 2, -1.0), p(k + 1, 2, -1.0), p(k + 1, 2, 1.0)],
-            [p(k, 0, 1.0), p(k, 0, -1.0), p(k + 1, 0, -1.0), p(k + 1, 0, 1.0)],
-        ];
-        for t in 0..4 {
-            normals[k][t] = face_normal(quads[t], hints[t]);
-        }
-    }
-    let mirror = |v: Vec3| vec3(-v.x, v.y, v.z);
-    for k in 0..n - 1 {
-        // corner normals: blended with the segment before (front corners) and after (back corners)
-        let front = |t: usize| if k > 0 { blend(normals[k - 1][t], normals[k][t]) } else { normals[k][t] };
-        let back = |t: usize| if k + 2 < n { blend(normals[k + 1][t], normals[k][t]) } else { normals[k][t] };
-        for side in [1.0f32, -1.0] {
-            let fix = |v: Vec3| if side > 0.0 { v } else { mirror(v) };
-            for (t, c, j0) in [(0usize, style.lower, 0usize), (1, style.upper, 1)] {
-                let (nf, nb) = (fix(front(t)), fix(back(t)));
-                // the lower side in up to three pieces when it carries a band
-                let pieces: Vec<(f32, f32, Color)> = match style.band {
-                    Some(((f0, f1), bc)) if t == 0 => vec![(0.0, f0, c), (f0, f1, bc), (f1, 1.0, c)],
-                    _ => vec![(0.0, 1.0, c)],
-                };
-                for (u0, u1, pc) in pieces {
-                    let at = |kk: usize, u: f32| p(kk, j0, side).lerp(p(kk, j0 + 1, side), u);
-                    b.quad_colors([tp(at(k, u0)), tp(at(k + 1, u0)), tp(at(k + 1, u1)), tp(at(k, u1))], [lit(pc, nf), lit(pc, nb), lit(pc, nb), lit(pc, nf)]);
-                }
-            }
-        }
-        if let Some(u) = style.under {
-            let cu = lit(u, Vec3::NEG_Y);
-            b.quad([tp(p(k, 0, 1.0)), tp(p(k, 0, -1.0)), tp(p(k + 1, 0, -1.0)), tp(p(k + 1, 0, 1.0))], cu);
-        }
-        // the top, in strips across when it carries stripes
-        let mid_z = (st[k].z + st[k + 1].z) * 0.5;
-        if style.open.is_some_and(|(front, back)| mid_z < front && mid_z > back) {
-            continue;
-        }
-        let steep = (st[k + 1].y[2] - st[k].y[2]).abs() > (st[k].z - st[k + 1].z) * 0.35;
-        let c = if steep { style.steep } else { style.flat };
-        let (nf, nb) = (front(2), back(2));
-        let mut cuts: Vec<(f32, Color)> = Vec::new();
-        match style.stripes {
-            Some(((s0, s1), sc)) if !steep => {
-                for x in [s1, s0, -s0, -s1] {
-                    cuts.push((x, Color::new(0.0, 0.0, 0.0, 0.0)));
-                }
-                // colours of the strips from the left edge: paint, stripe, paint, stripe, paint
-                let colours = [c, sc, c, sc, c];
-                let mut edges = vec![None];
-                edges.extend(cuts.iter().map(|(x, _)| Some(*x)));
-                edges.push(None);
-                for i in 0..5 {
-                    let xa = |s: &Station| edges[i].unwrap_or(s.w[2]);
-                    let xb = |s: &Station| edges[i + 1].unwrap_or(-s.w[2]);
-                    let (a, z) = (&st[k], &st[k + 1]);
-                    let cc = colours[i];
-                    b.quad_colors(
-                        [
-                            tp(vec3(xa(a), a.y[2], a.z)),
-                            tp(vec3(xb(a), a.y[2], a.z)),
-                            tp(vec3(xb(z), z.y[2], z.z)),
-                            tp(vec3(xa(z), z.y[2], z.z)),
-                        ],
-                        [lit(cc, nf), lit(cc, nf), lit(cc, nb), lit(cc, nb)],
-                    );
-                }
-            }
-            _ => b.quad_colors(
-                [tp(p(k, 2, 1.0)), tp(p(k, 2, -1.0)), tp(p(k + 1, 2, -1.0)), tp(p(k + 1, 2, 1.0))],
-                [lit(c, nf), lit(c, nf), lit(c, nb), lit(c, nb)],
-            ),
-        }
-    }
-    // the ends
-    if let Some(c) = style.cap {
-        for (k, dir) in [(0usize, 1.0f32), (n - 1, -1.0)] {
-            if st[k].y[2] - st[k].y[0] < 0.02 {
-                continue;
-            }
-            let ring = [p(k, 2, 1.0), p(k, 1, 1.0), p(k, 0, 1.0), p(k, 0, -1.0), p(k, 1, -1.0), p(k, 2, -1.0)];
-            let mid = ring.iter().copied().sum::<Vec3>() / 6.0;
-            let col = lit(c, vec3(0.0, 0.0, dir));
-            for i in 0..6 {
-                b.tri([tp(mid), tp(ring[i]), tp(ring[(i + 1) % 6])], col);
-            }
-        }
-    }
-}
-
-/// A thin band on a lofted side at `z` (a door cut, a pillar), between two of its points.
-fn side_band(b: &mut Batch, m: &Mat4, s: &Station, j0: usize, j1: usize, half: f32, out: f32, c: Color) {
-    for side in [1.0f32, -1.0] {
-        let at = |j: usize, dz: f32| m.transform_point3(vec3(side * (s.w[j] + out), s.y[j], s.z + dz));
-        b.quad([at(j0, -half), at(j0, half), at(j1, half), at(j1, -half)], c);
-    }
-}
-
-/// The dark wheel well on the body side, and the lip around it.
-fn draw_arch(b: &mut Batch, m: &Mat4, model: &CarModel, wheel: Vec3, r: f32, lip: Color) {
-    let s = model.body_at(wheel.z);
-    let side = wheel.x.signum();
-    let x = side * (s.w[0].max(s.w[1]) + 0.01);
-    let big = r + 0.07;
-    let start = ((s.y[0] - wheel.y) / big).clamp(-1.0, 1.0).asin();
-    let steps = 12;
-    let at = |rad: f32, a: f32| m.transform_point3(vec3(x, wheel.y + rad * a.sin(), wheel.z + rad * a.cos()));
-    let center = m.transform_point3(vec3(x, wheel.y, wheel.z));
-    let well = Color::new(0.025, 0.025, 0.03, 1.0);
-    let (lw, lip_x) = (model.lip.1, x + side * 0.004);
-    let lip_at = |rad: f32, a: f32| m.transform_point3(vec3(lip_x, wheel.y + rad * a.sin(), wheel.z + rad * a.cos()));
-    let lip_lit = b.light.shade(lip, m.transform_vector3(vec3(side, 0.25, 0.0)).normalize());
-    for i in 0..steps {
-        let a0 = start + (PI - 2.0 * start) * i as f32 / steps as f32;
-        let a1 = start + (PI - 2.0 * start) * (i + 1) as f32 / steps as f32;
-        b.tri([center, at(big, a0), at(big, a1)], well);
-        b.quad([lip_at(big, a0), lip_at(big, a1), lip_at(big + lw, a1), lip_at(big + lw, a0)], lip_lit);
-    }
-    b.tri([center, at(big, PI - start), at(big, start)], well);
-}
-
-/// One wheel: tyre, a dark rim well, spokes, hub, and the brake calliper (it
-/// does not turn: `hub` has the steering but not the spin). Local y is the
-/// axle; `outer` is the sign of y on the outer face.
-#[allow(clippy::too_many_arguments)]
-fn draw_wheel(b: &mut Batch, m: &Mat4, hub: &Mat4, r: f32, ww: f32, outer: f32, rim_style: RimStyle, rim: Color, caliper: bool) {
-    let tyre = Color::new(0.07, 0.07, 0.08, 1.0);
-    b.cylinder(m, vec3(0.0, -ww * 0.5, 0.0), r, r, ww, 14, tyre, true);
-    // a slab from d0 to d1 outside the tyre face
-    let face = outer * ww * 0.5;
-    let slab = |d0: f32, d1: f32| (face + outer * d0).min(face + outer * d1);
-    let rr = r * 0.68;
-    b.cylinder(m, vec3(0.0, slab(0.0, 0.006), 0.0), rr, rr, 0.006, 12, Color::new(0.05, 0.05, 0.06, 1.0), true);
-    b.cylinder(m, vec3(0.0, slab(-0.01, 0.012), 0.0), rr + 0.015, rr + 0.015, 0.022, 14, rim, false);
-    if caliper && !rim_style.dish {
-        let c = Color::new(0.75, 0.1, 0.08, 1.0);
-        b.cube(hub, vec3(rr * 0.55, face + outer * 0.003, -rr * 0.42), vec3(0.11, 0.012, 0.15), c, false);
-    }
-    if rim_style.dish {
-        // a solid gravel wheel: a flat face with a ring of small dark holes
-        b.cylinder(m, vec3(0.0, slab(0.004, 0.012), 0.0), rr, rr, 0.008, 14, rim, true);
-        for k in 0..6 {
-            let ms = *m * Mat4::from_rotation_y(k as f32 / 6.0 * TAU);
-            b.cube(&ms, vec3(0.0, face + outer * 0.014, rr * 0.62), vec3(0.05, 0.004, 0.07), Color::new(0.04, 0.04, 0.05, 1.0), false);
-        }
-    } else {
-        let width = if rim_style.spokes > 7 { 0.035 } else { 0.06 };
-        for k in 0..rim_style.spokes {
-            let a = k as f32 / rim_style.spokes as f32 * TAU;
-            let ms = *m * Mat4::from_rotation_y(a);
-            b.cube(&ms, vec3(0.0, face + outer * 0.012, rr * 0.5), vec3(width, 0.014, rr * 0.92), rim, false);
-        }
-    }
-    b.cylinder(m, vec3(0.0, slab(0.0, 0.03), 0.0), 0.06, 0.05, 0.03, 8, rim, true);
-}
-
-/// How the rims are drawn: spokes, or a solid face.
-#[derive(Clone, Copy)]
-struct RimStyle {
-    spokes: usize,
-    dish: bool,
-}
-
-impl RimStyle {
-    fn new(model: &CarModel, rims: usize) -> RimStyle {
-        match rims {
-            1 => RimStyle { spokes: 5, dish: false },
-            2 => RimStyle { spokes: 10, dish: false },
-            3 => RimStyle { spokes: 0, dish: true },
-            _ => RimStyle { spokes: model.spokes, dish: model.dish },
-        }
-    }
-}
-
 /// The car on the ground, leaning with it.
 fn base_matrix(pose: &CarPose) -> Mat4 {
     Mat4::from_translation(to3(pose.pos, pose.y)) * Mat4::from_rotation_y(pose.heading) * Mat4::from_rotation_x(pose.ground_pitch) * Mat4::from_rotation_z(pose.ground_roll)
@@ -1103,7 +850,7 @@ const WHEEL_RATIO: f32 = 5.0;
 /// The inside of the cabin as the driver sees it: dashboard, pillars, roof,
 /// a roll cage, the steering wheel turning with the front wheels, and the
 /// driver's arms and gloves on it.
-fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, pal: &Palette, steer: f32) {
+fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, steer: f32) {
     let k = Cockpit::of(spec);
     let [(z0, y0, w0), (z1, y1, w1)] = k.screen;
     let (ys, ws) = k.sill;
@@ -1158,7 +905,7 @@ fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, pal: &Palette, stee
     limb(b, body, k.wheel + vec3(0.0, -0.02, 0.03), col_end, 0.06, dash_c);
     // arms: hands at ten to two, following the wheel up to a quarter turn
     let hands = wheel_frame(turn.clamp(-1.5, 1.5));
-    let suit = Color::new(0.15 + pal.body.r * 0.45, 0.15 + pal.body.g * 0.45, 0.15 + pal.body.b * 0.45, 1.0);
+    let suit = Color::new(0.15 + paint_c.r * 0.45, 0.15 + paint_c.g * 0.45, 0.15 + paint_c.b * 0.45, 1.0);
     let glove = Color::new(0.08, 0.08, 0.09, 1.0);
     for side in [1.0f32, -1.0] {
         let a = FRAC_PI_2 + side * 1.0;
@@ -1172,102 +919,155 @@ fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, pal: &Palette, stee
     }
 }
 
-pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, spec: &CarSpec, paint_index: usize, livery: &Livery, pose: &CarPose, night: bool) {
+/// What the cars are drawn with: the camera, and the light around them.
+pub struct CarView {
+    /// projection and view of the camera, and where it is
+    pub mvp: Mat4,
+    pub eye: Vec3,
+    pub env: Env,
+}
+
+impl CarView {
+    pub fn new(camera: &Camera3D, env: Env) -> CarView {
+        CarView { mvp: camera.matrix(), eye: camera.position, env }
+    }
+}
+
+/// A car's look on the graphics card.
+struct Look {
+    body: GpuMesh,
+    wheel: GpuMesh,
+    caliper: GpuMesh,
+    heads: Vec<Vec3>,
+    tails: Vec<Vec3>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LookKey {
+    car: &'static str,
+    paint: usize,
+    livery: Livery,
+    coarse: bool,
+    interior: bool,
+}
+
+thread_local! {
+    /// the looks built so far (a few dozen at most: cleared when full)
+    static LOOKS: RefCell<HashMap<LookKey, Rc<Look>>> = RefCell::new(HashMap::new());
+}
+
+fn look(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: bool, coarse: bool) -> Rc<Look> {
+    let key = LookKey { car: spec.name, paint: paint_index % PAINTS.len(), livery: livery.sanitized(), coarse: coarse && !interior, interior };
+    LOOKS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(l) = map.get(&key) {
+            return l.clone();
+        }
+        if map.len() >= 40 {
+            map.clear();
+        }
+        let d = build_car(spec, key.paint, &key.livery, interior, key.coarse);
+        let l = Rc::new(Look {
+            body: GpuMesh::new(&d.body.v, &d.body.i),
+            wheel: GpuMesh::new(&d.wheel.v, &d.wheel.i),
+            caliper: GpuMesh::new(&d.caliper.v, &d.caliper.i),
+            heads: d.heads,
+            tails: d.tails,
+        });
+        map.insert(key, l.clone());
+        l
+    })
+}
+
+/// Beyond this distance (m) a car is drawn with its lighter look.
+const FAR_LOOK: f32 = 24.0;
+
+/// Whether a sphere is at least partly inside the camera's view.
+fn sphere_in_view(mvp: &Mat4, c: Vec3, r: f32) -> bool {
+    let w = mvp.row(3);
+    (0..3).all(|i| {
+        let row = mvp.row(i);
+        [w + row, w - row].iter().all(|p| {
+            let len = p.truncate().length().max(1e-6);
+            (p.truncate().dot(c) + p.w) / len > -r
+        })
+    })
+}
+
+/// A soft shadow under the car: dark in the middle, fading out past its edges.
+fn soft_shadow(b: &mut Batch, base: &Mat4, half_w: f32, half_len: f32) {
+    let at = |x: f32, z: f32| base.transform_point3(vec3(x, 0.035, z));
+    let dark = Color::new(0.0, 0.0, 0.0, 0.5);
+    let clear = Color::new(0.0, 0.0, 0.0, 0.0);
+    let inner = [(half_w * 0.78, half_len * 0.86), (-half_w * 0.78, half_len * 0.86), (-half_w * 0.78, -half_len * 0.86), (half_w * 0.78, -half_len * 0.86)];
+    let outer = [(half_w + 0.28, half_len + 0.32), (-half_w - 0.28, half_len + 0.32), (-half_w - 0.28, -half_len - 0.32), (half_w + 0.28, -half_len - 0.32)];
+    let p = |c: (f32, f32)| at(c.0, c.1);
+    b.quad_colors([p(inner[0]), p(inner[1]), p(inner[2]), p(inner[3])], [dark; 4]);
+    for k in 0..4 {
+        let n = (k + 1) % 4;
+        b.quad_colors([p(inner[k]), p(outer[k]), p(outer[n]), p(inner[n])], [dark, clear, clear, dark]);
+    }
+}
+
+pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, view: &CarView, spec: &CarSpec, paint_index: usize, livery: &Livery, pose: &CarPose, night: bool) {
     let model = spec.model;
     // the car stands on the ground and leans with it; local x is left, z forward
     let base = base_matrix(pose);
     let f = vec2(pose.heading.sin(), pose.heading.cos());
-    let half_len = model.half_length() + 0.1;
-    let half_w = model.half_width() + 0.14;
-    let local = |x: f32, y: f32, z: f32| base.transform_point3(vec3(x, y, z));
-
-    // contact shadow
-    b.quad([local(half_w, 0.04, half_len), local(-half_w, 0.04, half_len), local(-half_w, 0.04, -half_len), local(half_w, 0.04, -half_len)], Color::new(0.0, 0.0, 0.0, 0.38));
-
-    let pal = Palette::new(paint_index, livery);
+    let half_len = model.half_length();
+    let half_w = model.half_width();
+    soft_shadow(b, &base, half_w, half_len);
+    let (pr, pg, pb) = paint(paint_index);
+    let paint_c = Color::from_rgba(pr, pg, pb, 255);
+    let (hr, hg, hb) = LIGHTS[livery.lights % LIGHTS.len()].1;
+    let head = Color::from_rgba(hr, hg, hb, 255);
     // headlight beams on the road
     if night {
-        let beam = |a: f32| Color::new(pal.head.r, pal.head.g, pal.head.b, a);
+        let local = |x: f32, y: f32, z: f32| base.transform_point3(vec3(x, y, z));
+        let beam = |a: f32| Color::new(head.r, head.g, head.b, a);
         for side in [-1.0f32, 1.0] {
             let x = side * 3.6;
             b.tri_colors([local(side * 0.6, 0.035, half_len), local(x + 5.5, 0.035, half_len + 26.0), local(x - 5.5, 0.035, half_len + 26.0)], [beam(0.30), beam(0.0), beam(0.0)]);
         }
     }
-
-    let colour = |role: Role| role_color(role, &pal, pose.braking, night).0;
-    let rim = match RIM_COLORS[livery.rim_color % RIM_COLORS.len()] {
-        (_, Some((r, g, b))) => Color::from_rgba(r, g, b, 255),
-        _ if livery.rim_color == RIM_COLORS.len() - 1 => pal.body,
-        _ => colour(model.rim),
-    };
-    let rim_style = RimStyle::new(model, livery.rims);
-
-    // wheels (they do not roll with the body)
-    let r = spec.wheel_radius;
-    for (i, w) in wheel_layout(spec).iter().enumerate() {
-        let steer = if i < 2 { pose.steer } else { 0.0 };
-        let hub = base * Mat4::from_translation(*w) * Mat4::from_rotation_y(steer) * Mat4::from_rotation_z(FRAC_PI_2);
-        let m = base * Mat4::from_translation(*w) * Mat4::from_rotation_y(steer) * Mat4::from_rotation_x(pose.wheel_spin) * Mat4::from_rotation_z(FRAC_PI_2);
-        // Rz(90°) maps local +y to model -x: the outer face of a left wheel is at -y
-        let outer = if w.x > 0.0 { -1.0 } else { 1.0 };
-        draw_wheel(b, &m, &hub, r, spec.wheel_width, outer, rim_style, rim, model.caliper);
+    b.flush();
+    // nothing more to draw when the car is out of sight
+    let centre = base.transform_point3(vec3(0.0, 0.7, 0.0));
+    if !pose.interior && !sphere_in_view(&view.mvp, centre, half_len + 0.6) {
+        return;
     }
-
-    // body, rolled and pitched around a pivot at axle height
+    let far = centre.distance(view.eye) > FAR_LOOK;
+    let look = look(spec, paint_index, livery, pose.interior, far);
     let body = body_matrix(spec, pose);
-    let paint_c = colour(Role::Paint);
-    let glass = colour(Role::Glass);
-    let dark = colour(Role::Dark);
-    for w in wheel_layout(spec) {
-        draw_arch(b, &body, model, w, r, colour(model.lip.0));
+    let lamps = Lamps { head: if night { 1.0 } else { 0.0 }, tail: if night { 0.55 } else { 0.0 }, brake: if pose.braking { 1.0 } else { 0.0 }, head_color: head };
+    if let Some(mut d) = CarDraw::begin(&view.mvp, view.eye, &view.env, &lamps, b.fade) {
+        d.part(&look.body, &body);
+        // wheels: they do not roll with the body; the right ones are mirrored
+        for (i, w) in wheel_layout(spec).iter().enumerate() {
+            let steer = if i < 2 { pose.steer } else { 0.0 };
+            let side = if w.x > 0.0 { Mat4::IDENTITY } else { Mat4::from_scale(vec3(-1.0, 1.0, 1.0)) };
+            let hub = base * Mat4::from_translation(*w) * Mat4::from_rotation_y(steer);
+            d.part(&look.wheel, &(hub * Mat4::from_rotation_x(pose.wheel_spin) * side));
+            d.part(&look.caliper, &(hub * side));
+        }
+        if let Some((c, sr)) = model.spare {
+            let m = body * Mat4::from_translation(Vec3::from(c)) * Mat4::from_rotation_y(FRAC_PI_2) * Mat4::from_scale(Vec3::splat(sr / spec.wheel_radius));
+            d.part(&look.wheel, &m);
+        }
     }
-    // the design: where the secondary paint goes (stripes, roof, a band along the sides)
-    let second = colour(Role::Stripe);
-    let own = model.stripes.map(|s| (s, second));
-    let wide = Some((model.stripes.map_or((0.1, 0.28), |s| s), second));
-    let open = pose.interior.then(|| (model.cabin[0].z + 0.05, model.cabin[model.cabin.len() - 1].z));
-    let (stripes, roof, band) = match livery.design {
-        1 => (None, paint_c, None),
-        2 => (wide, paint_c, None),
-        3 => (None, second, Some(((0.0, 0.3), second))),
-        4 => (wide, second, Some(((0.38, 0.68), second))),
-        _ => (own, paint_c, None),
-    };
-    loft(b, &body, model.body, &LoftStyle { lower: paint_c, upper: paint_c, flat: paint_c, steep: paint_c, cap: Some(paint_c), under: Some(dark), stripes, band, open });
-    let roof_stripes = if livery.design >= 3 { None } else { stripes };
     if pose.interior {
-        draw_interior(b, &body, spec, &pal, pose.steer);
-    } else {
-        loft(b, &body, model.cabin, &LoftStyle { lower: glass, upper: roof, flat: roof, steep: glass, cap: Some(glass), under: None, stripes: roof_stripes, band: None, open: None });
-    }
-    let seam = Color::new(0.04, 0.04, 0.05, 1.0);
-    for &z in model.seams {
-        side_band(b, &body, &model.body_at(z), 0, 1, 0.006, 0.004, seam);
-    }
-    let pillar_c = if model.pillar == Role::Paint { roof } else { colour(model.pillar) };
-    let pillar = b.light.shade(pillar_c, body.transform_vector3(Vec3::Y).normalize());
-    // from the driver's seat, no cabin and nothing on the roof
-    let roof_line = model.cabin[0].y[2] + 0.25;
-    for &z in model.pillars.iter().filter(|_| !pose.interior) {
-        side_band(b, &body, &model.cabin_at(z), 0, 1, 0.05, 0.006, pillar);
-    }
-    for mb in model.details.iter().filter(|d| !pose.interior || d.center[1] < roof_line) {
-        let (c, glow) = role_color(mb.role, &pal, pose.braking, night);
-        b.cube(&body, Vec3::from(mb.center), Vec3::from(mb.size), c, glow);
-    }
-    if let Some((c, sr)) = model.spare {
-        let m = body * Mat4::from_translation(Vec3::from(c)) * Mat4::from_rotation_x(FRAC_PI_2);
-        // Rx(90°) maps local +y to model +z: the outer face looks back, at -y
-        draw_wheel(b, &m, &m, sr, 0.24, -1.0, rim_style, rim, false);
+        draw_interior(b, &body, spec, paint_c, pose.steer);
     }
 
     if let Some(g) = glows {
-        for mb in model.details {
-            let center = body.transform_point3(Vec3::from(mb.center));
-            match mb.role {
-                Role::Head if night => g.push(center + to3(f, 0.0) * 0.2, 2.2, Color::new(pal.head.r, pal.head.g, pal.head.b, 0.85)),
-                Role::Tail if night || pose.braking => g.push(center - to3(f, 0.0) * 0.2, if pose.braking { 1.6 } else { 0.9 }, Color::new(1.0, 0.1, 0.08, 0.8)),
-                _ => {}
+        if night {
+            for h in &look.heads {
+                g.push(body.transform_point3(*h) + to3(f, 0.0) * 0.15, 2.0, Color::new(head.r, head.g, head.b, 0.8));
+            }
+        }
+        if night || pose.braking {
+            for t in &look.tails {
+                g.push(body.transform_point3(*t) - to3(f, 0.0) * 0.12, if pose.braking { 1.5 } else { 0.85 }, Color::new(1.0, 0.1, 0.08, 0.75));
             }
         }
     }

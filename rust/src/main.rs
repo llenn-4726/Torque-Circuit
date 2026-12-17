@@ -9,12 +9,14 @@ mod ai;
 mod app;
 mod audio;
 mod bench;
+mod carmesh;
 mod cars;
 mod gfx;
 mod gpu;
 mod hud;
 mod input;
 mod maps;
+mod models;
 mod net;
 mod physics;
 mod profile;
@@ -43,6 +45,36 @@ fn window_conf() -> Conf {
     }
 }
 
+/// Pictures of the car models in the studio, from six angles (the last two at night).
+async fn model_pictures(prefix: &str, opaque: &gfx::OpaqueAlpha) {
+    use std::f32::consts::PI;
+    let only: Option<usize> = std::env::var("TORQUE_MODELS_CAR").ok().and_then(|v| v.parse().ok());
+    let design: usize = std::env::var("TORQUE_MODELS_DESIGN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let views: [(&str, f32, f32, f32, bool, bool); 6] = [
+        ("avant", 0.62, 0.2, 6.2, false, false),
+        ("cote", PI * 0.5, 0.06, 6.6, false, false),
+        ("arriere", PI * 1.22, 0.22, 6.2, false, false),
+        ("dessus", -0.5, 0.75, 6.8, false, false),
+        ("nuit-avant", -0.55, 0.14, 6.4, true, false),
+        ("nuit-arriere", PI * 0.85, 0.16, 6.4, true, true),
+    ];
+    let mut batch = gfx::Batch::new(gfx::Light::studio());
+    for car in 0..cars::CAR_COUNT {
+        if only.is_some_and(|o| o != car) {
+            continue;
+        }
+        let spec = &cars::all_specs()[car];
+        let livery = cars::Livery { design, number: 7, ..Default::default() };
+        for (name, yaw, pitch, dist, night, braking) in views {
+            ui::draw_showroom(&mut batch, car, spec.default_paint, &livery, yaw, pitch, dist, night, braking);
+            opaque.apply();
+            let file = format!("{prefix}{}-{name}.png", spec.name.replace(' ', "_"));
+            get_screen_data().export_png(&file);
+            next_frame().await;
+        }
+    }
+}
+
 /// TORQUE_BENCH=seconds: frame times of a race on every circuit and of the garage.
 fn bench_seconds() -> Option<f32> {
     std::env::var("TORQUE_BENCH").ok().map(|v| v.parse().unwrap_or(10.0))
@@ -58,6 +90,13 @@ async fn main() {
     let shot = std::env::var("TORQUE_SHOT").ok();
     if shot.is_some() {
         app.autopilot = Some(ai::AiDriver::new(0.95, 0.0));
+    }
+    // TORQUE_MODELS=/some/prefix: every car from several angles, saved as
+    // pictures (TORQUE_MODELS_CAR=index for one car, TORQUE_MODELS_DESIGN=n)
+    if let Ok(prefix) = std::env::var("TORQUE_MODELS") {
+        model_pictures(&prefix, &opaque).await;
+        gpu::shutdown();
+        return;
     }
     let mut bench = bench_seconds().map(bench::Bench::new);
     let mut frame = 0u32;
@@ -83,4 +122,6 @@ async fn main() {
         frame += 1;
         next_frame().await;
     }
+    drop(app);
+    gpu::shutdown();
 }

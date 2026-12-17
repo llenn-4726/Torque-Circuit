@@ -1,5 +1,6 @@
 //! The cars, their upgrades, their 3D models (as data), their looks and their stats.
 
+use crate::models::{self, CarModel};
 use crate::physics::{Car, CarParams, Input, Surface};
 use serde::{Deserialize, Serialize};
 use macroquad::math::{vec2, vec3, Vec2, Vec3};
@@ -66,11 +67,13 @@ pub const RIM_COLORS: [(&str, Option<(u8, u8, u8)>); 7] = [
     ("Bronze", Some((150, 100, 55))),
     ("Couleur carrosserie", None),
 ];
+/// Highest race number.
+pub const MAX_NUMBER: u8 = 99;
 /// Headlight colours.
 pub const LIGHTS: [(&str, (u8, u8, u8)); 4] = [("Halogène", (255, 240, 205)), ("Xénon", (215, 232, 255)), ("Jaune", (255, 205, 80)), ("Bleuté", (170, 200, 255))];
 
 /// How a car looks besides its main paint: all indices, 0 is the car's own look.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[serde(default)]
 pub struct Livery {
     /// 0: a shade that shows on the paint, else `PAINTS[paint2 - 1]`
@@ -83,6 +86,8 @@ pub struct Livery {
     pub rim_color: usize,
     /// `LIGHTS`
     pub lights: usize,
+    /// race number on the doors, 0 for none
+    pub number: u8,
 }
 
 impl Livery {
@@ -94,123 +99,25 @@ impl Livery {
             rims: self.rims.min(RIM_STYLES.len() - 1),
             rim_color: self.rim_color.min(RIM_COLORS.len() - 1),
             lights: self.lights.min(LIGHTS.len() - 1),
+            number: self.number.min(MAX_NUMBER),
         }
     }
 
     /// A varied look for AI driver `k`.
     pub fn for_ai(k: usize) -> Livery {
-        Livery { paint2: [0, 7, 3, 0, 8, 1][k % 6], design: [0, 4, 2, 3, 0, 4][k % 6], rims: [0, 3, 1, 0, 2, 3][k % 6], rim_color: [0, 4, 2, 0, 3, 1][k % 6], lights: [0, 2, 1, 0, 2, 1][k % 6] }
+        Livery {
+            paint2: [0, 7, 3, 0, 8, 1][k % 6],
+            design: [0, 4, 2, 3, 0, 4][k % 6],
+            rims: [0, 3, 1, 0, 2, 3][k % 6],
+            rim_color: [0, 4, 2, 0, 3, 1][k % 6],
+            lights: [0, 2, 1, 0, 2, 1][k % 6],
+            number: [7, 12, 3, 21, 9, 44][k % 6],
+        }
     }
 
     pub fn secondary_name(&self) -> &'static str {
         if self.paint2 == 0 { "Auto (contraste)" } else { PAINT_NAMES[(self.paint2 - 1) % PAINTS.len()] }
     }
-}
-
-/// Which colour a model part takes.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Role {
-    Paint,
-    Dark,
-    Glass,
-    Chrome,
-    Stripe,
-    Head,
-    Tail,
-}
-
-/// One box of a car model, in car space (x = left, y = up, z = forward).
-pub struct ModelBox {
-    pub center: [f32; 3],
-    pub size: [f32; 3],
-    pub role: Role,
-}
-
-const fn b(center: [f32; 3], size: [f32; 3], role: Role) -> ModelBox {
-    ModelBox { center, size, role }
-}
-
-/// One cross-section of a lofted car shape, in car space: on each side three
-/// points, from the sill (0) by the shoulder (1) to the edge of the top (2);
-/// `y` heights, `w` half widths.
-#[derive(Clone, Copy, Debug)]
-pub struct Station {
-    pub z: f32,
-    pub y: [f32; 3],
-    pub w: [f32; 3],
-}
-
-const fn st(z: f32, y: [f32; 3], w: [f32; 3]) -> Station {
-    Station { z, y, w }
-}
-
-/// A car's look: a body and a cabin lofted through cross-sections (front to
-/// back), boxes for the lamps and the trim, and the wheel style. The
-/// proportions follow real cars of each class (no real model is copied).
-pub struct CarModel {
-    pub body: &'static [Station],
-    /// sides in glass up to the shoulder, then the roof rail; the top in glass where it is steep
-    pub cabin: &'static [Station],
-    pub details: &'static [ModelBox],
-    /// two stripes along the top: from this offset to that one on each side of the middle
-    pub stripes: Option<(f32, f32)>,
-    /// door cuts on the body sides (z)
-    pub seams: &'static [f32],
-    /// pillars across the side windows (z)
-    pub pillars: &'static [f32],
-    pub pillar: Role,
-    pub spokes: usize,
-    /// a solid wheel (gravel rally style) instead of spokes
-    pub dish: bool,
-    pub rim: Role,
-    /// red brake callipers behind the spokes
-    pub caliper: bool,
-    /// the lip around the wheel arches: colour and width
-    pub lip: (Role, f32),
-    /// a spare wheel on the tailgate: centre and radius
-    pub spare: Option<([f32; 3], f32)>,
-}
-
-impl CarModel {
-    /// The lofted section at `z` (clamped to the ends).
-    pub fn body_at(&self, z: f32) -> Station {
-        section_at(self.body, z)
-    }
-
-    pub fn cabin_at(&self, z: f32) -> Station {
-        section_at(self.cabin, z)
-    }
-
-    /// From the middle to the front or back end, whichever is further.
-    pub fn half_length(&self) -> f32 {
-        let body = self.body.iter().map(|s| s.z.abs()).fold(0.0, f32::max);
-        self.details.iter().map(|d| d.center[2].abs() + d.size[2] * 0.5).fold(body, f32::max)
-    }
-
-    pub fn half_width(&self) -> f32 {
-        self.body.iter().map(|s| s.w[0].max(s.w[1])).fold(0.0, f32::max)
-    }
-
-    /// Height of the top of the body (bonnet and boot), for the cameras.
-    pub fn deck(&self) -> f32 {
-        self.body.iter().map(|s| s.y[2]).fold(0.0, f32::max)
-    }
-}
-
-fn section_at(list: &[Station], z: f32) -> Station {
-    let first = list[0];
-    let last = list[list.len() - 1];
-    if z >= first.z {
-        return first;
-    }
-    if z <= last.z {
-        return last;
-    }
-    let k = list.iter().position(|s| s.z < z).unwrap_or(1).max(1);
-    let (a, c) = (list[k - 1], list[k]);
-    let t = (a.z - z) / (a.z - c.z);
-    let mix = |u: [f32; 3], v: [f32; 3]| [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, u[2] + (v[2] - u[2]) * t];
-    Station { z, y: mix(a.y, c.y), w: mix(a.w, c.w) }
 }
 
 pub struct CarSpec {
@@ -227,342 +134,6 @@ pub struct CarSpec {
     pub model: &'static CarModel,
 }
 
-const LYNX_BODY: &[Station] = &[
-    st(2.19, [0.22, 0.42, 0.52], [0.7, 0.74, 0.6]),
-    st(2.05, [0.17, 0.52, 0.62], [0.84, 0.86, 0.7]),
-    st(1.22, [0.17, 0.64, 0.72], [0.88, 0.9, 0.74]),
-    st(0.55, [0.17, 0.72, 0.8], [0.88, 0.89, 0.76]),
-    st(-0.6, [0.17, 0.76, 0.84], [0.88, 0.9, 0.76]),
-    st(-1.28, [0.18, 0.79, 0.88], [0.89, 0.91, 0.74]),
-    st(-1.95, [0.22, 0.78, 0.86], [0.86, 0.86, 0.7]),
-    st(-2.19, [0.28, 0.72, 0.82], [0.8, 0.8, 0.66]),
-];
-
-const LYNX_CABIN: &[Station] = &[
-    st(0.58, [0.8, 0.8, 0.8], [0.76, 0.74, 0.7]),
-    st(-0.2, [0.82, 1.21, 1.27], [0.8, 0.7, 0.62]),
-    st(-0.95, [0.84, 1.19, 1.25], [0.8, 0.7, 0.62]),
-    st(-1.85, [0.86, 0.86, 0.87], [0.72, 0.7, 0.66]),
-];
-
-const LYNX_DETAILS: &[ModelBox] = &[
-    b([0.55, 0.46, 2.18], [0.3, 0.08, 0.06], Role::Head),
-    b([-0.55, 0.46, 2.18], [0.3, 0.08, 0.06], Role::Head),
-    b([0.0, 0.3, 2.18], [0.9, 0.12, 0.06], Role::Dark),
-    b([0.0, 0.2, 2.12], [1.5, 0.04, 0.18], Role::Dark),
-    b([0.58, 0.66, -2.2], [0.36, 0.08, 0.05], Role::Tail),
-    b([-0.58, 0.66, -2.2], [0.36, 0.08, 0.05], Role::Tail),
-    b([0.0, 0.34, -2.18], [1.3, 0.12, 0.08], Role::Dark),
-    b([0.0, 0.5, -2.205], [0.42, 0.11, 0.03], Role::Chrome),
-    b([0.35, 0.3, -2.21], [0.1, 0.08, 0.1], Role::Chrome),
-    b([-0.35, 0.3, -2.21], [0.1, 0.08, 0.1], Role::Chrome),
-    b([0.0, 0.98, -1.98], [1.5, 0.04, 0.26], Role::Paint),
-    b([0.45, 0.92, -1.98], [0.04, 0.1, 0.1], Role::Dark),
-    b([-0.45, 0.92, -1.98], [0.04, 0.1, 0.1], Role::Dark),
-    b([0.92, 0.88, 0.45], [0.12, 0.08, 0.16], Role::Paint),
-    b([-0.92, 0.88, 0.45], [0.12, 0.08, 0.16], Role::Paint),
-    b([0.895, 0.21, -0.03], [0.04, 0.06, 1.7], Role::Dark),
-    b([-0.895, 0.21, -0.03], [0.04, 0.06, 1.7], Role::Dark),
-];
-
-const LYNX_MODEL: CarModel = CarModel {
-    body: LYNX_BODY,
-    cabin: LYNX_CABIN,
-    details: LYNX_DETAILS,
-    stripes: Some((0.12, 0.3)),
-    seams: &[0.5, -0.62],
-    pillars: &[],
-    pillar: Role::Paint,
-    spokes: 5,
-    dish: false,
-    rim: Role::Chrome,
-    caliper: true,
-    lip: (Role::Paint, 0.05),
-    spare: None,
-};
-
-const BISON_BODY: &[Station] = &[
-    st(2.4, [0.24, 0.52, 0.7], [0.88, 0.92, 0.8]),
-    st(2.25, [0.2, 0.7, 0.8], [0.94, 0.96, 0.84]),
-    st(1.3, [0.2, 0.76, 0.84], [0.95, 0.96, 0.84]),
-    st(0.25, [0.2, 0.8, 0.88], [0.95, 0.96, 0.85]),
-    st(-1.4, [0.21, 0.84, 0.92], [0.95, 0.97, 0.84]),
-    st(-2.2, [0.24, 0.84, 0.93], [0.93, 0.94, 0.82]),
-    st(-2.4, [0.3, 0.78, 0.9], [0.9, 0.9, 0.8]),
-];
-
-const BISON_CABIN: &[Station] = &[
-    st(0.25, [0.88, 0.88, 0.88], [0.84, 0.82, 0.8]),
-    st(-0.45, [0.9, 1.3, 1.37], [0.88, 0.8, 0.74]),
-    st(-1.3, [0.92, 1.3, 1.36], [0.88, 0.8, 0.74]),
-    st(-1.85, [0.93, 0.93, 0.94], [0.84, 0.82, 0.78]),
-];
-
-const BISON_DETAILS: &[ModelBox] = &[
-    b([0.0, 0.58, 2.41], [1.4, 0.22, 0.05], Role::Dark),
-    b([0.58, 0.6, 2.42], [0.16, 0.14, 0.04], Role::Head),
-    b([-0.58, 0.6, 2.42], [0.16, 0.14, 0.04], Role::Head),
-    b([0.76, 0.6, 2.42], [0.14, 0.13, 0.04], Role::Head),
-    b([-0.76, 0.6, 2.42], [0.14, 0.13, 0.04], Role::Head),
-    b([0.0, 0.36, 2.44], [1.86, 0.12, 0.1], Role::Chrome),
-    b([0.0, 0.4, -2.44], [1.86, 0.12, 0.1], Role::Chrome),
-    b([0.0, 0.9, 1.25], [0.56, 0.14, 0.9], Role::Dark),
-    b([0.0, 0.72, -2.42], [1.5, 0.1, 0.04], Role::Tail),
-    b([0.0, 0.95, -2.3], [1.56, 0.05, 0.16], Role::Paint),
-    b([0.52, 0.3, -2.42], [0.12, 0.1, 0.2], Role::Chrome),
-    b([-0.52, 0.3, -2.42], [0.12, 0.1, 0.2], Role::Chrome),
-    b([1.0, 0.98, 0.15], [0.1, 0.08, 0.14], Role::Chrome),
-    b([-1.0, 0.98, 0.15], [0.1, 0.08, 0.14], Role::Chrome),
-];
-
-const BISON_MODEL: CarModel = CarModel {
-    body: BISON_BODY,
-    cabin: BISON_CABIN,
-    details: BISON_DETAILS,
-    stripes: Some((0.1, 0.3)),
-    seams: &[0.22, -1.08],
-    pillars: &[-1.15],
-    pillar: Role::Paint,
-    spokes: 5,
-    dish: false,
-    rim: Role::Chrome,
-    caliper: false,
-    lip: (Role::Paint, 0.05),
-    spare: None,
-};
-
-const RIDGE_BODY: &[Station] = &[
-    st(2.2, [0.45, 0.95, 1.1], [0.86, 0.9, 0.8]),
-    st(2.05, [0.42, 1.08, 1.18], [0.92, 0.95, 0.86]),
-    st(1.35, [0.42, 1.12, 1.2], [0.93, 0.95, 0.86]),
-    st(0.95, [0.42, 1.14, 1.22], [0.93, 0.95, 0.87]),
-    st(-1.35, [0.42, 1.16, 1.22], [0.93, 0.95, 0.88]),
-    st(-2.05, [0.45, 1.16, 1.22], [0.92, 0.94, 0.88]),
-    st(-2.2, [0.5, 1.14, 1.2], [0.9, 0.92, 0.86]),
-];
-
-const RIDGE_CABIN: &[Station] = &[
-    st(0.95, [1.22, 1.22, 1.22], [0.88, 0.88, 0.84]),
-    st(0.35, [1.22, 1.74, 1.8], [0.9, 0.86, 0.82]),
-    st(-2.05, [1.22, 1.74, 1.8], [0.9, 0.86, 0.82]),
-    st(-2.15, [1.2, 1.72, 1.78], [0.9, 0.86, 0.82]),
-];
-
-const RIDGE_DETAILS: &[ModelBox] = &[
-    b([0.0, 0.85, 2.21], [1.2, 0.3, 0.05], Role::Dark),
-    b([0.0, 0.92, 2.235], [1.2, 0.04, 0.03], Role::Chrome),
-    b([0.0, 0.8, 2.235], [1.2, 0.04, 0.03], Role::Chrome),
-    b([0.66, 0.98, 2.215], [0.3, 0.14, 0.05], Role::Head),
-    b([-0.66, 0.98, 2.215], [0.3, 0.14, 0.05], Role::Head),
-    b([0.0, 0.52, 2.24], [1.8, 0.16, 0.14], Role::Dark),
-    b([0.0, 0.4, 2.1], [1.0, 0.05, 0.4], Role::Chrome),
-    b([0.8, 1.0, -2.215], [0.18, 0.34, 0.05], Role::Tail),
-    b([-0.8, 1.0, -2.215], [0.18, 0.34, 0.05], Role::Tail),
-    b([0.0, 0.58, -2.24], [1.84, 0.16, 0.12], Role::Dark),
-    b([0.7, 1.84, -0.85], [0.05, 0.06, 2.4], Role::Dark),
-    b([-0.7, 1.84, -0.85], [0.05, 0.06, 2.4], Role::Dark),
-    b([0.0, 1.86, 0.0], [1.45, 0.04, 0.05], Role::Dark),
-    b([0.0, 1.86, -1.6], [1.45, 0.04, 0.05], Role::Dark),
-    b([1.02, 1.32, 0.85], [0.1, 0.14, 0.18], Role::Dark),
-    b([-1.02, 1.32, 0.85], [0.1, 0.14, 0.18], Role::Dark),
-    b([0.95, 0.4, 0.0], [0.12, 0.05, 1.6], Role::Dark),
-    b([-0.95, 0.4, 0.0], [0.12, 0.05, 1.6], Role::Dark),
-];
-
-const RIDGE_MODEL: CarModel = CarModel {
-    body: RIDGE_BODY,
-    cabin: RIDGE_CABIN,
-    details: RIDGE_DETAILS,
-    stripes: None,
-    seams: &[0.33, -0.78],
-    pillars: &[-0.75, -1.55],
-    pillar: Role::Dark,
-    spokes: 6,
-    dish: false,
-    rim: Role::Dark,
-    caliper: false,
-    lip: (Role::Dark, 0.09),
-    spare: Some(([0.0, 1.25, -2.33], 0.38)),
-};
-
-const VORTEX_BODY: &[Station] = &[
-    st(2.02, [0.22, 0.45, 0.58], [0.78, 0.82, 0.66]),
-    st(1.9, [0.18, 0.58, 0.7], [0.88, 0.9, 0.76]),
-    st(1.2, [0.18, 0.68, 0.8], [0.9, 0.92, 0.78]),
-    st(0.6, [0.18, 0.74, 0.86], [0.9, 0.92, 0.78]),
-    st(-1.2, [0.18, 0.78, 0.9], [0.91, 0.93, 0.8]),
-    st(-1.8, [0.2, 0.8, 0.92], [0.9, 0.92, 0.78]),
-    st(-2.0, [0.26, 0.78, 0.9], [0.84, 0.86, 0.74]),
-];
-
-const VORTEX_CABIN: &[Station] = &[
-    st(0.6, [0.86, 0.86, 0.86], [0.8, 0.78, 0.74]),
-    st(-0.15, [0.88, 1.36, 1.42], [0.84, 0.74, 0.66]),
-    st(-1.55, [0.9, 1.36, 1.42], [0.84, 0.74, 0.66]),
-    st(-1.92, [0.92, 1.0, 1.02], [0.8, 0.76, 0.7]),
-];
-
-const VORTEX_DETAILS: &[ModelBox] = &[
-    // lamps, grille, a pair of rally spot lamps in the bumper
-    b([0.56, 0.6, 1.97], [0.34, 0.12, 0.06], Role::Head),
-    b([-0.56, 0.6, 1.97], [0.34, 0.12, 0.06], Role::Head),
-    b([0.0, 0.58, 1.98], [0.66, 0.14, 0.05], Role::Dark),
-    b([0.3, 0.36, 2.04], [0.17, 0.17, 0.06], Role::Head),
-    b([-0.3, 0.36, 2.04], [0.17, 0.17, 0.06], Role::Head),
-    b([0.0, 0.2, 1.98], [1.56, 0.05, 0.22], Role::Dark),
-    // bonnet vent, roof scoop, big wing on the hatch
-    b([0.0, 0.82, 1.0], [0.6, 0.02, 0.34], Role::Dark),
-    b([0.0, 1.45, -0.55], [0.32, 0.08, 0.32], Role::Dark),
-    b([0.0, 1.5, -1.86], [1.46, 0.04, 0.3], Role::Paint),
-    b([0.5, 1.43, -1.84], [0.04, 0.14, 0.14], Role::Dark),
-    b([-0.5, 1.43, -1.84], [0.04, 0.14, 0.14], Role::Dark),
-    // tail lamps, exhaust, mud flaps, mirrors
-    b([0.66, 0.76, -2.0], [0.24, 0.12, 0.05], Role::Tail),
-    b([-0.66, 0.76, -2.0], [0.24, 0.12, 0.05], Role::Tail),
-    b([0.0, 0.36, -2.02], [1.5, 0.12, 0.06], Role::Dark),
-    b([0.48, 0.26, -2.04], [0.12, 0.1, 0.1], Role::Chrome),
-    b([0.78, 0.2, -1.72], [0.2, 0.28, 0.02], Role::Dark),
-    b([-0.78, 0.2, -1.72], [0.2, 0.28, 0.02], Role::Dark),
-    b([0.78, 0.2, 0.72], [0.2, 0.24, 0.02], Role::Dark),
-    b([-0.78, 0.2, 0.72], [0.2, 0.24, 0.02], Role::Dark),
-    b([0.94, 0.98, 0.45], [0.12, 0.09, 0.16], Role::Paint),
-    b([-0.94, 0.98, 0.45], [0.12, 0.09, 0.16], Role::Paint),
-    b([0.92, 0.23, -0.25], [0.04, 0.06, 1.6], Role::Dark),
-    b([-0.92, 0.23, -0.25], [0.04, 0.06, 1.6], Role::Dark),
-];
-
-const VORTEX_MODEL: CarModel = CarModel {
-    body: VORTEX_BODY,
-    cabin: VORTEX_CABIN,
-    details: VORTEX_DETAILS,
-    stripes: Some((0.14, 0.32)),
-    seams: &[0.55, -0.62],
-    pillars: &[-0.95],
-    pillar: Role::Dark,
-    spokes: 6,
-    dish: true,
-    rim: Role::Chrome,
-    caliper: true,
-    lip: (Role::Paint, 0.07),
-    spare: None,
-};
-
-const ASTER_BODY: &[Station] = &[
-    st(1.95, [0.2, 0.38, 0.46], [0.76, 0.82, 0.7]),
-    st(1.8, [0.16, 0.48, 0.56], [0.88, 0.92, 0.78]),
-    st(1.0, [0.16, 0.6, 0.68], [0.92, 0.94, 0.8]),
-    st(0.3, [0.16, 0.66, 0.74], [0.92, 0.94, 0.8]),
-    st(-1.2, [0.16, 0.74, 0.84], [0.94, 0.97, 0.82]),
-    st(-1.8, [0.18, 0.76, 0.86], [0.92, 0.94, 0.8]),
-    st(-1.95, [0.24, 0.74, 0.84], [0.86, 0.88, 0.76]),
-];
-
-const ASTER_CABIN: &[Station] = &[
-    st(0.95, [0.66, 0.66, 0.66], [0.82, 0.8, 0.74]),
-    st(0.0, [0.72, 1.12, 1.17], [0.86, 0.72, 0.62]),
-    st(-0.6, [0.76, 1.12, 1.17], [0.86, 0.72, 0.62]),
-    st(-1.3, [0.82, 0.86, 0.88], [0.84, 0.8, 0.74]),
-];
-
-const ASTER_DETAILS: &[ModelBox] = &[
-    // slim lamps, a pod of four spot lamps on the nose
-    b([0.55, 0.5, 1.93], [0.32, 0.07, 0.05], Role::Head),
-    b([-0.55, 0.5, 1.93], [0.32, 0.07, 0.05], Role::Head),
-    b([0.0, 0.6, 1.5], [0.98, 0.06, 0.1], Role::Dark),
-    b([0.13, 0.68, 1.55], [0.17, 0.17, 0.07], Role::Head),
-    b([-0.13, 0.68, 1.55], [0.17, 0.17, 0.07], Role::Head),
-    b([0.37, 0.68, 1.55], [0.17, 0.17, 0.07], Role::Head),
-    b([-0.37, 0.68, 1.55], [0.17, 0.17, 0.07], Role::Head),
-    b([0.0, 0.26, 1.92], [1.4, 0.1, 0.08], Role::Dark),
-    // louvres over the engine, a ducktail, side air intakes
-    b([0.0, 0.86, -1.35], [1.0, 0.02, 0.07], Role::Dark),
-    b([0.0, 0.87, -1.5], [1.0, 0.02, 0.07], Role::Dark),
-    b([0.0, 0.88, -1.65], [1.0, 0.02, 0.07], Role::Dark),
-    b([0.0, 0.96, -1.88], [1.66, 0.04, 0.22], Role::Paint),
-    b([0.6, 0.91, -1.86], [0.04, 0.08, 0.12], Role::Dark),
-    b([-0.6, 0.91, -1.86], [0.04, 0.08, 0.12], Role::Dark),
-    b([0.95, 0.5, -0.55], [0.04, 0.18, 0.42], Role::Dark),
-    b([-0.95, 0.5, -0.55], [0.04, 0.18, 0.42], Role::Dark),
-    // round tail lamps, twin exhausts, mirrors
-    b([0.6, 0.6, -1.96], [0.2, 0.14, 0.05], Role::Tail),
-    b([-0.6, 0.6, -1.96], [0.2, 0.14, 0.05], Role::Tail),
-    b([0.0, 0.3, -1.96], [1.5, 0.12, 0.06], Role::Dark),
-    b([0.2, 0.3, -2.0], [0.1, 0.09, 0.1], Role::Chrome),
-    b([-0.2, 0.3, -2.0], [0.1, 0.09, 0.1], Role::Chrome),
-    b([0.9, 0.82, 0.55], [0.12, 0.08, 0.14], Role::Paint),
-    b([-0.9, 0.82, 0.55], [0.12, 0.08, 0.14], Role::Paint),
-];
-
-const ASTER_MODEL: CarModel = CarModel {
-    body: ASTER_BODY,
-    cabin: ASTER_CABIN,
-    details: ASTER_DETAILS,
-    stripes: Some((0.08, 0.24)),
-    seams: &[0.85, -0.45],
-    pillars: &[],
-    pillar: Role::Paint,
-    spokes: 8,
-    dish: false,
-    rim: Role::Chrome,
-    caliper: true,
-    lip: (Role::Paint, 0.08),
-    spare: None,
-};
-
-const KESTREL_BODY: &[Station] = &[
-    st(2.05, [0.26, 0.5, 0.62], [0.76, 0.8, 0.7]),
-    st(1.98, [0.22, 0.62, 0.7], [0.8, 0.83, 0.74]),
-    st(1.0, [0.22, 0.66, 0.74], [0.81, 0.83, 0.76]),
-    st(0.55, [0.22, 0.68, 0.76], [0.81, 0.83, 0.76]),
-    st(-1.3, [0.22, 0.7, 0.78], [0.81, 0.83, 0.76]),
-    st(-1.95, [0.24, 0.7, 0.78], [0.8, 0.82, 0.74]),
-    st(-2.05, [0.3, 0.66, 0.76], [0.78, 0.8, 0.72]),
-];
-
-const KESTREL_CABIN: &[Station] = &[
-    st(0.55, [0.78, 0.78, 0.78], [0.76, 0.74, 0.72]),
-    st(0.0, [0.8, 1.3, 1.36], [0.78, 0.7, 0.64]),
-    st(-1.0, [0.8, 1.3, 1.36], [0.78, 0.7, 0.64]),
-    st(-1.45, [0.8, 0.8, 0.8], [0.76, 0.74, 0.72]),
-];
-
-const KESTREL_DETAILS: &[ModelBox] = &[
-    // four round lamps, grille, chrome bumpers, two big spot lamps
-    b([0.42, 0.56, 2.04], [0.16, 0.16, 0.05], Role::Head),
-    b([-0.42, 0.56, 2.04], [0.16, 0.16, 0.05], Role::Head),
-    b([0.62, 0.56, 2.04], [0.16, 0.16, 0.05], Role::Head),
-    b([-0.62, 0.56, 2.04], [0.16, 0.16, 0.05], Role::Head),
-    b([0.0, 0.56, 2.05], [0.56, 0.16, 0.04], Role::Dark),
-    b([0.0, 0.34, 2.08], [1.66, 0.08, 0.08], Role::Chrome),
-    b([0.22, 0.5, 2.12], [0.2, 0.2, 0.07], Role::Head),
-    b([-0.22, 0.5, 2.12], [0.2, 0.2, 0.07], Role::Head),
-    b([0.0, 0.38, -2.08], [1.66, 0.08, 0.08], Role::Chrome),
-    // tail lamps, flared arches, mud flaps, mirrors, exhaust
-    b([0.58, 0.58, -2.06], [0.3, 0.1, 0.04], Role::Tail),
-    b([-0.58, 0.58, -2.06], [0.3, 0.1, 0.04], Role::Tail),
-    b([0.78, 0.2, -1.62], [0.2, 0.26, 0.02], Role::Dark),
-    b([-0.78, 0.2, -1.62], [0.2, 0.26, 0.02], Role::Dark),
-    b([0.86, 0.86, 0.5], [0.1, 0.07, 0.12], Role::Chrome),
-    b([-0.86, 0.86, 0.5], [0.1, 0.07, 0.12], Role::Chrome),
-    b([-0.45, 0.24, -2.08], [0.08, 0.08, 0.12], Role::Chrome),
-    b([0.0, 1.37, -0.5], [1.3, 0.03, 0.9], Role::Stripe),
-];
-
-const KESTREL_MODEL: CarModel = CarModel {
-    body: KESTREL_BODY,
-    cabin: KESTREL_CABIN,
-    details: KESTREL_DETAILS,
-    stripes: None,
-    seams: &[0.45, -0.75],
-    pillars: &[-0.55],
-    pillar: Role::Paint,
-    spokes: 8,
-    dish: false,
-    rim: Role::Chrome,
-    caliper: false,
-    lip: (Role::Paint, 0.04),
-    spare: None,
-};
 
 pub fn specs() -> [CarSpec; CAR_COUNT] {
     [
@@ -600,7 +171,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
             half_track: 0.80,
             roll: 0.0045,
             default_paint: 0,
-            model: &LYNX_MODEL,
+            model: &models::LYNX,
         },
         CarSpec {
             name: "Bison V8",
@@ -636,7 +207,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
             half_track: 0.85,
             roll: 0.0065,
             default_paint: 1,
-            model: &BISON_MODEL,
+            model: &models::BISON,
         },
         CarSpec {
             name: "Ridge 4x4",
@@ -672,7 +243,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
             half_track: 0.86,
             roll: 0.0085,
             default_paint: 3,
-            model: &RIDGE_MODEL,
+            model: &models::RIDGE,
         },
         CarSpec {
             name: "Vortex R4",
@@ -708,7 +279,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
             half_track: 0.78,
             roll: 0.006,
             default_paint: 4,
-            model: &VORTEX_MODEL,
+            model: &models::VORTEX,
         },
         CarSpec {
             name: "Aster B",
@@ -744,7 +315,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
             half_track: 0.80,
             roll: 0.005,
             default_paint: 6,
-            model: &ASTER_MODEL,
+            model: &models::ASTER,
         },
         CarSpec {
             name: "Kestrel 1600",
@@ -780,7 +351,7 @@ pub fn specs() -> [CarSpec; CAR_COUNT] {
             half_track: 0.72,
             roll: 0.0075,
             default_paint: 2,
-            model: &KESTREL_MODEL,
+            model: &models::KESTREL,
         },
     ]
 }

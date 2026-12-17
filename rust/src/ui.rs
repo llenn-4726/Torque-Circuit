@@ -6,7 +6,8 @@ use crate::gfx::{fmt_time, panel, text, text_center, text_right, text_width, wit
 use crate::input::Nav;
 use crate::maps::all_maps;
 use crate::track::{Layout, Track};
-use crate::world::{draw_car, map_accent, CarPose};
+use crate::gpu::Env;
+use crate::world::{draw_car, map_accent, CarPose, CarView};
 use macroquad::prelude::*;
 
 pub const ACCENT: Color = Color::new(1.0, 0.45, 0.12, 1.0);
@@ -300,7 +301,8 @@ pub fn draw_turntable(b: &mut Batch, car: usize, paint: usize, livery: &Livery, 
     let d = (look - pos).normalize();
     let right = d.cross(Vec3::Y).normalize();
     let target = look + right * 2.6;
-    set_camera(&Camera3D { position: pos, target, up: Vec3::Y, fovy: 45f32.to_radians(), z_near: 0.2, z_far: 200.0, ..Default::default() });
+    let camera = Camera3D { position: pos, target, up: Vec3::Y, fovy: 45f32.to_radians(), z_near: 0.2, z_far: 200.0, ..Default::default() };
+    set_camera(&camera);
     let old = b.light;
     b.light = Light::studio();
     // floor: concentric rings
@@ -311,7 +313,29 @@ pub fn draw_turntable(b: &mut Batch, car: usize, paint: usize, livery: &Livery, 
     }
     b.disc(vec3(0.0, 0.002, 0.0), 3.4, 40, Color::new(0.3, 0.31, 0.34, 1.0), Color::new(0.25, 0.26, 0.29, 1.0));
     let pose = CarPose { pos: Vec2::ZERO, heading: 0.0, steer: 0.25, ..Default::default() };
-    draw_car(b, None, spec, paint, livery, &pose, night);
+    let view = CarView::new(&camera, Env::studio(night));
+    draw_car(b, None, &view, spec, paint, livery, &pose, night);
+    b.flush();
+    b.light = old;
+    set_default_camera();
+}
+
+/// A car alone in the studio, seen from `yaw` (0: from the front, PI/2:
+/// from its left side) and `pitch` above, `dist` metres away (model pictures).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_showroom(b: &mut Batch, car: usize, paint: usize, livery: &Livery, yaw: f32, pitch: f32, dist: f32, night: bool, braking: bool) {
+    let spec = &all_specs()[car];
+    clear_background(if night { Color::new(0.03, 0.035, 0.05, 1.0) } else { Color::new(0.09, 0.1, 0.13, 1.0) });
+    let look = vec3(0.0, 0.62, 0.0);
+    let pos = look + vec3(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()) * dist;
+    let camera = Camera3D { position: pos, target: look, up: Vec3::Y, fovy: 34f32.to_radians(), z_near: 0.1, z_far: 200.0, ..Default::default() };
+    set_camera(&camera);
+    let old = b.light;
+    b.light = Light::studio();
+    b.disc(vec3(0.0, -0.001, 0.0), 6.0, 48, Color::new(0.24, 0.245, 0.27, 1.0), Color::new(0.1, 0.105, 0.12, 1.0));
+    let pose = CarPose { pos: Vec2::ZERO, heading: 0.0, steer: 0.2, braking, ..Default::default() };
+    let view = CarView::new(&camera, Env::studio(night));
+    draw_car(b, None, &view, spec, paint, livery, &pose, night);
     b.flush();
     b.light = old;
     set_default_camera();

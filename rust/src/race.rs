@@ -1379,13 +1379,14 @@ impl Race {
         self.world.draw_gantry(b, lit, green);
         let night = self.world.map.night;
         let cam = self.camera.position;
+        let view = self.world.car_view(&self.camera);
         let inside = if self.player.is_some() && self.cam_mode == COCKPIT && self.cinematic().is_none() { Some(self.focus()) } else { None };
         for (i, e) in self.entrants.iter().enumerate() {
             if e.car.pos.distance_squared(vec2(cam.x, cam.z)) > 700.0 * 700.0 {
                 continue;
             }
             let pose = CarPose { interior: inside == Some(i), ..e.pose() };
-            draw_car(b, Some(&mut *glows), &all_specs()[e.setup.car], e.setup.paint, &e.setup.livery, &pose, night);
+            draw_car(b, Some(&mut *glows), &view, &all_specs()[e.setup.car], e.setup.paint, &e.setup.livery, &pose, night);
         }
         drop(cars_step);
         let _rest = crate::bench::step("reste 3D");
@@ -1409,7 +1410,7 @@ impl Race {
         if let Some((pose, car, paint)) = self.ghost_pose() {
             b.flush();
             b.fade = 0.35;
-            draw_car(b, None, &all_specs()[car], paint, &Livery::default(), &pose, night);
+            draw_car(b, None, &view, &all_specs()[car], paint, &Livery::default(), &pose, night);
             b.flush();
             b.fade = 1.0;
         }

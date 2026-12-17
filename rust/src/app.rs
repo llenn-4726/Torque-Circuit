@@ -2784,7 +2784,7 @@ impl App {
             161 => {
                 // the paint shop: a rally car in a two-colour livery, gravel wheels, yellow lamps
                 self.garage_car = 3;
-                self.profile.garage[3].livery = Livery { paint2: 7, design: 4, rims: 3, rim_color: 4, lights: 2 };
+                self.profile.garage[3].livery = Livery { paint2: 7, design: 4, rims: 3, rim_color: 4, lights: 2, number: 5 };
                 self.go(Screen::Paint);
                 self.menu.sel = 3;
                 None
@@ -2792,14 +2792,14 @@ impl App {
             164 => Some("paint"),
             165 => {
                 self.garage_car = 4;
-                self.profile.garage[4].livery = Livery { paint2: 2, design: 2, rims: 1, rim_color: 3, lights: 1 };
+                self.profile.garage[4].livery = Livery { paint2: 2, design: 2, rims: 1, rim_color: 3, lights: 1, number: 0 };
                 None
             }
             167 => Some("paint-aster"),
             168 => {
                 self.garage_car = 5;
                 self.paint_night = true;
-                self.profile.garage[5].livery = Livery { paint2: 8, design: 3, rims: 2, rim_color: 1, lights: 2 };
+                self.profile.garage[5].livery = Livery { paint2: 8, design: 3, rims: 2, rim_color: 1, lights: 2, number: 16 };
                 None
             }
             169 => {

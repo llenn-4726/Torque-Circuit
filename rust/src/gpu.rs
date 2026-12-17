@@ -80,8 +80,19 @@ impl GpuMesh {
     }
 }
 
+/// False once the window is closing: what is left on the graphics card goes with it.
+static GL_ALIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Called before the program ends (the looks kept for the cars are freed after it).
+pub fn shutdown() {
+    GL_ALIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Drop for GpuMesh {
     fn drop(&mut self) {
+        if !GL_ALIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let ctx = unsafe { get_internal_gl() }.quad_context;
         ctx.delete_buffer(self.bindings.vertex_buffers[0]);
         ctx.delete_buffer(self.bindings.index_buffer);
@@ -394,6 +405,29 @@ pub struct Env {
     pub fog: Fog,
 }
 
+impl Env {
+    /// The photo studio of the garage: soft light boxes above, a dark floor.
+    pub fn studio(night: bool) -> Env {
+        let (amb, sun, top, horizon) = if night {
+            (0.22, 0.2, Color::new(0.1, 0.11, 0.15, 1.0), Color::new(0.06, 0.07, 0.09, 1.0))
+        } else {
+            (0.55, 0.55, Color::new(0.95, 0.96, 0.98, 1.0), Color::new(0.58, 0.6, 0.64, 1.0))
+        };
+        Env {
+            sun_dir: Vec3::new(0.4, 0.8, 0.45).normalize(),
+            sun,
+            sun_color: Vec3::ONE,
+            ambient: amb,
+            sky_up: Vec3::ONE,
+            sky_down: Vec3::splat(0.7),
+            env_top: top,
+            env_horizon: horizon,
+            env_ground: Color::new(0.16, 0.165, 0.18, 1.0),
+            fog: Fog { color: Color::new(0.0, 0.0, 0.0, 1.0), start: 1.0e5, end: 2.0e5, max: 0.0 },
+        }
+    }
+}
+
 /// How the lamps of one car glow.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lamps {
@@ -414,14 +448,14 @@ pub struct CarDraw {
 
 impl CarDraw {
     /// Starts drawing car parts (None without a working shader).
-    pub fn begin(camera: &Camera3D, env: &Env, lamps: &Lamps, alpha: f32) -> Option<CarDraw> {
+    pub fn begin(mvp: &Mat4, eye: Vec3, env: &Env, lamps: &Lamps, alpha: f32) -> Option<CarDraw> {
         let pipeline = car_pipeline()?;
         let ctx = begin();
         ctx.apply_pipeline(&pipeline);
         let u = CarUniforms {
-            mvp: camera.matrix().to_cols_array(),
+            mvp: mvp.to_cols_array(),
             model: Mat4::IDENTITY.to_cols_array(),
-            cam: v4(camera.position, alpha),
+            cam: v4(eye, alpha),
             sun_dir: v4(env.sun_dir, env.sun),
             sun_color: v4(env.sun_color, env.ambient),
             sky_up: v4(env.sky_up, 0.0),

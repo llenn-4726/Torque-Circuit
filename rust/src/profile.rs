@@ -500,7 +500,7 @@ mod tests {
         p.money = 4321;
         p.garage[1].levels = [3, 2, 1, 0, 0];
         p.garage[1].equipped = [3, 1, 1, 0, 0];
-        p.garage[4].livery = Livery { paint2: 3, design: 4, rims: 3, rim_color: 4, lights: 2 };
+        p.garage[4].livery = Livery { paint2: 3, design: 4, rims: 3, rim_color: 4, lights: 2, number: 27 };
         let key = Profile::record_key("2", 1, &[3, 1, 1, 0, 0], 2);
         assert_eq!(key, "2-1-31100-2");
         p.offer_record(&key, 61.5);

@@ -1,0 +1,539 @@
+//! The car models as data: the sections of each body and cabin, and how each
+//! car is dressed (windows, lamps, grille, trim, parts, its own livery). The
+//! proportions follow real cars of each class; no real model is copied.
+
+use crate::carmesh::{circle, poly, rect, rrect, Kit, Proj, Role};
+use macroquad::prelude::Color;
+
+/// One cross-section of a lofted shape, in car space (x left, y up, z
+/// forward): on each side three points, from the sill (0) by the shoulder
+/// (1) to the edge of the top (2); `y` heights, `w` half widths.
+#[derive(Clone, Copy, Debug)]
+pub struct Station {
+    pub z: f32,
+    pub y: [f32; 3],
+    pub w: [f32; 3],
+}
+
+const fn st(z: f32, y: [f32; 3], w: [f32; 3]) -> Station {
+    Station { z, y, w }
+}
+
+/// A car's look: a body and a cabin lofted through sections (front to
+/// back), rounded at the sill, the shoulder and the top edge, then dressed.
+pub struct CarModel {
+    pub body: &'static [Station],
+    pub cabin: &'static [Station],
+    /// radii of the sill, shoulder and top edge (m)
+    pub round: [f32; 3],
+    pub cabin_round: [f32; 3],
+    /// how much the bonnet and the roof are domed (m)
+    pub crown: f32,
+    pub roof_crown: f32,
+    /// windows, lamps, grille, trim and parts
+    pub dress: fn(&mut Kit),
+    /// the car's own livery ("D'origine")
+    pub livery: fn(&mut Kit),
+    /// stripes of the "Bandes" design: from this offset to that one each side of the middle
+    pub stripes: (f32, f32),
+    /// the race number on the doors: centre (z, y) and size
+    pub door: (f32, f32, f32),
+    pub spokes: usize,
+    /// a solid wheel (gravel rally style) instead of spokes
+    pub dish: bool,
+    /// colour of the rims: Chrome (silver), Dark, Paint, Second or White
+    pub rim: Role,
+    /// brake callipers, and their colour
+    pub caliper: Option<Color>,
+    /// knobbly off-road tyres
+    pub lugs: bool,
+    /// a spare wheel on the tailgate: centre and radius
+    pub spare: Option<([f32; 3], f32)>,
+    /// the wheel arches
+    pub arch: Arch,
+}
+
+/// A wheel arch: the opening round the tyre and the lip round its edge.
+#[derive(Clone, Copy, Debug)]
+pub struct Arch {
+    /// from the tyre to the edge of the opening (m)
+    pub gap: f32,
+    /// width of the lip, and how far it stands out from the body
+    pub lip: f32,
+    pub out: f32,
+    pub role: Role,
+    /// a flat flare with a step down to the body, not a lip blending into it
+    pub flare: bool,
+}
+
+impl CarModel {
+    /// From the middle to the front or back end, whichever is further.
+    pub fn half_length(&self) -> f32 {
+        self.body.iter().map(|s| s.z.abs()).fold(0.0, f32::max)
+    }
+
+    pub fn half_width(&self) -> f32 {
+        self.body.iter().map(|s| s.w[0].max(s.w[1])).fold(0.0, f32::max)
+    }
+
+    /// Height of the top of the body (bonnet and boot), for the cameras.
+    pub fn deck(&self) -> f32 {
+        self.body.iter().map(|s| s.y[2]).fold(0.0, f32::max)
+    }
+}
+
+const RED_CALIPER: Color = Color::new(0.78, 0.1, 0.07, 1.0);
+const YELLOW_CALIPER: Color = Color::new(0.95, 0.7, 0.08, 1.0);
+
+/// Thin dark lines: the panel gaps of the doors, from the sill to the shoulder.
+fn seams(k: &mut Kit, zs: &[f32]) {
+    for &z in zs {
+        let s = k.body_at(z);
+        k.sides(&rect(z, (s.y[0] + s.y[1]) * 0.5 + 0.01, 0.0035, (s.y[1] - s.y[0]) * 0.5 - 0.03), Role::Black, 2);
+    }
+}
+
+/// A door handle on each side.
+fn handles(k: &mut Kit, zs: &[f32], y: f32) {
+    for &z in zs {
+        k.sides(&rrect(z, y, 0.065, 0.013, 0.012), Role::Black, 2);
+    }
+}
+
+// ================================================================== Lynx S: light sports coupé
+
+const LYNX_BODY: &[Station] = &[
+    st(2.19, [0.22, 0.42, 0.52], [0.7, 0.74, 0.6]),
+    st(2.05, [0.17, 0.52, 0.62], [0.84, 0.86, 0.7]),
+    st(1.22, [0.17, 0.64, 0.72], [0.88, 0.9, 0.74]),
+    st(0.55, [0.17, 0.72, 0.8], [0.88, 0.89, 0.76]),
+    st(-0.6, [0.17, 0.76, 0.84], [0.88, 0.9, 0.76]),
+    st(-1.28, [0.18, 0.79, 0.88], [0.89, 0.91, 0.74]),
+    st(-1.95, [0.22, 0.78, 0.86], [0.86, 0.86, 0.7]),
+    st(-2.19, [0.28, 0.72, 0.82], [0.8, 0.8, 0.66]),
+];
+
+const LYNX_CABIN: &[Station] = &[
+    st(0.58, [0.8, 0.8, 0.8], [0.76, 0.74, 0.7]),
+    st(-0.2, [0.82, 1.21, 1.27], [0.8, 0.7, 0.62]),
+    st(-0.95, [0.84, 1.19, 1.25], [0.8, 0.7, 0.62]),
+    st(-1.85, [0.86, 0.86, 0.87], [0.72, 0.7, 0.66]),
+];
+
+fn lynx_dress(k: &mut Kit) {
+    k.top_glass(0.55, -0.16, 0.07);
+    k.top_glass(-1.0, -1.78, 0.09);
+    k.side_window((0.48, -0.14), (-0.62, -0.62), 0.03, 0.05, Role::Glass);
+    k.side_window((-0.7, -0.7), (-1.5, -0.92), 0.03, 0.05, Role::Glass);
+    // swept headlights, a wide intake
+    k.laid(Proj::Front, &poly(&[(0.4, 0.44), (0.8, 0.47), (0.78, 0.56), (0.44, 0.54)]), Role::Black, 3, true);
+    k.laid(Proj::Front, &poly(&[(0.43, 0.455), (0.77, 0.48), (0.75, 0.545), (0.47, 0.53)]), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.0, 0.3, 0.42, 0.075, 0.03), Role::Dark, 3, false);
+    k.laid(Proj::Front, &rrect(0.64, 0.29, 0.1, 0.045, 0.02), Role::Dark, 3, true);
+    // tail lights, diffuser, plate, exhausts
+    k.laid(Proj::Back, &poly(&[(0.38, 0.62), (0.83, 0.62), (0.8, 0.72), (0.4, 0.72)]), Role::Black, 3, true);
+    k.laid(Proj::Back, &poly(&[(0.41, 0.635), (0.8, 0.635), (0.78, 0.705), (0.43, 0.705)]), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.34, 0.66, 0.08), Role::Dark, 3, false);
+    k.laid(Proj::Back, &rect(0.0, 0.52, 0.2, 0.055), Role::Plate, 3, false);
+    k.rod([0.3, 0.3, -2.05], [0.3, 0.3, -2.24], 0.042, 0.045, 14, Role::Metal, true, true);
+    // ducktail, splitter, mirrors
+    k.part([0.0, 0.9, -2.02], [1.48, 0.035, 0.3], 0.015, Role::Paint, false);
+    k.part([0.0, 0.18, 2.12], [1.46, 0.03, 0.2], 0.01, Role::Dark, false);
+    k.mirrors(0.38, 0.92, 0.86, Role::Paint);
+    seams(k, &[0.5, -0.64]);
+    handles(k, &[-0.5], 0.66);
+}
+
+fn lynx_livery(k: &mut Kit) {
+    k.top_stripes(0.1, 0.24, Role::Second);
+}
+
+pub const LYNX: CarModel = CarModel {
+    body: LYNX_BODY,
+    cabin: LYNX_CABIN,
+    round: [0.04, 0.08, 0.12],
+    cabin_round: [0.02, 0.05, 0.1],
+    crown: 0.03,
+    roof_crown: 0.03,
+    dress: lynx_dress,
+    livery: lynx_livery,
+    stripes: (0.12, 0.3),
+    door: (-0.05, 0.46, 0.36),
+    spokes: 5,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: Some(RED_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.04, lip: 0.025, out: 0.01, role: Role::Paint, flare: false },
+};
+
+// ================================================================== Bison V8: muscle car
+
+const BISON_BODY: &[Station] = &[
+    st(2.4, [0.24, 0.52, 0.7], [0.88, 0.92, 0.8]),
+    st(2.25, [0.2, 0.7, 0.8], [0.94, 0.96, 0.84]),
+    st(1.3, [0.2, 0.76, 0.84], [0.95, 0.96, 0.84]),
+    st(0.25, [0.2, 0.8, 0.88], [0.95, 0.96, 0.85]),
+    st(-1.4, [0.21, 0.84, 0.92], [0.95, 0.97, 0.84]),
+    st(-2.2, [0.24, 0.84, 0.93], [0.93, 0.94, 0.82]),
+    st(-2.4, [0.3, 0.78, 0.9], [0.9, 0.9, 0.8]),
+];
+
+const BISON_CABIN: &[Station] = &[
+    st(0.25, [0.88, 0.88, 0.88], [0.84, 0.82, 0.8]),
+    st(-0.45, [0.9, 1.3, 1.37], [0.88, 0.8, 0.74]),
+    st(-1.3, [0.92, 1.3, 1.36], [0.88, 0.8, 0.74]),
+    st(-1.85, [0.93, 0.93, 0.94], [0.84, 0.82, 0.78]),
+];
+
+fn bison_dress(k: &mut Kit) {
+    k.top_glass(0.22, -0.42, 0.07);
+    k.top_glass(-1.33, -1.82, 0.09);
+    k.side_window((0.18, -0.4), (-0.8, -0.8), 0.03, 0.05, Role::Glass);
+    k.side_window((-0.86, -0.86), (-1.6, -1.25), 0.03, 0.05, Role::Glass);
+    // a black grille across the nose with four round lamps
+    k.laid(Proj::Front, &rrect(0.0, 0.6, 0.86, 0.12, 0.03), Role::Black, 3, false);
+    for x in [0.56f32, 0.76] {
+        k.laid(Proj::Front, &circle(x, 0.6, 0.075), Role::Chrome, 4, true);
+        k.laid(Proj::Front, &circle(x, 0.6, 0.06), Role::Head, 5, true);
+    }
+    for i in 0..5 {
+        k.laid(Proj::Front, &rect(0.0, 0.53 + i as f32 * 0.035, 0.4, 0.006), Role::Chrome, 4, false);
+    }
+    // chrome bumpers
+    k.part([0.0, 0.36, 2.42], [1.86, 0.12, 0.1], 0.035, Role::Chrome, false);
+    k.part([0.0, 0.4, -2.42], [1.86, 0.12, 0.1], 0.035, Role::Chrome, false);
+    // a full-width tail light bar
+    k.laid(Proj::Back, &rect(0.0, 0.7, 0.8, 0.06), Role::Black, 3, false);
+    k.laid(Proj::Back, &rect(0.395, 0.7, 0.385, 0.045), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.56, 0.2, 0.06), Role::Plate, 3, false);
+    // bonnet scoop, ducktail, exhausts, mirrors
+    k.part([0.0, 0.9, 1.15], [0.56, 0.1, 0.9], 0.04, Role::Black, false);
+    k.part([0.0, 0.96, -2.3], [1.56, 0.04, 0.16], 0.015, Role::Paint, false);
+    k.rod([0.55, 0.28, -2.3], [0.55, 0.28, -2.5], 0.05, 0.055, 14, Role::Chrome, true, true);
+    k.mirrors(0.15, 0.98, 0.92, Role::Chrome);
+    seams(k, &[0.22, -1.08]);
+    handles(k, &[-0.95], 0.74);
+}
+
+fn bison_livery(k: &mut Kit) {
+    k.top_stripes(0.08, 0.26, Role::Second);
+}
+
+pub const BISON: CarModel = CarModel {
+    body: BISON_BODY,
+    cabin: BISON_CABIN,
+    round: [0.04, 0.06, 0.1],
+    cabin_round: [0.02, 0.05, 0.1],
+    crown: 0.025,
+    roof_crown: 0.025,
+    dress: bison_dress,
+    livery: bison_livery,
+    stripes: (0.1, 0.3),
+    door: (-0.45, 0.5, 0.4),
+    spokes: 5,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: None,
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.05, lip: 0.03, out: 0.012, role: Role::Paint, flare: false },
+};
+
+// ================================================================== Ridge 4x4: off-roader
+
+const RIDGE_BODY: &[Station] = &[
+    st(2.2, [0.45, 0.95, 1.1], [0.86, 0.9, 0.8]),
+    st(2.05, [0.42, 1.08, 1.18], [0.92, 0.95, 0.86]),
+    st(1.35, [0.42, 1.12, 1.2], [0.93, 0.95, 0.86]),
+    st(0.95, [0.42, 1.14, 1.22], [0.93, 0.95, 0.87]),
+    st(-1.35, [0.42, 1.16, 1.22], [0.93, 0.95, 0.88]),
+    st(-2.05, [0.45, 1.16, 1.22], [0.92, 0.94, 0.88]),
+    st(-2.2, [0.5, 1.14, 1.2], [0.9, 0.92, 0.86]),
+];
+
+const RIDGE_CABIN: &[Station] = &[
+    st(0.95, [1.22, 1.22, 1.22], [0.88, 0.88, 0.84]),
+    st(0.35, [1.22, 1.74, 1.8], [0.9, 0.86, 0.82]),
+    st(-2.05, [1.22, 1.74, 1.8], [0.9, 0.86, 0.82]),
+    st(-2.15, [1.2, 1.72, 1.78], [0.9, 0.86, 0.82]),
+];
+
+fn ridge_dress(k: &mut Kit) {
+    k.top_glass(0.9, 0.4, 0.07);
+    k.side_window((0.82, 0.38), (-0.55, -0.55), 0.04, 0.06, Role::Glass);
+    k.side_window((-0.63, -0.63), (-1.4, -1.4), 0.04, 0.06, Role::Glass);
+    k.side_window((-1.48, -1.48), (-1.98, -1.98), 0.04, 0.06, Role::Glass);
+    k.laid(Proj::Back, &rect(0.0, 1.5, 0.66, 0.17), Role::Glass, 3, false);
+    // a tall grille with chrome bars, square lamps
+    k.laid(Proj::Front, &rect(0.0, 0.86, 0.6, 0.16), Role::Black, 3, false);
+    for i in 0..4 {
+        k.laid(Proj::Front, &rect(0.0, 0.76 + i as f32 * 0.065, 0.56, 0.01), Role::Chrome, 4, false);
+    }
+    k.laid(Proj::Front, &rrect(0.73, 0.97, 0.13, 0.08, 0.02), Role::Chrome, 4, true);
+    k.laid(Proj::Front, &rrect(0.73, 0.97, 0.11, 0.065, 0.02), Role::Head, 5, true);
+    // vertical tail lights
+    k.laid(Proj::Back, &rect(0.8, 1.0, 0.07, 0.18), Role::Black, 3, true);
+    k.laid(Proj::Back, &rect(0.8, 1.0, 0.055, 0.165), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.78, 0.2, 0.06), Role::Plate, 3, false);
+    // steel bumpers, bull bar, roof rack, side steps, mirrors
+    k.part([0.0, 0.52, 2.24], [1.8, 0.16, 0.14], 0.03, Role::Dark, false);
+    k.part([0.0, 0.58, -2.24], [1.84, 0.16, 0.12], 0.03, Role::Dark, false);
+    k.rod([0.45, 0.6, 2.34], [0.45, 1.0, 2.3], 0.03, 0.03, 10, Role::Chrome, false, true);
+    k.rod([0.45, 1.0, 2.3], [-0.45, 1.0, 2.3], 0.03, 0.03, 10, Role::Chrome, false, false);
+    for x in [0.7f32, -0.7] {
+        k.part([x, 1.84, -0.85], [0.05, 0.06, 2.4], 0.015, Role::Dark, false);
+    }
+    for z in [0.0f32, -0.8, -1.6] {
+        k.part([0.0, 1.86, z], [1.45, 0.04, 0.05], 0.012, Role::Dark, false);
+    }
+    k.part([0.95, 0.4, -0.3], [0.12, 0.05, 1.6], 0.015, Role::Dark, true);
+    k.mirrors(0.75, 1.36, 0.94, Role::Dark);
+    seams(k, &[0.33, -0.6, -1.44]);
+    handles(k, &[0.12, -0.75], 1.06);
+}
+
+fn ridge_livery(k: &mut Kit) {
+    k.side_strip(1.9, -2.0, 0.62, 0.72, Role::Second, 0);
+}
+
+pub const RIDGE: CarModel = CarModel {
+    body: RIDGE_BODY,
+    cabin: RIDGE_CABIN,
+    round: [0.03, 0.05, 0.07],
+    cabin_round: [0.02, 0.04, 0.07],
+    crown: 0.015,
+    roof_crown: 0.02,
+    dress: ridge_dress,
+    livery: ridge_livery,
+    stripes: (0.15, 0.3),
+    door: (-0.1, 0.82, 0.42),
+    spokes: 6,
+    dish: false,
+    rim: Role::Dark,
+    caliper: None,
+    lugs: true,
+    spare: Some(([0.0, 1.25, -2.36], 0.38)),
+    arch: Arch { gap: 0.06, lip: 0.09, out: 0.04, role: Role::Dark, flare: true },
+};
+
+// ================================================================== Vortex R4: turbo 4WD rally hatch
+
+const VORTEX_BODY: &[Station] = &[
+    st(2.02, [0.22, 0.45, 0.58], [0.78, 0.82, 0.66]),
+    st(1.9, [0.18, 0.58, 0.7], [0.88, 0.9, 0.76]),
+    st(1.2, [0.18, 0.68, 0.8], [0.9, 0.92, 0.78]),
+    st(0.6, [0.18, 0.74, 0.86], [0.9, 0.92, 0.78]),
+    st(-1.2, [0.18, 0.78, 0.9], [0.91, 0.93, 0.8]),
+    st(-1.8, [0.2, 0.8, 0.92], [0.9, 0.92, 0.78]),
+    st(-2.0, [0.26, 0.78, 0.9], [0.84, 0.86, 0.74]),
+];
+
+const VORTEX_CABIN: &[Station] = &[
+    st(0.6, [0.86, 0.86, 0.86], [0.8, 0.78, 0.74]),
+    st(-0.15, [0.88, 1.36, 1.42], [0.84, 0.74, 0.66]),
+    st(-1.55, [0.9, 1.36, 1.42], [0.84, 0.74, 0.66]),
+    st(-1.92, [0.92, 1.0, 1.02], [0.8, 0.76, 0.7]),
+];
+
+fn vortex_dress(k: &mut Kit) {
+    k.top_glass(0.56, -0.12, 0.07);
+    k.top_glass(-1.58, -1.88, 0.08);
+    k.side_window((0.5, -0.12), (-0.62, -0.62), 0.03, 0.05, Role::Glass);
+    k.side_window((-0.7, -0.7), (-1.45, -1.3), 0.03, 0.05, Role::Glass);
+    // headlights, grille, a pair of spot lamps in the bumper
+    k.laid(Proj::Front, &rrect(0.56, 0.6, 0.18, 0.065, 0.02), Role::Black, 3, true);
+    k.laid(Proj::Front, &rrect(0.56, 0.6, 0.16, 0.05, 0.02), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.0, 0.58, 0.32, 0.07, 0.02), Role::Black, 3, false);
+    k.laid(Proj::Front, &rrect(0.0, 0.33, 0.6, 0.09, 0.03), Role::Dark, 3, false);
+    k.spot([0.3, 0.36, 2.03], 0.085, 0.08, true);
+    // bonnet vent, roof scoop, big wing on the hatch
+    k.decal(Proj::Top, &rrect(0.0, 1.0, 0.3, 0.17, 0.03), Role::Black, 3);
+    k.part([0.0, 1.45, -0.55], [0.32, 0.08, 0.32], 0.03, Role::Dark, false);
+    k.part([0.0, 1.5, -1.86], [1.46, 0.04, 0.3], 0.015, Role::Paint, false);
+    k.part([0.5, 1.43, -1.84], [0.04, 0.14, 0.14], 0.01, Role::Dark, true);
+    // tail lights, exhaust, mud flaps, mirrors
+    k.laid(Proj::Back, &rrect(0.64, 0.76, 0.14, 0.07, 0.02), Role::Black, 3, true);
+    k.laid(Proj::Back, &rrect(0.64, 0.76, 0.12, 0.055, 0.02), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.5, 0.2, 0.055), Role::Plate, 3, false);
+    k.part([0.0, 0.36, -2.02], [1.5, 0.12, 0.06], 0.02, Role::Dark, false);
+    k.rod([0.48, 0.26, -1.95], [0.48, 0.26, -2.14], 0.05, 0.055, 14, Role::Metal, true, false);
+    k.part([0.78, 0.2, -1.72], [0.2, 0.28, 0.02], 0.005, Role::Dark, true);
+    k.part([0.78, 0.2, 0.72], [0.2, 0.24, 0.02], 0.005, Role::Dark, true);
+    k.mirrors(0.45, 0.98, 0.88, Role::Paint);
+    seams(k, &[0.55, -0.64]);
+    handles(k, &[-0.5], 0.7);
+}
+
+fn vortex_livery(k: &mut Kit) {
+    // rally colours: a band low on the sides and a stripe over the bonnet and roof
+    k.side_strip(2.0, -2.0, 0.05, 0.4, Role::Second, 0);
+    k.decal(Proj::Top, &rect(0.0, 0.0, 0.14, 2.0), Role::Second, 0);
+}
+
+pub const VORTEX: CarModel = CarModel {
+    body: VORTEX_BODY,
+    cabin: VORTEX_CABIN,
+    round: [0.04, 0.07, 0.1],
+    cabin_round: [0.02, 0.05, 0.09],
+    crown: 0.025,
+    roof_crown: 0.03,
+    dress: vortex_dress,
+    livery: vortex_livery,
+    stripes: (0.14, 0.32),
+    door: (-0.05, 0.5, 0.38),
+    spokes: 6,
+    dish: true,
+    rim: Role::White,
+    caliper: Some(RED_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.05, lip: 0.07, out: 0.03, role: Role::Paint, flare: true },
+};
+
+// ================================================================== Aster B: mid-engine rally coupé
+
+const ASTER_BODY: &[Station] = &[
+    st(1.95, [0.2, 0.38, 0.46], [0.76, 0.82, 0.7]),
+    st(1.8, [0.16, 0.48, 0.56], [0.88, 0.92, 0.78]),
+    st(1.0, [0.16, 0.6, 0.68], [0.92, 0.94, 0.8]),
+    st(0.3, [0.16, 0.66, 0.74], [0.92, 0.94, 0.8]),
+    st(-1.2, [0.16, 0.74, 0.84], [0.94, 0.97, 0.82]),
+    st(-1.8, [0.18, 0.76, 0.86], [0.92, 0.94, 0.8]),
+    st(-1.95, [0.24, 0.74, 0.84], [0.86, 0.88, 0.76]),
+];
+
+const ASTER_CABIN: &[Station] = &[
+    st(0.95, [0.66, 0.66, 0.66], [0.82, 0.8, 0.74]),
+    st(0.0, [0.72, 1.12, 1.17], [0.86, 0.72, 0.62]),
+    st(-0.6, [0.76, 1.12, 1.17], [0.86, 0.72, 0.62]),
+    st(-1.3, [0.82, 0.86, 0.88], [0.84, 0.8, 0.74]),
+];
+
+fn aster_dress(k: &mut Kit) {
+    k.top_glass(0.9, 0.04, 0.06);
+    k.side_window((0.82, 0.02), (-0.55, -0.45), 0.03, 0.05, Role::Glass);
+    // slim lamps, a pod of four spot lamps on the nose
+    k.laid(Proj::Front, &rrect(0.55, 0.47, 0.17, 0.035, 0.015), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.0, 0.28, 0.5, 0.06, 0.02), Role::Dark, 3, false);
+    k.part([0.0, 0.62, 1.5], [0.98, 0.06, 0.1], 0.02, Role::Dark, false);
+    for x in [0.13f32, 0.37] {
+        k.spot([x, 0.7, 1.58], 0.08, 0.07, true);
+    }
+    // louvres over the engine, a ducktail, side intakes
+    for i in 0..4 {
+        k.decal(Proj::Top, &rect(0.0, -0.75 - i as f32 * 0.13, 0.45, 0.03), Role::Black, 3);
+    }
+    k.part([0.0, 0.96, -1.88], [1.66, 0.04, 0.22], 0.015, Role::Paint, false);
+    k.part([0.6, 0.91, -1.86], [0.04, 0.08, 0.12], 0.01, Role::Dark, true);
+    k.sides(&poly(&[(-0.4, 0.42), (-0.6, 0.42), (-0.72, 0.62), (-0.45, 0.62)]), Role::Black, 3);
+    // round tail lamps, twin exhausts, mirrors
+    for x in [0.42f32, 0.68] {
+        k.laid(Proj::Back, &circle(x, 0.62, 0.075), Role::Black, 3, true);
+        k.laid(Proj::Back, &circle(x, 0.62, 0.06), Role::Tail, 4, true);
+    }
+    k.laid(Proj::Back, &rect(0.0, 0.32, 0.7, 0.08), Role::Dark, 3, false);
+    k.rod([0.2, 0.3, -1.9], [0.2, 0.3, -2.06], 0.045, 0.05, 14, Role::Chrome, true, true);
+    k.mirrors(0.55, 0.84, 0.88, Role::Paint);
+    seams(k, &[0.85, -0.3]);
+    handles(k, &[-0.2], 0.62);
+}
+
+fn aster_livery(k: &mut Kit) {
+    // three thin bands along the sides
+    for (f0, f1) in [(0.36, 0.44), (0.5, 0.58), (0.64, 0.72)] {
+        k.side_strip(1.85, -1.85, f0, f1, Role::Second, 0);
+    }
+}
+
+pub const ASTER: CarModel = CarModel {
+    body: ASTER_BODY,
+    cabin: ASTER_CABIN,
+    round: [0.04, 0.08, 0.12],
+    cabin_round: [0.02, 0.05, 0.1],
+    crown: 0.03,
+    roof_crown: 0.03,
+    dress: aster_dress,
+    livery: aster_livery,
+    stripes: (0.08, 0.24),
+    door: (0.3, 0.44, 0.34),
+    spokes: 8,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: Some(YELLOW_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.05, lip: 0.08, out: 0.035, role: Role::Paint, flare: true },
+};
+
+// ================================================================== Kestrel 1600: classic RWD rally saloon
+
+const KESTREL_BODY: &[Station] = &[
+    st(2.05, [0.26, 0.5, 0.62], [0.76, 0.8, 0.7]),
+    st(1.98, [0.22, 0.62, 0.7], [0.8, 0.83, 0.74]),
+    st(1.0, [0.22, 0.66, 0.74], [0.81, 0.83, 0.76]),
+    st(0.55, [0.22, 0.68, 0.76], [0.81, 0.83, 0.76]),
+    st(-1.3, [0.22, 0.7, 0.78], [0.81, 0.83, 0.76]),
+    st(-1.95, [0.24, 0.7, 0.78], [0.8, 0.82, 0.74]),
+    st(-2.05, [0.3, 0.66, 0.76], [0.78, 0.8, 0.72]),
+];
+
+const KESTREL_CABIN: &[Station] = &[
+    st(0.55, [0.78, 0.78, 0.78], [0.76, 0.74, 0.72]),
+    st(0.0, [0.8, 1.3, 1.36], [0.78, 0.7, 0.64]),
+    st(-1.0, [0.8, 1.3, 1.36], [0.78, 0.7, 0.64]),
+    st(-1.45, [0.8, 0.8, 0.8], [0.76, 0.74, 0.72]),
+];
+
+fn kestrel_dress(k: &mut Kit) {
+    k.top_glass(0.5, 0.03, 0.06);
+    k.top_glass(-1.03, -1.42, 0.07);
+    k.side_window((0.45, 0.0), (-0.5, -0.5), 0.03, 0.05, Role::Glass);
+    k.side_window((-0.56, -0.56), (-1.3, -0.98), 0.03, 0.05, Role::Glass);
+    // four round lamps in a black grille, chrome bumpers, two big spot lamps
+    k.laid(Proj::Front, &rect(0.0, 0.56, 0.72, 0.1), Role::Black, 3, false);
+    for x in [0.42f32, 0.62] {
+        k.laid(Proj::Front, &circle(x, 0.56, 0.075), Role::Chrome, 4, true);
+        k.laid(Proj::Front, &circle(x, 0.56, 0.06), Role::Head, 5, true);
+    }
+    k.part([0.0, 0.34, 2.08], [1.66, 0.08, 0.08], 0.03, Role::Chrome, false);
+    k.part([0.0, 0.38, -2.08], [1.66, 0.08, 0.08], 0.03, Role::Chrome, false);
+    k.spot([0.22, 0.48, 2.12], 0.1, 0.08, true);
+    // tail lights, mud flaps, mirrors, exhaust, roof vent
+    k.laid(Proj::Back, &rect(0.58, 0.58, 0.16, 0.055), Role::Black, 3, true);
+    k.laid(Proj::Back, &rect(0.58, 0.58, 0.145, 0.042), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.52, 0.2, 0.055), Role::Plate, 3, false);
+    k.part([0.78, 0.2, -1.62], [0.2, 0.26, 0.02], 0.005, Role::Dark, true);
+    k.mirrors(0.45, 0.88, 0.84, Role::Chrome);
+    k.rod([-0.45, 0.24, -2.0], [-0.45, 0.24, -2.14], 0.04, 0.04, 12, Role::Chrome, true, false);
+    k.part([0.0, 1.38, -0.5], [0.3, 0.04, 0.24], 0.015, Role::Black, false);
+    seams(k, &[0.45, -0.53, -1.3]);
+    handles(k, &[0.25, -0.68], 0.6);
+}
+
+fn kestrel_livery(k: &mut Kit) {
+    // a contrasting roof and a band along the sides
+    k.decal(Proj::Top, &rect(0.0, -0.5, 0.62, 0.48), Role::Second, 0);
+    k.side_strip(2.0, -2.0, 0.55, 0.68, Role::Second, 0);
+}
+
+pub const KESTREL: CarModel = CarModel {
+    body: KESTREL_BODY,
+    cabin: KESTREL_CABIN,
+    round: [0.03, 0.05, 0.08],
+    cabin_round: [0.02, 0.04, 0.07],
+    crown: 0.02,
+    roof_crown: 0.025,
+    dress: kestrel_dress,
+    livery: kestrel_livery,
+    stripes: (0.1, 0.25),
+    door: (0.0, 0.46, 0.34),
+    spokes: 8,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: None,
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.045, lip: 0.05, out: 0.02, role: Role::Paint, flare: true },
+};
