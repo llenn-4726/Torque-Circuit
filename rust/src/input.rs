@@ -4,7 +4,6 @@
 //! arrows in menus, and F11 stay fixed. The gamepad buttons of the same actions
 //! can be remapped too (Paramètres > Boutons de la manette); in menus the
 //! D-pad, A (ok), B (back) and Start (ok) stay fixed.
-//! Port twin: ../csharp/Controls.cs.
 
 use crate::physics::Input;
 use crate::profile::Settings;
@@ -37,7 +36,7 @@ pub const MAX_KEYS: usize = 3;
 const DEFAULT_KEYS: [&[&str]; 8] = [&["Z", "W", "Up"], &["S", "Down"], &["Q", "A", "Left"], &["D", "Right"], &["Space"], &["C"], &["R"], &["P"]];
 
 /// Keys that can be bound: (name in the save file, label, key). The names
-/// are the same in the C# port; Échap and F11 are left out on purpose.
+/// are stable; Échap and F11 are left out on purpose.
 pub(crate) const KEYS: &[(&str, &str, KeyCode)] = &[
     ("A", "A", KeyCode::A),
     ("B", "B", KeyCode::B),
@@ -126,7 +125,7 @@ pub(crate) const KEYS: &[(&str, &str, KeyCode)] = &[
 ];
 
 /// Gamepad buttons that can be bound: (name in the save file, label, button).
-/// The names are the same in the C# port. LT and RT read how far they are pressed.
+/// LT and RT read how far they are pressed.
 pub const PAD_BUTTONS: [(&str, &str, Button); 16] = [
     ("South", "A / Croix", Button::South),
     ("East", "B / Rond", Button::East),
@@ -216,8 +215,7 @@ pub fn pressed_key_name() -> Option<&'static str> {
     KEYS.iter().find(|(_, _, k)| is_key_pressed(*k)).map(|(n, _, _)| *n)
 }
 
-/// Raw axes a steering wheel and its pedals may use, in the order of the C#
-/// port (raylib's gamepad axes): (label, gilrs axis).
+/// Raw axes a steering wheel and its pedals may use: (label, gilrs axis).
 pub const AXES: [(&str, Axis); 6] = [
     ("Axe 1 (stick gauche X)", Axis::LeftStickX),
     ("Axe 2 (stick gauche Y)", Axis::LeftStickY),

@@ -1,6 +1,6 @@
 //! Procedural sound, no audio files: engine (harmonics + noise, pitch from
 //! the revs), tyre screech (band-passed noise), countdown beeps, impacts and
-//! menu clicks. The same synth runs in the C# port (../csharp/Audio.cs).
+//! menu clicks.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -134,7 +134,7 @@ struct Voice {
     t: f32,
 }
 
-/// The synthesizer; it has no state outside this struct, so both ports sound the same.
+/// The synthesizer; it has no state outside this struct.
 pub struct Synth {
     rate: f32,
     phase: f32,
@@ -211,7 +211,7 @@ impl Synth {
     }
 
     fn white(&mut self) -> f32 {
-        // xorshift32, same sequence in both ports
+        // xorshift32
         let mut x = self.noise;
         x ^= x << 13;
         x ^= x >> 17;

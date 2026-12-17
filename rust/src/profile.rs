@@ -1,7 +1,6 @@
 //! The player's save: money, garage (upgrades bought, loadouts, paint),
-//! settings, lap records and leaderboards. JSON file shared with the C# port.
+//! settings, lap records and leaderboards. JSON file.
 //! Older files are migrated on load (see `migrate`).
-//! Port twin: ../csharp/Profile.cs.
 
 use crate::cars::{Handling, Levels, PART_COUNT, TUNES};
 use serde::{Deserialize, Serialize};

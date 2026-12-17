@@ -1,23 +1,17 @@
 # Torque Circuit
 
-A native 3D racing game for Linux and Windows, written twice with the same rules, tables, physics and network protocol:
-
-| Port | Folder | Stack | Executable |
-|---|---|---|---|
-| Rust | `rust/` | macroquad 0.4, gilrs 0.11 (gamepad), cpal 0.18 (sound), tungstenite 0.30 (WebSocket), serde | `rust/target/release/torque-circuit` |
-| C# | `csharp/` | .NET 10, Raylib-cs 8.1, System.Net.WebSockets, System.Text.Json | `csharp/build/publish/torque-circuit` |
-
-Both ports read and write the same save file and can race each other online, Linux and Windows mixed.
+A native 3D rally and circuit racing game for Linux and Windows, written in Rust: macroquad 0.4, gilrs 0.11
+(gamepad), cpal 0.18 (sound), tungstenite 0.30 (WebSocket), serde. One executable, nothing else to install.
+Linux and Windows players can race each other online.
 
 ## Play on Windows
 
 Download `TorqueCircuit-windows-x64.zip` from the [releases](../../releases) (or from the latest run of the
-**build** workflow under *Actions*), unzip it anywhere and double-click a game:
+**build** workflow under *Actions*), unzip it anywhere and double-click the game:
 
 | File | What it is |
 |---|---|
-| `TorqueCircuit-Rust.exe` | the Rust port |
-| `TorqueCircuit-CSharp.exe` | the C# port (self-contained: no .NET install needed) |
+| `TorqueCircuit.exe` | the game |
 | `autoriser-pare-feu.bat` | lets other PCs join a game you host (see below) |
 
 Nothing to install. The save goes to `%APPDATA%\torque-circuit\profile.json`.
@@ -31,12 +25,10 @@ to *Private* in the Windows settings, not *Public*.
 
 ## Play on Linux
 
-```bash
-# Rust
-cd rust && cargo run --release
+Download `TorqueCircuit-linux-x64.tar.gz` from the releases and run `./torque-circuit`, or build it:
 
-# C# (self-contained executable, no .NET needed to play)
-./csharp/build/publish/torque-circuit
+```bash
+cd rust && cargo run --release
 ```
 
 ### What is in the game
@@ -161,7 +153,7 @@ leaderboards, last host address. Values out of range are repaired on load.
 
 - **Lap records** are keyed `"<circuit><layout>-<car>-<levels>-<preparation>"`, for example `2rwa-1-31021-2`
   (Canyon Rouge reversed, wide, alternative section; Bison V8; parts 3 1 0 2 1; Terre).
-- **Ghosts** of the record laps are in `ghosts/<record key>.json` next to the profile (the same files in both ports).
+- **Ghosts** of the record laps are in `ghosts/<record key>.json` next to the profile.
 - **Leaderboards** are keyed `"<circuit><layout>|course-<laps or minutes>-<difficulty>-<opponents>-<weather>"` or
   `"…|chrono-<weather>"`, 10 results each.
 - **Migration**: a version 1 save is upgraded on load. Its records `"map-car"` become `"map-car-?????-?"` (parts
@@ -178,19 +170,19 @@ A save is never lost in silence:
 
 ## How it works
 
-| Module (Rust / C#) | Role |
+| Module | Role |
 |---|---|
-| `physics.rs` / `Physics.cs` | two-axle car model at 240 Hz: Pacejka tyre curve, weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres |
-| `cars.rs` / `Cars.cs` | the 3 cars (physics, lofted body models), upgrade effects and prices, paints, stats measured by a virtual test drive |
-| `maps.rs` / `Maps.cs`, `track.rs` / `Track.cs` | the 3 circuits (polar curves), surfaces, lighting, scenery placed by a seeded RNG (same in both ports) |
-| `ai.rs` / `Ai.cs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking |
-| `race.rs` / `Race.cs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, standings, collisions (cars, rails, scenery), weather and grip, assists, smoke, dust, skid marks, rain, cameras, remote cars |
-| `replay.rs` / `Replay.cs` | ghost laps (recording, playback, live gap, JSON files) and the replay of the whole race |
-| `world.rs` / `World.cs`, `gfx.rs` / `Gfx.cs` | 3D: scenery baked into meshes by cell, sky dome, car models, flat lighting with sky/ground ambient, distance fog shader, billboards, text |
-| `hud.rs` / `Hud.cs`, `ui.rs` / `Ui.cs`, `app.rs` / `App.cs` | race HUD (position, times, standings, minimap, speedometer), menu widgets, screens |
-| `audio.rs` / `Audio.cs` | procedural sound (engine harmonics, tyre screech, beeps, hits): the same synth in both ports |
-| `net.rs` / `Net.cs`, `referee.rs` / `Referee.cs` | online play and the host's checks, see below |
-| `profile.rs` / `Profile.cs`, `input.rs` / `Controls.cs` | save file, keyboard and gamepad |
+| `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve, weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres |
+| `cars.rs` | the 3 cars (physics, lofted body models), upgrade effects and prices, paints, stats measured by a virtual test drive |
+| `maps.rs`, `track.rs` | the 3 circuits (polar curves), surfaces, lighting, scenery placed by a seeded RNG |
+| `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking |
+| `race.rs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, standings, collisions (cars, rails, scenery), weather and grip, assists, smoke, dust, skid marks, rain, cameras, remote cars |
+| `replay.rs` | ghost laps (recording, playback, live gap, JSON files) and the replay of the whole race |
+| `world.rs`, `gfx.rs` | 3D: scenery baked into meshes by cell, sky dome, car models, flat lighting with sky/ground ambient, distance fog shader, billboards, text |
+| `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer), menu widgets, screens |
+| `audio.rs` | procedural sound (engine harmonics, tyre screech, beeps, hits) |
+| `net.rs`, `referee.rs` | online play and the host's checks, see below |
+| `profile.rs`, `input.rs` | save file, keyboard and gamepad |
 
 ### Online protocol
 
@@ -212,7 +204,7 @@ sends its state 20 times a second.
   silent for 2 s is announced to the host (wait, carry on without them, or back to the lobby). A client who loses the
   host may wait for it (a new try every 3 s) or leave.
 
-The host is also the **referee** (`referee.rs` / `Referee.cs`). It does not trust the clients' positions or times:
+The host is also the **referee** (`referee.rs`). It does not trust the clients' positions or times:
 
 - **Speed.** A state further from the last accepted one than the car could drive is dropped. The limit is the car's
   top speed with every part at level 3, × 1.25, plus 10 m. Going back to the last checkpoint (`R`) is allowed.
@@ -237,50 +229,28 @@ ping    {ms} / pong {ms}                  both ways, once a second
 
 ## Tests
 
-Both ports run the same checks and must print the same numbers (the AI lap times may differ by a few tenths: float rounding differs between the two math libraries and a lap amplifies it).
-
 ```bash
 cd rust && cargo test --release -- --nocapture
-
-export DOTNET_ROOT=$HOME/.dotnet PATH=$HOME/.dotnet:$PATH
-cd csharp && dotnet run -c Release -- --selftest
 ```
 
-Checks: the balance (each car fastest on its circuit, level 3 saves over 8 % everywhere), the physics against Drift Yard (92.2 km/h after 5 s, top speed 209.1 km/h, 24.0° handbrake slip), steering direction,
+Checks: the balance (each car fastest on its circuit, level 3 saves over 8 % everywhere), the physics of the reference car (92.2 km/h after 5 s, top speed 209.1 km/h, 24.0° handbrake slip), steering direction,
 car stats and upgrades, an AI lap with every car on every map at two skills and three lanes, an AI lap on every layout,
 the chassis preparations (Asphalte wins at night, Terre in the canyon), a 6-car race on every map, a race with every
 option (reversed narrow variant, changing weather, rolling start, no contact), a timed race, the player's sectors,
-session ghost, live gap and replay, the ghost files, the save file (round trip, repair, Rust file read by C#,
+session ghost, live gap and replay, the ghost files, the save file (round trip, repair,
 version 1 migration, leaderboards, broken file kept and backup restored), wheel and pedal mapping, the referee
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, the JSON shape,
 and a host with two clients over loopback (implausible states and client finish messages are not relayed, the LAN
 search finds the host).
 
 Balance numbers (lap time per car, map, part and AI level):
-`cargo test --release balance_report -- --ignored --nocapture` or `torque-circuit --balance`.
+`cargo test --release balance_report -- --ignored --nocapture`.
 
-### Rust / C# parity
-
-`./parity.sh` runs everything that keeps the two ports in step:
-
-- both builds and both test suites;
-- the rules report of each port, which must be the same line for line: 207 lines of tables, prices, prizes,
-  constants, measured stats, grid positions, layouts, weather, AI personalities and preparations;
-- the AI lap times, which may differ by 0.3 s at most;
-- the network probes in both directions.
-
-`PARITY.md` is the checklist to follow for every change. The CI runs `parity.sh` on each push.
-
-Rust against C# online (run one line in each terminal):
+Network probe between two running games (run one line in each terminal):
 
 ```bash
-# Rust hosts, C# joins
 cd rust && TORQUE_PROBE=host:47910 cargo test --release probe -- --ignored --nocapture
-./csharp/build/publish/torque-circuit --net-test join 127.0.0.1:47910
-
-# C# hosts, Rust joins
-./csharp/build/publish/torque-circuit --net-test host 47911
-cd rust && TORQUE_PROBE=join:127.0.0.1:47911 cargo test --release probe -- --ignored --nocapture
+cd rust && TORQUE_PROBE=join:127.0.0.1:47910 cargo test --release probe -- --ignored --nocapture
 ```
 
 Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, solo and its options, a race on each map with rain and a variant, results,
@@ -289,26 +259,8 @@ and saves `/tmp/tc-<label>.png`. It earns no money, but it saves the profile: se
 
 ## Development
 
-```bash
-# .NET SDK installed in ~/.dotnet (not on PATH); build output goes to csharp/build/
-export DOTNET_ROOT=$HOME/.dotnet PATH=$HOME/.dotnet:$PATH
-cd csharp && dotnet run -c Release
-dotnet publish TorqueCircuit.csproj -c Release -r linux-x64 --self-contained true \
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o build/publish
-```
-
-Change a rule, a table or a constant in **both ports**, then run `./parity.sh` (see `PARITY.md`).
-
-Windows builds: the **build** workflow (`.github/workflows/build.yml`) builds and tests both ports on
-`windows-latest` and `ubuntu-latest` and uploads the zips. Pushing a tag such as `v1.0.0` publishes them as a release.
-The C# port can also be built for Windows from Linux:
-
-```bash
-dotnet publish csharp -c Release -r win-x64 --self-contained -p:PublishSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true -o build/win
-```
-
-Release builds on Windows open no console window. The C# test flags (`--selftest`, `--parity`, `--net-test`)
-still print into the console they are started from.
+Windows builds: the **build** workflow (`.github/workflows/build.yml`) builds and tests the game on
+`windows-latest` and `ubuntu-latest` and uploads the archives. Pushing a tag such as `v1.0.0` publishes them as a
+release. Release builds on Windows open no console window.
 
 The font is DejaVu Sans Bold (`assets/`, see `assets/LICENSE-DejaVu.txt`).

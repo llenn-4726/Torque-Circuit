@@ -1,5 +1,4 @@
 //! The environments: layout, relief, surfaces, lighting, colours and scenery.
-//! Port twin: ../csharp/Maps.cs (keep the tables identical).
 
 use crate::physics::Surface;
 

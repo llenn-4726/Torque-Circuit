@@ -1,8 +1,6 @@
 //! Ghost laps and race replays: car poses sampled 20 times a second.
 //! A ghost is one lap of one car, saved next to the profile for the lap
 //! records; a recording is the whole race, kept in memory for the replay.
-//! JSON shapes shared with the C# port.
-//! Port twin: ../csharp/Replay.cs.
 
 use crate::ai::wrap_angle;
 use macroquad::math::{vec2, Vec2};
@@ -200,7 +198,7 @@ mod tests {
         // the live gap: the ghost reached segment 15 after 1.5 s
         let at = g.time_at(15, 0.5).unwrap();
         assert!((at - 1.55).abs() < 0.03, "{at}");
-        // the JSON shape both ports read
+        // the JSON shape of a ghost file
         let text = serde_json::to_string(&g).unwrap();
         assert!(text.starts_with(r#"{"version":1,"car":1,"paint":4,"lap":3.0,"samples":[[0.0,0.0,0.0,0.0],"#), "{text}");
         let back: Ghost = serde_json::from_str(&text).unwrap();

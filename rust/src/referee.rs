@@ -3,7 +3,6 @@
 //! speeds no car can reach), follows each car through the checkpoints in
 //! order, counts the laps and times the finish with its own clock. The host
 //! then sends the official progress and finish times to everybody.
-//! Port twin: ../csharp/Referee.cs.
 
 use crate::cars::{build_params, measure, specs, Handling, MAX_LEVEL, PART_COUNT};
 use crate::maps::maps;

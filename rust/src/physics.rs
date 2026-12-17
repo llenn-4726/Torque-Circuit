@@ -1,6 +1,5 @@
 //! Car physics: a 2D "bicycle" model with two axles, a simplified Pacejka
 //! tyre curve, weight transfer and a friction circle on each axle.
-//! Port twin: ../csharp/Physics.cs (keep both in step).
 //!
 //! Conventions:
 //! - world plane is (x, z); `pos.x` = world x, `pos.y` = world z

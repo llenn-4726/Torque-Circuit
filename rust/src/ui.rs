@@ -1,6 +1,5 @@
 //! Menu widgets: a list of rows (keyboard, gamepad and mouse), the map
 //! preview, the car turntable and the stat bars.
-//! Port twin: ../csharp/Ui.cs.
 
 use crate::cars::{all_specs, Stats, STAT_NAMES};
 use crate::gfx::{fmt_time, panel, text, text_center, text_right, text_width, with_alpha, Batch, Light};

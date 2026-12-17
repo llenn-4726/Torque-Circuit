@@ -1,7 +1,6 @@
 //! Race HUD: position, laps and times, sectors and live gap to the best lap,
 //! standings, braking hint, weather, minimap, speedometer, countdown and
 //! short messages.
-//! Port twin: ../csharp/Hud.cs.
 
 use crate::cars::{all_specs, paint};
 use crate::gfx::{fmt_time, panel, text, text_center, text_right, with_alpha};

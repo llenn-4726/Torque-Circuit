@@ -1,6 +1,5 @@
 //! Closed circuit generated from a polar curve, the lookup that tells where
 //! a car is on it, and the scenery props placed around it.
-//! Port twin: ../csharp/Track.cs (keep both in step).
 
 use crate::maps::{MapSpec, Scenery, Shape};
 use macroquad::math::{vec2, Vec2};
@@ -366,7 +365,7 @@ impl Track {
     }
 }
 
-/// Tiny deterministic RNG so that both ports place scenery the same way.
+/// Tiny deterministic RNG so that scenery always lands in the same places.
 pub struct Rng(pub u32);
 
 impl Rng {

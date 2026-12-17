@@ -1,6 +1,5 @@
 //! Drawing helpers: a triangle batch with flat directional lighting, boxes and
 //! cylinders, static meshes, the UI font and text, and the alpha fix-up pass.
-//! Port twin: ../csharp/Gfx.cs.
 
 use crate::maps::{Lighting, Rgb};
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Comparison, Equation, PipelineParams, UniformType};

@@ -1,5 +1,4 @@
 //! The three cars, their upgrades, their 3D models (as data) and their stats.
-//! Port twin: ../csharp/Cars.cs (keep the tables identical).
 
 use crate::physics::{Car, CarParams, Input, Surface};
 use macroquad::math::{vec2, vec3, Vec2, Vec3};

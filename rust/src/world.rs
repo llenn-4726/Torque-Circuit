@@ -1,6 +1,5 @@
 //! The 3D world of a map: ground, road, kerbs, guard rails, scenery (baked
 //! once into static meshes), the start gantry, and the car models.
-//! Port twin: ../csharp/World.cs.
 
 use crate::cars::{paint, wheel_layout, CarModel, CarSpec, Role, Station};
 use crate::gfx::{fog_off, fog_on, rgb, rgba, to3, with_alpha, Batch, Billboards, Fog, Light};
@@ -489,7 +488,7 @@ impl World {
     }
 }
 
-/// Hash of a lattice point, 0..1 (the same bits in both ports).
+/// Hash of a lattice point, 0..1.
 fn hash01(ix: i32, iz: i32) -> f32 {
     let mut h = (ix as u32).wrapping_mul(0x8DA6_B343) ^ (iz as u32).wrapping_mul(0xD816_3841);
     h ^= h >> 13;
@@ -609,7 +608,7 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
             }
         }
         PropKind::Building => {
-            // footprint from the yaw, windows from the position: the same in both ports
+            // footprint from the yaw, windows from the position
             let h = 40.0 * s;
             let w = 16.0 + (p.yaw * 37.0) % 18.0;
             let d = 16.0 + (p.yaw * 53.0) % 16.0;

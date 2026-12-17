@@ -1,7 +1,6 @@
-//! Torque Circuit (Rust / macroquad port): a racing game with three cars,
-//! three maps, AI opponents, a garage with upgrades, and online races over
-//! WebSockets. Shares its rules, tables and network protocol with the C#
-//! port in ../csharp, so both versions play the same and can race together.
+//! Torque Circuit (Rust / macroquad): a rally and circuit racing game with
+//! AI opponents, a garage with upgrades, long stages with hills, and online
+//! races over WebSockets.
 
 // a release build on Windows opens no console window next to the game
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
@@ -20,7 +19,6 @@ mod profile;
 mod race;
 mod referee;
 mod replay;
-mod parity;
 mod track;
 mod ui;
 mod world;

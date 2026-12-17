@@ -3,7 +3,6 @@
 //! options, garage with loadouts, settings, leaderboards, online (host /
 //! join / lobby, LAN list), the race with its pause menu, the results, the
 //! championship table and the replay.
-//! Port twin: ../csharp/App.cs.
 
 use crate::ai::{lap_time, road_grip, AiDriver, STYLES};
 use crate::audio::{Audio, Sfx};
@@ -1499,7 +1498,7 @@ impl App {
             format!("Votre adresse sur le réseau local : {ip}   (port {PORT})"),
             "Pour jouer par Internet, l'hôte doit ouvrir ce port (TCP) sur sa box.".to_string(),
             format!("Voiture : {} (changez-la au garage)", all_specs()[self.profile.car].name),
-            "Jusqu'à 6 joueurs ; les versions Rust et C# du jeu peuvent jouer ensemble.".to_string(),
+            "Jusqu'à 6 joueurs, sur le réseau local ou par Internet.".to_string(),
         ];
         if cfg!(windows) {
             lines.push(WINDOWS_FIREWALL.to_string());

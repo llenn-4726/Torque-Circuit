@@ -1,7 +1,6 @@
 //! One race: the grid, the countdown, physics for every car, laps and
 //! checkpoints, standings, collisions (cars, scenery, guard rails), smoke,
 //! dust and skid marks, and the camera.
-//! Port twin: ../csharp/Race.cs.
 
 use crate::ai::{road_grip, wrap_angle, AiDriver};
 use crate::cars::{all_specs, build_tuned, Handling, Levels};

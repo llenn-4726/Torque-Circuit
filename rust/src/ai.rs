@@ -1,6 +1,5 @@
 //! AI driver: looks ahead along the track, works out how fast it can take
 //! each coming corner, brakes in time, and steers toward a point on its lane.
-//! Port twin: ../csharp/Ai.cs (keep both in step).
 
 use crate::physics::{Car, CarParams, Input, Surface};
 use crate::track::{Track, TrackPos};
@@ -80,7 +79,9 @@ impl AiDriver {
         let seg = track.length / n as f32;
         let mut best = 80.0f32;
         // planned braking stays well below the grip: the brake law lags a little
-        let decel = BRAKE_PLAN * style.brake * grip.min(brake_g) * 9.81 * skill;
+        let mut decel = BRAKE_PLAN * style.brake * grip.min(brake_g) * 9.81 * skill;
+        // downhill the brakes fight gravity too: plan the braking earlier
+        decel = (decel + 9.81 * track.grade(from).min(0.0)).max(1.0);
         for k in 1..90 {
             let i = (from + k) % n;
             // radius from the change of direction over 2 segments: short

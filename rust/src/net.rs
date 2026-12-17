@@ -4,8 +4,7 @@
 //! drops impossible states, rewrites the race progress with its own count,
 //! and is the only one to announce finish times.
 //!
-//! Messages are JSON text frames tagged by "t", the same in the C# port
-//! (../csharp/Net.cs), so Rust and C# players can race together:
+//! Messages are JSON text frames tagged by "t":
 //!   hello   {name, car, color, version}        client -> host
 //!   welcome {id}                               host -> client
 //!   reject  {reason}                           host -> client
@@ -923,10 +922,10 @@ mod tests {
         assert!(why.starts_with("Connexion impossible"), "{why}");
     }
 
-    /// Cross-port check with the C# build (run by hand, see README):
+    /// Network check against another running build (run by hand):
     ///   TORQUE_PROBE=host:47910 cargo test --release probe -- --ignored --nocapture
     ///   TORQUE_PROBE=join:127.0.0.1:47910 ...
-    /// The other side runs `torque-circuit --net-test join 127.0.0.1:47910` (or `host 47910`).
+    /// The other side runs the same test with the other role.
     #[test]
     #[ignore]
     fn probe() {
@@ -940,7 +939,7 @@ mod tests {
     fn probe_host(port: u16) -> bool {
         let me = PlayerInfo { id: 0, name: "Rust".into(), car: 0, color: 0 };
         let mut host = Net::Host(Host::start(me, 2, 1, port).unwrap());
-        // a reversed, wide layout in the rain: the grid boxes must agree across the ports
+        // a reversed, wide layout in the rain: the grid boxes must agree on both sides
         if let Net::Host(h) = &mut host {
             h.opts = probe_options();
         }
