@@ -533,6 +533,10 @@ fn kestrel_dress(k: &mut Kit) {
     k.part([0.0, 0.34, 2.08], [1.66, 0.08, 0.08], 0.03, Role::Chrome, false);
     k.part([0.0, 0.38, -2.08], [1.66, 0.08, 0.08], 0.03, Role::Chrome, false);
     k.spot([0.22, 0.48, 2.12], 0.1, 0.08, true);
+    k.laid(Proj::Front, &rrect(0.66, 0.42, 0.06, 0.02, 0.01), Role::Amber, 3, true);
+    // a matt black panel against the glare in front of the windscreen, sills
+    k.decal(Proj::Top, &rrect(0.0, 0.84, 0.5, 0.3, 0.04), Role::Dark, 1);
+    sills(k, 0.0, 0.1, Role::Dark);
     // tail lights, mud flaps, mirrors, exhaust, roof vent
     k.laid(Proj::Back, &rect(0.58, 0.58, 0.16, 0.055), Role::Black, 3, true);
     k.laid(Proj::Back, &rect(0.58, 0.58, 0.145, 0.042), Role::Tail, 4, true);
