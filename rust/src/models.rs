@@ -376,12 +376,15 @@ fn vortex_dress(k: &mut Kit) {
     k.laid(Proj::Front, &rrect(0.56, 0.6, 0.16, 0.05, 0.02), Role::Head, 4, true);
     k.laid(Proj::Front, &rrect(0.0, 0.58, 0.32, 0.07, 0.02), Role::Black, 3, false);
     k.laid(Proj::Front, &rrect(0.0, 0.33, 0.6, 0.09, 0.03), Role::Dark, 3, false);
-    k.spot([0.3, 0.36, 2.03], 0.085, 0.08, true);
+    k.spot([0.32, 0.37, 2.09], 0.08, 0.12, true);
+    k.laid(Proj::Front, &rrect(0.7, 0.51, 0.06, 0.02, 0.01), Role::Amber, 3, true);
     // bonnet vent, roof scoop, big wing on the hatch
     k.decal(Proj::Top, &rrect(0.0, 1.0, 0.3, 0.17, 0.03), Role::Black, 3);
     k.part([0.0, 1.45, -0.55], [0.32, 0.08, 0.32], 0.03, Role::Dark, false);
-    k.part([0.0, 1.5, -1.86], [1.46, 0.04, 0.3], 0.015, Role::Paint, false);
-    k.part([0.5, 1.43, -1.84], [0.04, 0.14, 0.14], 0.01, Role::Dark, true);
+    // a wing off the back of the roof, with end plates
+    let wing = Mat4::from_translation(vec3(0.0, 1.45, -1.72)) * Mat4::from_rotation_x(0.1);
+    k.part_at(&wing, [0.0, 0.0, 0.0], [1.34, 0.035, 0.36], 0.015, Role::Paint, false);
+    k.part_at(&wing, [0.66, 0.03, -0.02], [0.03, 0.12, 0.38], 0.01, Role::Dark, true);
     // tail lights, exhaust, mud flaps, mirrors
     k.laid(Proj::Back, &rrect(0.64, 0.76, 0.14, 0.07, 0.02), Role::Black, 3, true);
     k.laid(Proj::Back, &rrect(0.64, 0.76, 0.12, 0.055, 0.02), Role::Tail, 4, true);
