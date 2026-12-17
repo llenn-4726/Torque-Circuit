@@ -3,7 +3,7 @@
 //! proportions follow real cars of each class; no real model is copied.
 
 use crate::carmesh::{circle, poly, rect, rrect, Kit, Proj, Role};
-use macroquad::prelude::Color;
+use macroquad::prelude::{vec3, Color, Mat4};
 
 /// One cross-section of a lofted shape, in car space (x left, y up, z
 /// forward): on each side three points, from the sill (0) by the shoulder
@@ -93,6 +93,14 @@ fn seams(k: &mut Kit, zs: &[f32]) {
     }
 }
 
+/// A sill between the wheel arches on each side, up to `high` of the side's height.
+fn sills(k: &mut Kit, high: f32, role: Role) {
+    let a = k.model.arch;
+    let r = k.spec.wheel_radius + a.gap + a.lip * 0.5;
+    let (f, b) = (k.spec.base.cg_front - r, -k.spec.base.cg_rear + r);
+    k.side_strip(f, b, 0.0, high, role, 1);
+}
+
 /// A door handle on each side.
 fn handles(k: &mut Kit, zs: &[f32], y: f32) {
     for &z in zs {
@@ -130,16 +138,25 @@ fn lynx_dress(k: &mut Kit) {
     k.laid(Proj::Front, &poly(&[(0.43, 0.455), (0.77, 0.48), (0.75, 0.545), (0.47, 0.53)]), Role::Head, 4, true);
     k.laid(Proj::Front, &rrect(0.0, 0.3, 0.42, 0.075, 0.03), Role::Dark, 3, false);
     k.laid(Proj::Front, &rrect(0.64, 0.29, 0.1, 0.045, 0.02), Role::Dark, 3, true);
-    // tail lights, diffuser, plate, exhausts
+    k.laid(Proj::Front, &circle(0.64, 0.29, 0.03), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.7, 0.395, 0.055, 0.016, 0.01), Role::Amber, 3, true);
+    // tail lights joined by a black panel, reversing lamps, diffuser, plate, exhausts
     k.laid(Proj::Back, &poly(&[(0.38, 0.62), (0.83, 0.62), (0.8, 0.72), (0.4, 0.72)]), Role::Black, 3, true);
+    k.laid(Proj::Back, &rect(0.0, 0.67, 0.4, 0.04), Role::Black, 3, false);
     k.laid(Proj::Back, &poly(&[(0.41, 0.635), (0.8, 0.635), (0.78, 0.705), (0.43, 0.705)]), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rrect(0.49, 0.67, 0.035, 0.02, 0.01), Role::White, 5, true);
     k.laid(Proj::Back, &rect(0.0, 0.34, 0.66, 0.08), Role::Dark, 3, false);
     k.laid(Proj::Back, &rect(0.0, 0.52, 0.2, 0.055), Role::Plate, 3, false);
     k.rod([0.3, 0.3, -2.05], [0.3, 0.3, -2.24], 0.042, 0.045, 14, Role::Metal, true, true);
     // ducktail, splitter, mirrors
-    k.part([0.0, 0.9, -2.02], [1.48, 0.035, 0.3], 0.015, Role::Paint, false);
+    let tail = Mat4::from_translation(vec3(0.0, 0.885, -2.06)) * Mat4::from_rotation_x(-0.14);
+    k.part_at(&tail, [0.0, 0.0, 0.0], [1.22, 0.028, 0.22], 0.012, Role::Paint, false);
     k.part([0.0, 0.18, 2.12], [1.46, 0.03, 0.2], 0.01, Role::Dark, false);
     k.mirrors(0.38, 0.92, 0.86, Role::Paint);
+    sills(k, 0.1, Role::Dark);
+    // a vent behind the door, the fuel filler
+    k.sides(&poly(&[(-0.86, 0.47), (-1.12, 0.47), (-1.12, 0.6)]), Role::Black, 2);
+    k.decal(Proj::Right, &circle(-1.58, 0.7, 0.045), Role::Black, 2);
     seams(k, &[0.5, -0.64]);
     handles(k, &[-0.5], 0.66);
 }
