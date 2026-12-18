@@ -11,6 +11,7 @@ mod audio;
 mod bench;
 mod carmesh;
 mod cars;
+mod drift;
 mod gfx;
 mod gpu;
 mod hud;
@@ -93,6 +94,8 @@ async fn main() {
     let shot = std::env::var("TORQUE_SHOT").ok();
     if shot.is_some() {
         app.autopilot = Some(ai::AiDriver::new(0.95, 0.0));
+        // the script counts frames: 60 of them make a second of the game
+        app.fixed_dt = Some(1.0 / 60.0);
     }
     // TORQUE_MODELS=/some/prefix: every car from several angles, saved as
     // pictures (TORQUE_MODELS_CAR=index for one car, TORQUE_MODELS_DESIGN=n, TORQUE_MODELS_PARTS=wing,kit,tyres,calipers)

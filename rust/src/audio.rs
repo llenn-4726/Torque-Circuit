@@ -26,6 +26,12 @@ pub enum Sfx {
     Grind,
     /// a bang in the exhaust, with its strength 0..1
     Pop(f32),
+    /// a drift chain banked: a rising arpeggio, longer for a bigger chain (0..1)
+    Chime(f32),
+    /// a drift chain lost
+    Fail,
+    /// a drift linked to the other side
+    Tick,
 }
 
 /// f32 stored in an atomic, shared with the audio thread.
@@ -344,6 +350,19 @@ impl Synth {
                 }
                 Sfx::Pop(s) => (low * 4.0 + (tau * (60.0 + seed * 30.0) * t).sin() * 0.6) * s * 0.5 * (-t * 32.0).exp(),
                 Sfx::Click => (std::f32::consts::TAU * 1400.0 * t).sin() * 0.18 * (-t * 90.0).exp(),
+                Sfx::Chime(level) => {
+                    let notes = [784.0f32, 988.0, 1175.0, 1568.0];
+                    let count = 2 + (level.clamp(0.0, 1.0) * 2.0).round() as usize;
+                    let k = ((t / 0.09) as usize).min(count - 1);
+                    let f = notes[k];
+                    let env = (-(t - k as f32 * 0.09) * 9.0).exp() * if t < 0.55 { 1.0 } else { 0.0 };
+                    ((tau * f * t).sin() + 0.35 * (tau * f * 2.0 * t).sin()) * 0.15 * env
+                }
+                Sfx::Fail => {
+                    let f = 200.0 * (1.0 - t * 1.2).max(0.4);
+                    (2.0 * (f * t).fract() - 1.0) * 0.12 * (1.0 - t / 0.5).max(0.0)
+                }
+                Sfx::Tick => (tau * 2100.0 * t).sin() * 0.1 * (-t * 60.0).exp(),
                 Sfx::Cash => {
                     let f = if t < 0.08 { 1046.0 } else { 1568.0 };
                     (std::f32::consts::TAU * f * t).sin() * 0.2 * (-(t % 0.08) * 20.0).exp() * if t < 0.4 { 1.0 } else { 0.0 }

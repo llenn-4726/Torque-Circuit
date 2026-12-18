@@ -150,7 +150,9 @@ impl World {
         // ground: a grid with two tones mixed by smooth noise, and a finer grain,
         // over the hills; baked in square chunks of GROUND_CHUNK cells
         let cell: f32 = if relief { 12.5 } else { 20.0 };
-        let (gx, gz) = ((1200.0 / cell) as i32, (1020.0 / cell).ceil() as i32);
+        // the ground reaches 350 m past the road, 1200 x 1020 m at least
+        let reach = track.center.iter().fold(vec2(1200.0, 1020.0), |r, c| r.max(c.abs() + 350.0));
+        let (gx, gz) = ((reach.x / cell) as i32, (reach.y / cell).ceil() as i32);
         let (g0, g1) = (rgb(map.ground.0), rgb(map.ground.1));
         let tone = |x: f32, z: f32| {
             let k = value_noise(x / 90.0, z / 90.0) * 0.7 + value_noise(x / 23.0 + 50.0, z / 23.0) * 0.3;
@@ -222,12 +224,14 @@ impl World {
         let up = |p: Vec2, i: usize, y: f32| vec3(p.x, track.height[i % n] + y, p.y);
         let loose = map.road.loose > 0.5;
         let mut road: Vec<(Vec3, f32, Vec<Mesh>)> = Vec::new();
+        let segs = track.segments();
+        let docks = map.scenery == Scenery::Docks;
         let mut start = 0;
-        while start < n {
-            let end = (start + ROAD_CHUNK).min(n);
+        while start < segs {
+            let end = (start + ROAD_CHUNK).min(segs);
             let mut b = Batch::capture(self.light);
             for i in start..end {
-                let j = (i + 1) % n;
+                let j = track.next(i);
                 let cuts = |idx: usize| [-half, -half + 0.8, line[idx] - 1.4, line[idx], line[idx] + 1.4, half - 0.8, half];
                 let (ci, cj) = (cuts(i), cuts(j));
                 for k in 0..6 {
@@ -283,8 +287,24 @@ impl World {
                     }
                 }
 
+                // the docks: concrete walls, hazard stripes along their top
+                if map.barriers && docks {
+                    let concrete = rgb((150, 148, 142));
+                    let band = if i % 4 < 2 { rgb((225, 180, 40)) } else { rgb((34, 34, 36)) };
+                    for sd in [1.0f32, -1.0] {
+                        let (o0, o1) = (sd * (half + RAIL_GAP), sd * (half + RAIL_GAP + 0.45));
+                        for (y0, y1, c) in [(0.0, 0.7, concrete), (0.7, 0.95, band)] {
+                            let (a0, c0, a1, c1) = (at(i, o0, y0), at(j, o0, y0), at(i, o0, y1), at(j, o0, y1));
+                            b.lit_quad([a0, c0, c1, a1], c);
+                            b.lit_quad([c0, a0, a1, c1], c);
+                        }
+                        let top = [at(i, o0, 0.95), at(j, o0, 0.95), at(j, o1, 0.95), at(i, o1, 0.95)];
+                        b.lit_quad(top, concrete);
+                        b.lit_quad([top[1], top[0], top[3], top[2]], concrete);
+                    }
+                }
                 // guard rails: posts every 2 segments, a double rail between
-                if map.barriers {
+                if map.barriers && !docks {
                     let steel = rgb((175, 180, 188));
                     for sd in [1.0f32, -1.0] {
                         let off = sd * (half + RAIL_GAP);
@@ -313,15 +333,18 @@ impl World {
         }
 
         let mut b = Batch::capture(self.light);
-        // chequered start line
-        let (c0, n0, d0) = (track.center[0], track.normal[0], track.dir[0]);
-        let cols = (track.width / 1.0).round() as usize;
-        let cw = track.width / cols as f32;
-        for row in 0..2 {
-            for col in 0..cols {
-                let p = c0 + n0 * (-track.width * 0.5 + col as f32 * cw) + d0 * (row as f32 * 0.9 - 0.9);
-                let c = if (row + col) % 2 == 0 { WHITE } else { Color::new(0.08, 0.08, 0.08, 1.0) };
-                b.lit_quad([up(p, 0, 0.02), up(p + n0 * cw, 0, 0.02), up(p + n0 * cw + d0 * 0.9, 0, 0.02), up(p + d0 * 0.9, 0, 0.02)], c);
+        // chequered start line, and the finish line of an open road
+        let lines = if track.open { vec![track.start, track.finish] } else { vec![0] };
+        for k in lines {
+            let (c0, n0, d0) = (track.center[k], track.normal[k], track.dir[k]);
+            let cols = (track.width / 1.0).round() as usize;
+            let cw = track.width / cols as f32;
+            for row in 0..2 {
+                for col in 0..cols {
+                    let p = c0 + n0 * (-track.width * 0.5 + col as f32 * cw) + d0 * (row as f32 * 0.9 - 0.9);
+                    let c = if (row + col) % 2 == 0 { WHITE } else { Color::new(0.08, 0.08, 0.08, 1.0) };
+                    b.lit_quad([up(p, k, 0.02), up(p + n0 * cw, k, 0.02), up(p + n0 * cw + d0 * 0.9, k, 0.02), up(p + d0 * 0.9, k, 0.02)], c);
+                }
             }
         }
         // grid boxes behind the line
@@ -514,7 +537,7 @@ impl World {
     /// Start gantry with five red lights; `lights_on` 0..=5, `green` after the start.
     pub fn draw_gantry(&self, b: &mut Batch, lights_on: usize, green: bool) {
         let t = &self.track;
-        let m = Mat4::from_translation(to3(t.center[0], t.height[0])) * Mat4::from_rotation_y(t.heading_at(0));
+        let m = Mat4::from_translation(to3(t.center[t.start], t.height[t.start])) * Mat4::from_rotation_y(t.heading_at(t.start));
         let half = t.width * 0.5 + 2.0;
         let frame = rgb((55, 56, 62));
         for side in [-1.0f32, 1.0] {
@@ -531,6 +554,22 @@ impl World {
                 Color::new(0.2, 0.05, 0.05, 1.0)
             };
             b.cube(&m, vec3(x, 6.8, -0.32), vec3(0.7, 0.7, 0.05), c, true);
+        }
+        // an open road: the finish arch, a chequered banner
+        if t.open {
+            let f = t.finish;
+            let m = Mat4::from_translation(to3(t.center[f], t.height[f])) * Mat4::from_rotation_y(t.heading_at(f));
+            for side in [-1.0f32, 1.0] {
+                b.cube(&m, vec3(side * half, 3.6, 0.0), vec3(0.6, 7.2, 0.6), frame, false);
+            }
+            let cols = 16;
+            let w = half * 2.0 / cols as f32;
+            for k in 0..cols {
+                for row in 0..2 {
+                    let c = if (k + row) % 2 == 0 { WHITE } else { Color::new(0.06, 0.06, 0.07, 1.0) };
+                    b.cube(&m, vec3(-half + (k as f32 + 0.5) * w, 6.5 + row as f32 * 0.6, 0.0), vec3(w, 0.6, 0.3), c, false);
+                }
+            }
         }
         // checkpoint banners: thin arches at every sector, faint
         for cp in 1..CHECKPOINTS {
@@ -569,9 +608,9 @@ pub fn grid_slot(track: &Track, slot: usize) -> (usize, f32) {
     let n = track.len();
     let seg = track.length / n as f32;
     let row = slot / 2;
-    let back = ((8.0 + row as f32 * 8.0 + (slot % 2) as f32 * 4.0) / seg).round() as usize;
+    let back = ((8.0 + row as f32 * 8.0 + (slot % 2) as f32 * 4.0) / seg).round() as isize;
     let lane = if slot % 2 == 0 { track.width * 0.22 } else { -track.width * 0.22 };
-    ((n - back) % n, lane)
+    (track.step(track.start, -back), lane)
 }
 
 fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
@@ -786,6 +825,73 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
                     for k in 0..6 {
                         b.quad([pts[k], pts[k + 1], pts[k + 1] + Vec3::Y * 0.05, pts[k] + Vec3::Y * 0.05], wire);
                     }
+                }
+            }
+        }
+        PropKind::Container => {
+            // 12 m boxes in two columns, `scale` high (one less in the second), ribbed
+            let hues = [(178, 52, 40), (40, 92, 150), (222, 150, 40), (46, 120, 80), (120, 120, 126), (150, 60, 110), (200, 200, 196)];
+            let high = s.max(1.0) as usize;
+            let first = (t * hues.len() as f32) as usize;
+            for col in 0..2usize {
+                for k in 0..if col == 0 { high } else { high.max(2) - 1 } {
+                    let (cr, cg, cb) = hues[(first + col * 3 + k * 2) % hues.len()];
+                    let c = Color::from_rgba(cr, cg, cb, 255);
+                    let dark = Color::new(c.r * 0.72, c.g * 0.72, c.b * 0.72, 1.0);
+                    let (x, y) = (col as f32 * 2.5 - 1.25, k as f32 * 2.6);
+                    b.cube(&m, vec3(x, y + 1.3, 0.0), vec3(2.44, 2.59, 12.2), c, false);
+                    for z in [-5.95f32, -3.0, 0.0, 3.0, 5.95] {
+                        b.cube(&m, vec3(x, y + 1.3, z), vec3(2.52, 2.45, 0.14), dark, false);
+                    }
+                }
+            }
+        }
+        PropKind::Crane => {
+            // legs straddling the quay rails (along local z), the boom out over
+            // the water (local +x), the machinery house, red or blue
+            let (paint_c, white) = (if t < 0.5 { rgb((196, 52, 40)) } else { rgb((44, 92, 170)) }, rgb((226, 226, 222)));
+            let k = s;
+            let (h, lx, lz) = (30.0 * k, 6.5 * k, 7.0 * k);
+            for (x, z) in [(-lx, -lz), (lx, -lz), (-lx, lz), (lx, lz)] {
+                b.cube(&m, vec3(x, h * 0.5, z), vec3(1.1, h, 1.1), paint_c, false);
+            }
+            for x in [-lx, lx] {
+                b.cube(&m, vec3(x, 1.2, 0.0), vec3(1.4, 1.2, lz * 2.0 + 2.0), paint_c, false);
+                b.cube(&m, vec3(x, h * 0.55, 0.0), vec3(0.6, 0.6, lz * 2.0), paint_c, false);
+            }
+            // the girder: back over the land, far out over the water
+            let gy = h + 1.2;
+            b.cube(&m, vec3(13.0 * k, gy, -1.2), vec3(56.0 * k, 2.2, 1.2), white, false);
+            b.cube(&m, vec3(13.0 * k, gy, 1.2), vec3(56.0 * k, 2.2, 1.2), white, false);
+            b.cube(&m, vec3(-6.0 * k, gy + 3.0, 0.0), vec3(9.0, 4.0, 6.0), paint_c, false);
+            // the A-frame and its stays to both ends of the girder
+            let apex = vec3(-1.0 * k, h + 13.0 * k, 0.0);
+            for z in [-1.2f32, 1.2] {
+                limb(b, &m, vec3(-lx, gy, z), apex + vec3(0.0, 0.0, z * 0.5), 0.7, paint_c);
+                limb(b, &m, vec3(lx, gy, z), apex + vec3(0.0, 0.0, z * 0.5), 0.7, paint_c);
+                limb(b, &m, apex, vec3(40.0 * k, gy + 1.0, z), 0.2, rgb((60, 60, 64)));
+                limb(b, &m, apex, vec3(-14.0 * k, gy + 1.0, z), 0.2, rgb((60, 60, 64)));
+            }
+            if map.night {
+                b.cube(&m, apex + Vec3::Y * 0.6, vec3(0.7, 0.7, 0.7), Color::new(1.0, 0.15, 0.1, 1.0), true);
+                b.cube(&m, vec3(40.5 * k, gy + 1.5, 0.0), vec3(0.6, 0.6, 0.6), Color::new(1.0, 0.15, 0.1, 1.0), true);
+            }
+        }
+        PropKind::Warehouse => {
+            // a long shed along the road (local z), big doors on both long sides
+            let (w, d, h) = (22.0 * s, 46.0 * s, 9.0 * s);
+            let wall = Color::new(0.42 * t, 0.46 * t, 0.5 * t, 1.0);
+            b.cube(&m, vec3(0.0, h * 0.5, 0.0), vec3(w, h, d), wall, false);
+            let roof = Color::new(0.3 * t, 0.32 * t, 0.34 * t, 1.0);
+            let tp = |v: Vec3| m.transform_point3(v);
+            for side in [-1.0f32, 1.0] {
+                b.lit_quad([tp(vec3(side * (w * 0.5 + 0.4), h, -d * 0.5 - 0.4)), tp(vec3(0.0, h + 2.4 * s, -d * 0.5 - 0.4)), tp(vec3(0.0, h + 2.4 * s, d * 0.5 + 0.4)), tp(vec3(side * (w * 0.5 + 0.4), h, d * 0.5 + 0.4))], roof);
+                let gable = b.light.shade(wall, m.transform_vector3(vec3(0.0, 0.0, side)).normalize());
+                b.tri([tp(vec3(-w * 0.5, h, side * d * 0.5)), tp(vec3(w * 0.5, h, side * d * 0.5)), tp(vec3(0.0, h + 2.4 * s, side * d * 0.5))], gable);
+                for k in [-1.0f32, 0.0, 1.0] {
+                    let z = k * d * 0.3;
+                    b.cube(&m, vec3(side * (w * 0.5 + 0.02), 3.0, z), vec3(0.1, 6.0, 6.5), Color::new(0.16, 0.17, 0.19, 1.0), false);
+                    b.cube(&m, vec3(side * (w * 0.5 + 0.3), 6.8, z), vec3(0.5, 0.25, 1.2), if map.night { Color::new(1.0, 0.8, 0.5, 1.0) } else { rgb((180, 180, 170)) }, map.night);
                 }
             }
         }
@@ -1115,6 +1221,7 @@ pub fn map_accent(map: &MapSpec) -> Color {
         Scenery::NightCity => Color::new(0.35, 0.6, 1.0, 1.0),
         Scenery::Mountain => Color::new(0.4, 0.85, 0.5, 1.0),
         Scenery::Desert => Color::new(1.0, 0.6, 0.3, 1.0),
+        Scenery::Docks => Color::new(0.3, 0.9, 0.85, 1.0),
     }
 }
 

@@ -444,6 +444,11 @@ pub fn fmt_time(t: f32) -> String {
 }
 
 pub fn fmt_money(n: u32) -> String {
+    fmt_points(n) + " $"
+}
+
+/// A number with its thousands apart: "12 345".
+pub fn fmt_points(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
@@ -452,7 +457,7 @@ pub fn fmt_money(n: u32) -> String {
         }
         out.push(ch);
     }
-    out + " $"
+    out
 }
 
 /// Rounded-looking panel: a dark translucent rectangle with a thin top line.

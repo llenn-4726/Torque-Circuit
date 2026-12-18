@@ -1,9 +1,10 @@
 //! Race HUD: position, laps and times, sectors and live gap to the best lap,
 //! standings, braking hint, weather, minimap, speedometer, countdown and
-//! short messages.
+//! short messages; in drift mode the score, the chain and the medals.
 
 use crate::cars::{all_specs, paint};
-use crate::gfx::{fmt_time, panel, text, text_center, text_right, with_alpha};
+use crate::drift::{grade, medal, medals, DriftEvent, DriftScore, MEDALS, MULT_MAX};
+use crate::gfx::{fmt_points, fmt_time, panel, text, text_center, text_right, with_alpha};
 use crate::race::{gear_and_rpm, Driver, Mode, Race, RaceEvent, SECTORS, WEATHERS};
 use crate::world::map_accent;
 use macroquad::prelude::*;
@@ -14,6 +15,8 @@ const GREEN: Color = Color::new(0.4, 1.0, 0.55, 1.0);
 const RED: Color = Color::new(1.0, 0.3, 0.25, 1.0);
 /// Best sector of the session.
 const PURPLE: Color = Color::new(0.78, 0.45, 1.0, 1.0);
+/// The drift medals: bronze, silver, gold.
+pub const MEDAL_COLORS: [Color; 3] = [Color::new(0.85, 0.52, 0.26, 1.0), Color::new(0.8, 0.83, 0.88, 1.0), Color::new(1.0, 0.82, 0.25, 1.0)];
 
 struct Popup {
     text: String,
@@ -26,6 +29,8 @@ pub struct Hud {
     go_timer: f32,
     /// training: highest speed reached (km/h)
     top_speed: f32,
+    /// drift mode: the record of this road, for the score panel
+    pub drift_best: Option<u32>,
 }
 
 /// "1er", "2e", "3e"...
@@ -40,7 +45,7 @@ pub fn ordinal_place(n: usize) -> String {
 
 impl Hud {
     pub fn new() -> Hud {
-        Hud { popups: Vec::new(), go_timer: 0.0, top_speed: 0.0 }
+        Hud { popups: Vec::new(), go_timer: 0.0, top_speed: 0.0, drift_best: None }
     }
 
     fn popup(&mut self, text: impl Into<String>, color: Color) {
@@ -75,8 +80,16 @@ impl Hud {
                         self.popup("DERNIER TOUR", GOLD);
                     }
                 }
+                RaceEvent::Drift(DriftEvent::Banked(p)) if *p >= 100 => {
+                    let g = grade(*p);
+                    let label = if g.is_empty() { format!("+{}", fmt_points(*p)) } else { format!("{g}  +{}", fmt_points(*p)) };
+                    self.popup(label, if *p >= 3000 { GOLD } else { GREEN });
+                }
+                RaceEvent::Drift(DriftEvent::Lost(p)) if *p > 0 => self.popup(format!("CHAÎNE PERDUE  −{}", fmt_points(*p)), RED),
                 RaceEvent::Finish { entrant, .. } if *entrant == me => {
-                    if race.mode == Mode::TimeTrial {
+                    if race.mode == Mode::Drift {
+                        self.popup("ARRIVÉE", GOLD);
+                    } else if race.mode == Mode::TimeTrial {
                         self.popup("SESSION TERMINÉE", GOLD);
                     } else {
                         self.popup(format!("ARRIVÉE : {}", ordinal(race.position_of(me))), GOLD);
@@ -105,8 +118,27 @@ impl Hud {
         let y = h * 0.6;
         panel(x, y, 380.0 * s, 150.0 * s, 0.75 * a);
         let colour = if position == 1 { GOLD } else { WHITE };
-        let title = if race.mode == Mode::TimeTrial { "SESSION TERMINÉE".to_string() } else { if position == 1 { "VICTOIRE !".to_string() } else { format!("{position}E PLACE") } };
+        let title = match race.mode {
+            Mode::TimeTrial => "SESSION TERMINÉE".to_string(),
+            Mode::Drift => "DRIFT TERMINÉ".to_string(),
+            _ if position == 1 => "VICTOIRE !".to_string(),
+            _ => format!("{position}E PLACE"),
+        };
         text(&title, x + 22.0 * s, y + 48.0 * s, 38.0 * s, with_alpha(colour, a));
+        if let Some(d) = race.drift.as_ref() {
+            text(&format!("Score  {} pts", fmt_points(d.total)), x + 22.0 * s, y + 86.0 * s, 22.0 * s, with_alpha(WHITE, a));
+            let m = medal(d.total, race.world.track.stage());
+            if m > 0 {
+                text(&format!("Médaille {}", MEDALS[m - 1].to_lowercase()), x + 22.0 * s, y + 116.0 * s, 20.0 * s, with_alpha(MEDAL_COLORS[m - 1], a));
+            } else {
+                text(&format!("Meilleure chaîne  {} pts", fmt_points(d.best_chain)), x + 22.0 * s, y + 116.0 * s, 20.0 * s, with_alpha(GREEN, a));
+            }
+            if t > 1.0 {
+                let blink = 0.55 + 0.45 * (t * 3.0).sin().abs();
+                text_center("Entrée : résultats", w * 0.5, h - bars * 0.45, 20.0 * s, with_alpha(WHITE, blink));
+            }
+            return;
+        }
         if let Some(total) = e.finish_time.filter(|t| *t < f32::MAX) {
             text(&format!("Temps  {}", fmt_time(total)), x + 22.0 * s, y + 86.0 * s, 22.0 * s, with_alpha(WHITE, a));
         }
@@ -160,72 +192,79 @@ impl Hud {
             return;
         }
 
-        // --- top left: position, lap, times
-        panel(16.0 * s, 16.0 * s, pw, 170.0 * s, 0.55);
-        let x = 30.0 * s;
-        if race.mode == Mode::TimeTrial {
-            text("CONTRE-LA-MONTRE", x, 50.0 * s, 24.0 * s, accent);
+        if race.mode == Mode::Drift {
+            self.draw_drift(race, me, accent, s, pw);
         } else {
-            let pos = race.position_of(me);
-            text(&ordinal(pos), x, 72.0 * s, 56.0 * s, if pos == 1 { GOLD } else { WHITE });
-            text(&format!("/ {}", race.entrants.len()), x + 95.0 * s, 70.0 * s, 26.0 * s, LIGHTGRAY);
-        }
-        let timed = race.opts.minutes > 0;
-        let lap_label = if timed { format!("TOUR {}", e.laps_done + 1) } else { format!("TOUR {}/{}", (e.laps_done + 1).min(race.laps), race.laps) };
-        text_right(&lap_label, 16.0 * s + pw - 14.0 * s, 50.0 * s, 24.0 * s, WHITE);
-        let now = if race.clock < 0.0 { 0.0 } else if let Some(t) = e.finish_time { t - e.lap_start.min(t) } else { race.clock - e.lap_start };
-        // a timed race shows the time left, then "last lap" once the flag is out
-        let clock_row = if timed && e.finish_time.is_none() {
-            let left = race.opts.minutes as f32 * 60.0 - race.clock.max(0.0);
-            if left > 0.0 { ("RESTE", fmt_time(left), WHITE) } else { ("DERNIER TOUR", "--".into(), GOLD) }
-        } else {
-            ("TEMPS", fmt_time(if let Some(t) = e.finish_time { t } else { race.clock.max(0.0) }), WHITE)
-        };
-        let rows = [
-            clock_row,
-            ("TOUR", fmt_time(now), WHITE),
-            ("MEILLEUR", e.best_lap.map_or("-:--.---".into(), fmt_time), GREEN),
-            ("RECORD", record.map_or("-:--.---".into(), fmt_time), Color::new(1.0, 0.55, 0.9, 1.0)),
-        ];
-        for (k, (label, value, c)) in rows.iter().enumerate() {
-            let y = (102.0 + k as f32 * 22.0) * s;
-            text(label, x, y, 18.0 * s, with_alpha(*c, 0.75));
-            text_right(value, 16.0 * s + pw - 14.0 * s, y, 20.0 * s, *c);
-        }
+            // --- top left: position, lap, times
+            panel(16.0 * s, 16.0 * s, pw, 170.0 * s, 0.55);
+            let x = 30.0 * s;
+            if race.mode == Mode::TimeTrial {
+                text("CONTRE-LA-MONTRE", x, 50.0 * s, 24.0 * s, accent);
+            } else {
+                let pos = race.position_of(me);
+                text(&ordinal(pos), x, 72.0 * s, 56.0 * s, if pos == 1 { GOLD } else { WHITE });
+                text(&format!("/ {}", race.entrants.len()), x + 95.0 * s, 70.0 * s, 26.0 * s, LIGHTGRAY);
+            }
+            let timed = race.opts.minutes > 0;
+            let lap_label = if timed { format!("TOUR {}", e.laps_done + 1) } else { format!("TOUR {}/{}", (e.laps_done + 1).min(race.laps), race.laps) };
+            text_right(&lap_label, 16.0 * s + pw - 14.0 * s, 50.0 * s, 24.0 * s, WHITE);
+            let now = if race.clock < 0.0 { 0.0 } else if let Some(t) = e.finish_time { t - e.lap_start.min(t) } else { race.clock - e.lap_start };
+            // a timed race shows the time left, then "last lap" once the flag is out
+            let clock_row = if timed && e.finish_time.is_none() {
+                let left = race.opts.minutes as f32 * 60.0 - race.clock.max(0.0);
+                if left > 0.0 { ("RESTE", fmt_time(left), WHITE) } else { ("DERNIER TOUR", "--".into(), GOLD) }
+            } else {
+                ("TEMPS", fmt_time(if let Some(t) = e.finish_time { t } else { race.clock.max(0.0) }), WHITE)
+            };
+            let rows = [
+                clock_row,
+                ("TOUR", fmt_time(now), WHITE),
+                ("MEILLEUR", e.best_lap.map_or("-:--.---".into(), fmt_time), GREEN),
+                ("RECORD", record.map_or("-:--.---".into(), fmt_time), Color::new(1.0, 0.55, 0.9, 1.0)),
+            ];
+            for (k, (label, value, c)) in rows.iter().enumerate() {
+                let y = (102.0 + k as f32 * 22.0) * s;
+                text(label, x, y, 18.0 * s, with_alpha(*c, 0.75));
+                text_right(value, 16.0 * s + pw - 14.0 * s, y, 20.0 * s, *c);
+            }
 
-        // --- left: standings
-        if race.mode != Mode::TimeTrial {
-            let order = race.standings();
-            let row_h = 26.0 * s;
-            let top = 200.0 * s;
-            panel(16.0 * s, top, pw, row_h * order.len() as f32 + 14.0 * s, 0.45);
-            for (k, &i) in order.iter().enumerate() {
-                let en = &race.entrants[i];
-                let y = top + 7.0 * s + row_h * (k as f32 + 0.75);
-                let mine = i == me;
-                if mine {
-                    draw_rectangle(16.0 * s, y - row_h * 0.75, pw, row_h, with_alpha(accent, 0.25));
-                }
-                let (r, g, b) = paint(en.setup.paint);
-                draw_rectangle(26.0 * s, y - 14.0 * s, 6.0 * s, 16.0 * s, Color::from_rgba(r, g, b, 255));
-                text(&format!("{}", k + 1), 40.0 * s, y, 18.0 * s, if k == 0 { GOLD } else { WHITE });
-                let name = if en.setup.driver == Driver::Remote { format!("{} ⇄", en.setup.name) } else { en.setup.name.clone() };
-                text(&name, 66.0 * s, y, 18.0 * s, if mine { WHITE } else { LIGHTGRAY });
-                let right = 16.0 * s + pw - 12.0 * s;
-                if let Some(t) = en.finish_time {
-                    if t < f32::MAX {
-                        text_right(&fmt_time(t), right, y, 16.0 * s, GREEN);
+            // --- left: standings
+            if race.mode != Mode::TimeTrial {
+                let order = race.standings();
+                let row_h = 26.0 * s;
+                let top = 200.0 * s;
+                panel(16.0 * s, top, pw, row_h * order.len() as f32 + 14.0 * s, 0.45);
+                for (k, &i) in order.iter().enumerate() {
+                    let en = &race.entrants[i];
+                    let y = top + 7.0 * s + row_h * (k as f32 + 0.75);
+                    let mine = i == me;
+                    if mine {
+                        draw_rectangle(16.0 * s, y - row_h * 0.75, pw, row_h, with_alpha(accent, 0.25));
                     }
-                } else {
-                    text_right(all_specs()[en.setup.car].name, right, y, 15.0 * s, with_alpha(LIGHTGRAY, 0.7));
+                    let (r, g, b) = paint(en.setup.paint);
+                    draw_rectangle(26.0 * s, y - 14.0 * s, 6.0 * s, 16.0 * s, Color::from_rgba(r, g, b, 255));
+                    text(&format!("{}", k + 1), 40.0 * s, y, 18.0 * s, if k == 0 { GOLD } else { WHITE });
+                    let name = if en.setup.driver == Driver::Remote { format!("{} ⇄", en.setup.name) } else { en.setup.name.clone() };
+                    text(&name, 66.0 * s, y, 18.0 * s, if mine { WHITE } else { LIGHTGRAY });
+                    let right = 16.0 * s + pw - 12.0 * s;
+                    if let Some(t) = en.finish_time {
+                        if t < f32::MAX {
+                            text_right(&fmt_time(t), right, y, 16.0 * s, GREEN);
+                        }
+                    } else {
+                        text_right(all_specs()[en.setup.car].name, right, y, 15.0 * s, with_alpha(LIGHTGRAY, 0.7));
+                    }
                 }
             }
+
         }
 
         self.draw_minimap(race, w - 250.0 * s, 16.0 * s, 234.0 * s);
         self.draw_weather(race, w - 250.0 * s, 262.0 * s, 234.0 * s);
         self.draw_speedometer(race, w - 160.0 * s, h - 150.0 * s, 125.0 * s);
-        self.draw_sectors(race, w * 0.5, 16.0 * s, s);
+        if race.mode != Mode::Drift {
+            self.draw_sectors(race, w * 0.5, 16.0 * s, s);
+        }
         if race.opts.markers && e.finish_time.is_none() && race.started() {
             self.draw_corner_hint(race, w * 0.5, h - 130.0 * s, s);
         }
@@ -256,7 +295,10 @@ impl Hud {
                 text_center("HORS PISTE", w * 0.5, h * 0.6, 36.0 * s, GOLD);
             }
         }
-        if let Some(t) = e.finish_time {
+        if let (Some(_), Some(d)) = (e.finish_time, race.drift.as_ref()) {
+            text_center(&format!("ARRIVÉE  ·  {} pts", fmt_points(d.total)), w * 0.5, h * 0.2, 44.0 * s, GOLD);
+            text_center("Entrée : résultats", w * 0.5, h * 0.2 + 36.0 * s, 20.0 * s, LIGHTGRAY);
+        } else if let Some(t) = e.finish_time {
             if race.mode != Mode::TimeTrial {
                 let msg = format!("ARRIVÉE  {}  ·  {}", ordinal(race.position_of(me)), fmt_time(t));
                 text_center(&msg, w * 0.5, h * 0.2, 44.0 * s, GOLD);
@@ -268,6 +310,87 @@ impl Hud {
         if show_fps {
             let (shown, all) = race.world.drawn.get();
             text_right(&format!("{} i/s · {shown}/{all} blocs", get_fps()), w - 18.0 * s, h - 290.0 * s, 18.0 * s, with_alpha(WHITE, 0.6));
+        }
+    }
+
+    /// Drift mode: the score, the record and the road left (top left), the
+    /// medals to reach (top centre), and the chain in progress with its
+    /// multiplier, the angle gauge and the time left to link the next slide.
+    fn draw_drift(&self, race: &Race, me: usize, accent: Color, s: f32, pw: f32) {
+        let Some(d) = race.drift.as_ref() else { return };
+        let (w, h) = (screen_width(), screen_height());
+        let e = &race.entrants[me];
+        let track = &race.world.track;
+        // --- score panel
+        panel(16.0 * s, 16.0 * s, pw, 170.0 * s, 0.55);
+        let (x, right) = (30.0 * s, 16.0 * s + pw - 14.0 * s);
+        text("DRIFT", x, 46.0 * s, 22.0 * s, accent);
+        text_right(race.world.map.name, right, 46.0 * s, 16.0 * s, with_alpha(WHITE, 0.7));
+        let score = fmt_points(d.total);
+        text(&score, x, 98.0 * s, 48.0 * s, WHITE);
+        text("pts", x + crate::gfx::text_width(&score, 48.0 * s) + 8.0 * s, 98.0 * s, 20.0 * s, LIGHTGRAY);
+        let time = if race.clock < 0.0 { 0.0 } else { e.finish_time.unwrap_or(race.clock) - e.lap_start.min(race.clock) };
+        let beaten = self.drift_best.is_some_and(|b| d.total > b);
+        let rows = [("RECORD", self.drift_best.map_or("—".into(), fmt_points), if beaten { GREEN } else { Color::new(1.0, 0.55, 0.9, 1.0) }), ("TEMPS", if e.started { fmt_time(time) } else { fmt_time(0.0) }, WHITE)];
+        for (k, (label, value, c)) in rows.iter().enumerate() {
+            let y = (126.0 + k as f32 * 22.0) * s;
+            text(label, x, y, 16.0 * s, with_alpha(*c, 0.75));
+            text_right(value, right, y, 18.0 * s, *c);
+        }
+        // how far along the road: start to finish
+        let span = (track.finish - track.start).max(1) as f32;
+        let done = if e.started { ((e.tp.index as f32 + e.tp.t - track.start as f32) / span).clamp(0.0, 1.0) } else { 0.0 };
+        let (bx, by, bw) = (x, 172.0 * s, pw - 28.0 * s);
+        draw_rectangle(bx, by, bw, 5.0 * s, Color::new(1.0, 1.0, 1.0, 0.15));
+        draw_rectangle(bx, by, bw * done, 5.0 * s, accent);
+        draw_circle(bx + bw * done, by + 2.5 * s, 5.0 * s, WHITE);
+
+        // --- the medals to reach
+        let m = medals(track.stage());
+        let mw = 132.0 * s;
+        let x0 = w * 0.5 - mw * 1.5;
+        for k in 0..3 {
+            let got = d.total >= m[k];
+            let (mx, my) = (x0 + mw * k as f32 + 4.0 * s, 16.0 * s);
+            panel(mx, my, mw - 8.0 * s, 50.0 * s, 0.5);
+            if got {
+                draw_rectangle(mx, my, mw - 8.0 * s, 50.0 * s, with_alpha(MEDAL_COLORS[k], 0.28));
+            }
+            let c = if got { MEDAL_COLORS[k] } else { with_alpha(MEDAL_COLORS[k], 0.6) };
+            text_center(&MEDALS[k].to_uppercase(), mx + (mw - 8.0 * s) * 0.5, my + 19.0 * s, 14.0 * s, c);
+            text_center(&format!("{}{}", if got { "✔ " } else { "" }, fmt_points(m[k])), mx + (mw - 8.0 * s) * 0.5, my + 42.0 * s, 19.0 * s, if got { WHITE } else { with_alpha(WHITE, 0.55) });
+        }
+
+        // --- the chain in progress
+        if d.chain <= 0.0 || e.finish_time.is_some() {
+            return;
+        }
+        let cy = h * 0.25;
+        let pending = fmt_points(d.pending());
+        let size = 58.0 * s * if d.sliding { 1.0 + 0.03 * (get_time() as f32 * 14.0).sin() } else { 1.0 };
+        let alpha = if d.sliding { 1.0 } else { 0.55 + 0.45 * d.grace_left() };
+        let pw2 = crate::gfx::text_width(&pending, size);
+        text(&pending, w * 0.5 - pw2 * 0.5, cy, size, with_alpha(WHITE, alpha));
+        // the multiplier: white, then yellow, orange and red as it climbs
+        let heat = ((d.mult - 1.0) / (MULT_MAX - 1.0)).clamp(0.0, 1.0);
+        let mc = Color::new(1.0, 1.0 - heat * 0.75, 1.0 - heat.min(0.5) * 2.0, 1.0);
+        text(&format!("×{:.1}", d.mult), w * 0.5 + pw2 * 0.5 + 14.0 * s, cy - 6.0 * s, 34.0 * s, with_alpha(mc, alpha));
+        // the angle gauge: grey below 12°, the best between 35 and 75°, red past it
+        let (gw, gx, gy) = (320.0 * s, w * 0.5 - 160.0 * s, cy + 22.0 * s);
+        let at = |deg: f32| gx + gw * (deg / 90.0).clamp(0.0, 1.0);
+        draw_rectangle(gx, gy, gw, 8.0 * s, Color::new(1.0, 1.0, 1.0, 0.12));
+        draw_rectangle(at(12.0), gy, at(35.0) - at(12.0), 8.0 * s, with_alpha(accent, 0.45));
+        draw_rectangle(at(35.0), gy, at(75.0) - at(35.0), 8.0 * s, with_alpha(GREEN, 0.55));
+        draw_rectangle(at(75.0), gy, at(90.0) - at(75.0), 8.0 * s, with_alpha(RED, 0.55));
+        let nx = at(d.angle);
+        draw_rectangle(nx - 2.0 * s, gy - 5.0 * s, 4.0 * s, 18.0 * s, WHITE);
+        text(&format!("{:.0}°", d.angle), gx + gw + 10.0 * s, gy + 10.0 * s, 18.0 * s, WHITE);
+        // the time left to link the next slide
+        if !d.sliding {
+            draw_rectangle(w * 0.5 - gw * 0.5 * d.grace_left(), gy + 16.0 * s, gw * d.grace_left(), 3.0 * s, with_alpha(WHITE, 0.8));
+        }
+        if d.close {
+            text_center("AU RAS DU MUR  ×1.5", w * 0.5, gy + 42.0 * s, 20.0 * s, accent);
         }
     }
 
@@ -383,23 +506,26 @@ impl Hud {
         let off = vec2((size - span.x * sc) * 0.5, (size - span.y * sc) * 0.5);
         // world -x is screen right with this camera convention, as in the race view
         let map = |p: Vec2| vec2(x0 + off.x + (world.max.x - p.x) * sc, y0 + off.y + (world.max.y - p.y) * sc);
-        let n = world.track.len();
-        let road_w = (world.track.width * sc).clamp(3.0, 8.0);
-        for i in 0..n {
-            let a = map(world.track.center[i]);
-            let b = map(world.track.center[(i + 1) % n]);
+        let track = &world.track;
+        let road_w = (track.width * sc).clamp(3.0, 8.0);
+        for i in 0..track.segments() {
+            let a = map(track.center[i]);
+            let b = map(track.center[track.next(i)]);
             draw_line(a.x, a.y, b.x, b.y, road_w + 2.0, Color::new(0.0, 0.0, 0.0, 0.6));
         }
-        for i in 0..n {
-            let a = map(world.track.center[i]);
-            let b = map(world.track.center[(i + 1) % n]);
+        for i in 0..track.segments() {
+            let a = map(track.center[i]);
+            let b = map(track.center[track.next(i)]);
             draw_line(a.x, a.y, b.x, b.y, road_w, Color::new(0.85, 0.86, 0.9, 0.95));
         }
-        let s0 = map(world.track.center[0]);
-        let s1 = map(world.track.lateral(0, world.track.width * 0.5));
-        let s2 = map(world.track.lateral(0, -world.track.width * 0.5));
-        draw_line(s1.x, s1.y, s2.x, s2.y, 3.0, BLACK);
-        draw_circle(s0.x, s0.y, 2.0, WHITE);
+        let lines = if track.open { vec![track.start, track.finish] } else { vec![0] };
+        for k in lines {
+            let s0 = map(track.center[k]);
+            let s1 = map(track.lateral(k, track.width * 0.5));
+            let s2 = map(track.lateral(k, -track.width * 0.5));
+            draw_line(s1.x, s1.y, s2.x, s2.y, 3.0, BLACK);
+            draw_circle(s0.x, s0.y, 2.0, WHITE);
+        }
         let me = race.player;
         for (i, e) in race.entrants.iter().enumerate().rev() {
             let (r, g, b) = paint(e.setup.paint);
@@ -458,4 +584,47 @@ impl Hud {
         draw_rectangle(bx, by, bw, 8.0, Color::new(1.0, 1.0, 1.0, 0.15));
         draw_rectangle(bx, by, bw * rpm, 8.0, if rpm > 0.9 { RED } else { GOLD });
     }
+}
+
+/// The results of a drift run: the score and its medal, the medals' ladder
+/// and the details of the run.
+pub fn draw_drift_card(d: &DriftScore, medal: usize, stage: f32, time: Option<f32>, x: f32, y: f32, w: f32) {
+    let s = crate::ui::scale();
+    panel(x, y, w, 270.0 * s, 0.75);
+    text("SCORE", x + 24.0 * s, y + 40.0 * s, 16.0 * s, with_alpha(WHITE, 0.6));
+    text(&format!("{} pts", fmt_points(d.total)), x + 24.0 * s, y + 104.0 * s, 64.0 * s, WHITE);
+    // the medal won
+    let (cx, cy, r) = (x + w - 90.0 * s, y + 82.0 * s, 50.0 * s);
+    if medal > 0 {
+        let c = MEDAL_COLORS[medal - 1];
+        draw_circle(cx, cy, r + 4.0 * s, Color::new(0.0, 0.0, 0.0, 0.4));
+        draw_circle(cx, cy, r, c);
+        draw_circle_lines(cx, cy, r * 0.8, 2.0 * s, Color::new(1.0, 1.0, 1.0, 0.5));
+        text_center(&MEDALS[medal - 1].to_uppercase(), cx, cy + 8.0 * s, 20.0 * s, Color::new(0.1, 0.08, 0.05, 1.0));
+    } else {
+        draw_circle_lines(cx, cy, r, 3.0 * s, with_alpha(WHITE, 0.3));
+        text_center("—", cx, cy + 10.0 * s, 30.0 * s, with_alpha(WHITE, 0.4));
+    }
+    // the ladder
+    let m = medals(stage);
+    let pw = (w - 48.0 * s) / 3.0;
+    for k in 0..3 {
+        let got = d.total >= m[k];
+        let px = x + 24.0 * s + pw * k as f32;
+        draw_rectangle(px, y + 134.0 * s, pw - 10.0 * s, 40.0 * s, if got { with_alpha(MEDAL_COLORS[k], 0.3) } else { Color::new(1.0, 1.0, 1.0, 0.06) });
+        let label = format!("{}{}  {} pts", if got { "✔ " } else { "" }, MEDALS[k], fmt_points(m[k]));
+        text(&label, px + 12.0 * s, y + 160.0 * s, 18.0 * s, if got { MEDAL_COLORS[k] } else { with_alpha(WHITE, 0.5) });
+    }
+    // the details
+    let share = time.filter(|t| *t > 1.0).map_or(String::new(), |t| format!(" ({:.0} %)", (d.drift_time / t * 100.0).min(100.0)));
+    let details = [
+        format!("Meilleure chaîne  {} pts", fmt_points(d.best_chain)),
+        format!("Angle max  {:.0}°", d.max_angle),
+        format!("En glisse  {:.0} s{share}", d.drift_time),
+    ];
+    for (k, l) in details.iter().enumerate() {
+        text(l, x + 24.0 * s + pw * k as f32, y + 212.0 * s, 18.0 * s, WHITE);
+    }
+    let more = format!("{} chaîne{} encaissée{}   ·   Temps  {}", d.chains, if d.chains > 1 { "s" } else { "" }, if d.chains > 1 { "s" } else { "" }, time.map_or("—".into(), fmt_time));
+    text(&more, x + 24.0 * s, y + 244.0 * s, 17.0 * s, with_alpha(WHITE, 0.65));
 }

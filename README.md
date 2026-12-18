@@ -34,7 +34,7 @@ cd rust && cargo run --release
 ### What is in the game
 
 - **Main menu** over a live demo race (it changes circuit every 80 s).
-- **Solo**, four modes:
+- **Solo**, five modes:
   - *Course contre l'IA*: 1–5 AI drivers, 1–10 laps or a timed race (5, 10 or 15 min: the race ends when the
     leader crosses the line after the time is up). *Normal* AI is about as fast as a good player in a stock car;
     *Difficile* drives level 2 parts, so it takes upgrades to beat it. Each AI driver has a personality: prudent
@@ -45,6 +45,12 @@ cd rust && cargo run --release
   - *Championnat*: 5 rounds (one per circuit) or 10 (and the reversed layouts) against the same field. Points
     10-8-6-5-4-3 per round, a final bonus for the first three (3 000 / 1 500 / 800 $ × difficulty), the garage between
     rounds, a table after each round.
+  - *Drift*: alone on a point-to-point road (see the roads below), from A to B or from B to A, for points instead of
+    time. A slide scores from 12° of angle, more the wider (full rate from 35°) and the faster it is, × 1.5 within
+    1.6 m of the wall. The multiplier grows by 0.5 every 2 s of sliding and on each switch of side, up to × 5. A chain
+    is banked 1.3 s after the car straightens up; a hit, a wheel off the road or a spin (past 105°) loses it. Bronze,
+    silver and gold targets grow with the length of the road. The HUD shows the chain, its multiplier, an angle gauge
+    and the medals; the record of each road and direction is kept with the car that set it.
 - **Layouts**: each circuit in its normal direction or reversed, with or without an alternative section, narrow,
   normal or wide.
 - **Race options**: rolling or standing start, collisions between cars on or off, weather (dry, damp, rain, changing:
@@ -69,6 +75,17 @@ cd rust && cargo run --release
   (Polyvalent, Route, Terre by default), each with its fitted parts and a chassis preparation (Polyvalent, Asphalte:
   lower and stiffer, Terre: higher and softer). A test circuit shows the estimated lap time, braking distance and speed
   in the tightest corner, and how the selected change moves them.
+- **Pièces et intérieur** (from the garage), per car: wing (none, lip spoiler, GT wing, rally wing: the wings press
+  the rear down at speed and add drag), body kit (sport: skirts, splitter and diffuser; wide: arch flares), tyre
+  sidewalls (white letters, white wall, red line), engine swap bought once per car (high-revving, big turbo, race V8:
+  each changes power, pull and weight, and has its own voice), brake calliper colour, steering wheel (sport, dished
+  rally, yoke) and interior (race cage, road, tan leather, carbon), both seen from the driver's seat. Records set with
+  a swap or a wing are kept apart.
+- **Gearbox**: six gears with real revs (weak low down, the drive cut while a gear goes in, a limiter, a downshift past
+  the red line refused). Automatic by default, manual in *Paramètres → Conduite et manette*.
+- **Smoke and sound**: exhaust haze from each tailpipe, bangs and flames on lift-off at high revs, thick tyre smoke
+  in slides; gear clunk, turbo blow-off, grinding gears, exhaust pops, limiter stutter, crumpling metal and breaking
+  glass on big hits, a chime when a drift chain is banked.
 - **Apparence** (from the garage), saved per car and shown to the other players online: main paint and secondary paint
   (10 colours, or an automatic contrast), design (the car's own, plain, stripes, two-tone, rally band), rims (the car's
   own, 5 spokes, multi-spoke, solid gravel wheel), rim colour (silver, black, gold, white, bronze, body colour) and
@@ -78,7 +95,8 @@ cd rust && cargo run --release
   - *Graphismes*: quality (scenery density, particles), resolution (1280×720 to 3840×2160), fullscreen, field of view,
     view distance (fog), fps counter;
   - *Audio*: master, engine and effects volumes;
-  - *Conduite et manette*: steering at speed, counter-steer assist, gamepad dead zone and sensitivity;
+  - *Conduite et manette*: steering at speed, counter-steer assist, automatic or manual gearbox, gamepad dead zone
+    and sensitivity;
   - *Volant et vibrations*: steering wheel mode (raw axes: steering, throttle and brake axis, inverted pedals,
     steering range) with the live values of each axis, and the strength of the vibrations (gamepad rumble on knocks,
     off-road and slides);
@@ -130,6 +148,15 @@ most playful. All parts at level 3 save over 8 % per lap everywhere.
 | Spéciale des Combes | rally stage on gravel through wooded hills | 3.4 km |
 | Col Enneigé | snowy mountain pass between guard rails, climbs and descents | 3.26 km |
 
+The drift mode runs on three **roads** instead: open stages from a start line to a finish arch, built from straights
+and bends (no loop), with a tyre wall at each end.
+
+| Road | Setting | Stage |
+|---|---|---|
+| Route des Lacets | mountain hairpins at dusk between guard rails, climbs and descents | 2.12 km |
+| Docks de Port-Noir | harbour at night: right-angle turns between containers, a hairpin round a warehouse, cranes, concrete walls with hazard bands | 1.90 km |
+| Corniche du Canyon | fast sweepers along the desert mesas, no barriers, sand on the outside | 2.92 km |
+
 Scenery: lit city skyline, billboards, tyre stacks and brake boards on the circuit; fences, chalets, bushes and a
 telegraph line in the mountains; dunes, a water tower and dry bushes in the canyon. Ground and road are shaded by
 noise (grass patches, rubbered racing line, dusty edges, repair patches), kerbs only in the corners, ambient light
@@ -147,6 +174,7 @@ You start with 2 000 $. Every part at level 3 on one car costs 15 300 $ (was 20 
 | Race vs AI | 1 500 / 1 000 / 700 / 450 / 300 / 200 $ by position × difficulty (0.7 / 1.0 / 1.4) × laps / 3 (timed race: the winner's laps) |
 | Championship | the race prize each round, + 3 000 / 1 500 / 800 $ × difficulty for the first three at the end |
 | Time trial | 300 $ + 50 $ per lap, + 500 $ when you beat the lap record |
+| Drift | 150 $ without a medal, 400 / 800 / 1 500 $ for bronze / silver / gold, + 500 $ for a road record |
 | Online (2 players or more) | 1 500 / 1 000 / 700 / 450 / 300 / 200 $ by position × laps / 3 |
 
 ### Controls
@@ -157,6 +185,8 @@ You start with 2 000 $. Every part at level 3 on one car costs 15 300 $ (was 20 
 | Brake, then reverse | `S` / `Down` | LT |
 | Steer | `A` / `Q` / `D` / `Left` / `Right` | left stick |
 | Handbrake | `Space` | A or RB |
+| Gear up (manual gearbox) | `E` / `Left Shift` | B |
+| Gear down (manual gearbox) | `X` / `Left Ctrl` | X |
 | Camera (chase, far, bonnet, cockpit) | `C` | Y |
 | Back on the road | `R` | Back / Select |
 | Pause | `Esc` / `P` | Start |
@@ -180,6 +210,8 @@ and the last camera), lap records, leaderboards, last host address. Values out o
 - **Replays** are in `replays/<date>_<circuit>.tcreplay` next to the profile: JSON with the circuit, layout, weather,
   the cars (name, car, paint, livery, finish time) and every car's pose 20 times a second (about 30 kB per car and
   minute).
+- **Drift records** are keyed `"drift-<road><direction>"` (the roads follow the circuits: `5` is the Route des
+  Lacets, `6r` the Docks de Port-Noir from B to A), with the score, the car and the date.
 - **Leaderboards** are keyed `"<circuit><layout>|course-<laps or minutes>-<difficulty>-<opponents>-<weather>"` or
   `"…|chrono-<weather>"`, 10 results each.
 - **Migration**: a version 1 save is upgraded on load. Its records `"map-car"` become `"map-car-?????-?"` (parts
@@ -198,21 +230,24 @@ A save is never lost in silence:
 
 | Module | Role |
 |---|---|
-| `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve (and a softer one on gravel), weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, engine braking, locked wheels without ABS, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres, gravity on slopes |
-| `cars.rs` | the 3 cars (physics, lofted body models), upgrade effects and prices, paints, stats measured by a virtual test drive |
-| `maps.rs`, `track.rs` | the 3 circuits (polar curves), surfaces, lighting, scenery placed by a seeded RNG |
-| `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking |
-| `race.rs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, standings, collisions (cars, rails, scenery), weather and grip, assists, smoke, dust, skid marks, rain, cameras, remote cars |
+| `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve (and a softer one on gravel), weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, engine braking, locked wheels without ABS, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres, gravity on slopes, six-speed gearbox (automatic or manual), downforce of the wings |
+| `cars.rs` | the 6 cars (physics, model sections), upgrade effects and prices, wings, kits, engine swaps, paints and liveries, stats measured by a virtual test drive |
+| `models.rs`, `carmesh.rs` | the car models: cross-sections lofted into a smooth body, stickers laid on it (windows, lamps, livery, number), 3D parts and detailed wheels |
+| `maps.rs`, `track.rs` | the 5 circuits (polar curves) and the 3 roads (straights and bends), surfaces, relief, lighting, scenery placed by a seeded RNG |
+| `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking; a drift pilot for the screenshot tour |
+| `race.rs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, drift runs, standings, collisions (cars, rails, scenery), weather and grip, assists, tyre and exhaust smoke, dust, skid marks, rain, cameras, remote cars |
+| `drift.rs` | drift scoring: angle and speed, multiplier, chains banked or lost, medals |
 | `replay.rs` | ghost laps (recording, playback, live gap, JSON files), the replay of the whole race, replay files (save, list, export, import) |
-| `world.rs`, `gfx.rs` | 3D: ground, road and scenery baked into meshes by chunk and drawn when in view, sky dome, car models with their livery, the cockpit interior, flat lighting with sky/ground ambient, distance fog shader, billboards, text |
-| `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer), menu widgets, screens |
-| `audio.rs` | procedural sound (engine harmonics, tyre screech, beeps, hits) |
+| `world.rs`, `gfx.rs`, `gpu.rs` | 3D: ground, road and scenery baked into meshes by chunk and kept on the graphics card, drawn when in view; sky dome, car models lit per pixel with the sky reflected in paint and glass, the cockpit interior, sky/ground ambient, distance fog shader, billboards, text |
+| `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer, rev counter and gear), drift HUD, menu widgets, screens |
+| `audio.rs` | procedural sound (engine harmonics with each engine's voice, gear clunk, turbo, limiter, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes) |
+| `bench.rs` | `TORQUE_BENCH`: frame times on every circuit and road, then the garage |
 | `net.rs`, `referee.rs` | online play and the host's checks, see below |
 | `profile.rs`, `input.rs` | save file, keyboard and gamepad |
 
 ### Online protocol
 
-WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 5. The host is player 0 and relays the
+WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 7. The host is player 0 and relays the
 messages; it overwrites the sender id, so a client can only speak for itself. Each computer simulates its own car and
 sends its state 20 times a second.
 
@@ -245,7 +280,8 @@ The host is also the **referee** (`referee.rs`). It does not trust the clients' 
 hello   {name, car, color, livery, version}  client -> host
 welcome {id} / reject {reason}            host -> client
 lobby   {players: [{id,name,car,color,livery}], map, laps, opts}
-        livery = {paint2, design, rims, rim_color, lights}           (missing: the car's own look)
+        livery = {paint2, design, rims, rim_color, lights, number, wing, kit, tyres, engine,
+                  calipers, wheel, interior}                          (missing: the car's own look)
 start   {players, map, laps, opts}        host -> all
         opts = {layout: {reverse, width, alt}, weather, collisions}   (missing fields: defaults)
 state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
@@ -268,8 +304,12 @@ session ghost, live gap and replay, the ghost files, the replay files (round tri
 refused), the save file (round trip, liveries, cars added since the save, repair,
 version 1 migration, leaderboards, broken file kept and backup restored), wheel and pedal mapping, the referee
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, the JSON shape,
-and a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
-search finds the host).
+a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
+search finds the host), the gearbox (shifts, limiter, refused downshifts), every car model in every livery (stickers on
+the surface, the lighter far look), the roads (open, smooth, never crossing themselves, no wrap-around), the drift
+scoring (linked slides, multiplier, chains lost on a crash or a spin, the wall bonus, medals), a drift run to the finish
+of every road in both directions, a slide scored and banked in a real run, and a drift pilot holding slides on every
+road.
 
 Balance numbers (lap time per car, map, part and AI level):
 `cargo test --release balance_report -- --ignored --nocapture`.
@@ -281,9 +321,19 @@ cd rust && TORQUE_PROBE=host:47910 cargo test --release probe -- --ignored --noc
 cd rust && TORQUE_PROBE=join:127.0.0.1:47910 cargo test --release probe -- --ignored --nocapture
 ```
 
-Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, solo and its options, a race on each map with rain and a variant, results,
-replay, settings, training, pause, championship, online) with the AI driving,
-and saves `/tmp/tc-<label>.png`. It earns no money, but it saves the profile: set `XDG_DATA_HOME` to a scratch folder to keep yours.
+Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, paint shop, parts, solo and its options, a race
+on each map with rain and a variant, results, replay, settings, training, pause, championship, online, the cockpit, the
+end-of-race film, then the drift mode on each road with a slide, the finish and the results) with the AI driving,
+and saves `/tmp/tc-<label>.png`. The game moves 1/60 s per frame whatever the frame rate, so the shots always land at
+the same moment. It earns no money, but it saves the profile: set `XDG_DATA_HOME` to a scratch folder to keep yours.
+
+Car pictures: `TORQUE_MODELS=/tmp/m` saves every car from several angles, then quits (`TORQUE_MODELS_CAR=<index>` for
+one car, `TORQUE_MODELS_DESIGN=<n>` for a livery design, `TORQUE_MODELS_PARTS=wing,kit,tyres,calipers` for parts).
+
+Benchmark: `vblank_mode=0 TORQUE_BENCH=3` drives every circuit and road for 3 s after a 4 s warm-up (the AI at the
+wheel, five AI cars on the circuits), then turns every car on the garage turntable, and prints the frames per second, the frame
+times (mean, median, 99th percentile), the processor time to build a frame, the time spent in each step and the size
+of the scenery.
 
 ## Development
 

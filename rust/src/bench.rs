@@ -1,9 +1,10 @@
-//! TORQUE_BENCH=seconds: a race on every circuit with the AI driving the
-//! player's car, then the garage turntable with every car; prints the frame
-//! times of each part (vsync off, to see how fast a frame really is).
+//! TORQUE_BENCH=seconds: a race on every circuit and a drift run on every
+//! road with the AI driving the player's car, then the garage turntable with
+//! every car; prints the frame times of each part (vsync off, to see how
+//! fast a frame really is).
 
 use crate::app::App;
-use crate::maps::{all_maps, MAP_COUNT};
+use crate::maps::{all_maps, ALL_MAPS};
 use crate::cars::CAR_COUNT;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ const WARM_UP: f32 = 4.0;
 
 pub struct Bench {
     secs: f32,
-    /// part being measured: circuits 0..MAP_COUNT, then the garage
+    /// part being measured: circuits then roads 0..ALL_MAPS, then the garage
     part: usize,
     started: Instant,
     /// whole frames, and the time spent building them (before the GPU work)
@@ -79,7 +80,7 @@ impl Bench {
             return false;
         }
         let age = now.duration_since(self.started).as_secs_f32();
-        let warm = if self.part < MAP_COUNT { WARM_UP } else { 1.0 };
+        let warm = if self.part < ALL_MAPS { WARM_UP } else { 1.0 };
         if age > warm {
             self.frames.push(frame * 1000.0);
             self.builds.push(build.as_secs_f32() * 1000.0);
@@ -87,13 +88,13 @@ impl Bench {
             take_steps(1);
         }
         if age > warm + self.secs {
-            let name = if self.part < MAP_COUNT { all_maps()[self.part].name } else { "Garage" };
+            let name = if self.part < ALL_MAPS { all_maps()[self.part].name } else { "Garage" };
             self.report.push(summary(name, &mut self.frames, &mut self.builds));
             self.report.push(format!("{:16} {}", "", take_steps(self.frames.len())));
-            if self.part < MAP_COUNT {
+            if self.part < ALL_MAPS {
                 self.report.push(format!("{:16} décor : {} sommets, {} triangles", "", self.scene.0, self.scene.1));
             }
-            if self.part >= MAP_COUNT {
+            if self.part >= ALL_MAPS {
                 println!("Torque Circuit, banc d'essai ({} s par partie)", self.secs);
                 for line in &self.report {
                     println!("{line}");
@@ -101,7 +102,7 @@ impl Bench {
                 return true;
             }
             self.next(app, self.part + 1);
-        } else if self.part >= MAP_COUNT {
+        } else if self.part >= ALL_MAPS {
             // every car in turn on the turntable
             let car = ((age / (warm + self.secs)) * CAR_COUNT as f32) as usize;
             app.bench_garage(car.min(CAR_COUNT - 1));
@@ -114,7 +115,7 @@ impl Bench {
         self.frames.clear();
         self.builds.clear();
         self.started = Instant::now();
-        if part < MAP_COUNT {
+        if part < ALL_MAPS {
             self.scene = app.bench_race(part);
         } else {
             app.bench_garage(0);

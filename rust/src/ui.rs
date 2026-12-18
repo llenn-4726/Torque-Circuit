@@ -2,7 +2,7 @@
 //! preview, the car turntable and the stat bars.
 
 use crate::cars::{all_specs, Livery, Stats, STAT_NAMES};
-use crate::gfx::{fmt_time, panel, text, text_center, text_right, text_width, with_alpha, Batch, Light};
+use crate::gfx::{panel, text, text_center, text_right, text_width, with_alpha, Batch, Light};
 use crate::input::Nav;
 use crate::maps::all_maps;
 use crate::track::{Layout, Track};
@@ -180,8 +180,8 @@ thread_local! {
     static PREVIEW: std::cell::RefCell<Option<((usize, Layout), std::rc::Rc<Track>)>> = const { std::cell::RefCell::new(None) };
 }
 
-// the track of a map preview, built once while the same one is shown
-fn preview_track(map_index: usize, layout: Layout) -> std::rc::Rc<Track> {
+/// The track of a map preview, built once while the same one is shown.
+pub fn preview_track(map_index: usize, layout: Layout) -> std::rc::Rc<Track> {
     PREVIEW.with(|cell| {
         let mut slot = cell.borrow_mut();
         match &*slot {
@@ -195,8 +195,8 @@ fn preview_track(map_index: usize, layout: Layout) -> std::rc::Rc<Track> {
     })
 }
 
-/// Track outline of a map, fitted into a box.
-pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32, h: f32, record: Option<f32>) {
+/// Track outline of a map, fitted into a box; `record` is shown at the bottom.
+pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32, h: f32, record: String) {
     let s = scale();
     let map = &all_maps()[map_index];
     let accent = map_accent(map);
@@ -204,7 +204,8 @@ pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32
     text(map.name, x + 20.0 * s, y + 40.0 * s, 30.0 * s, WHITE);
     text(map.subtitle, x + 20.0 * s, y + 66.0 * s, 18.0 * s, accent);
     let track = preview_track(map_index, layout);
-    text_right(&layout.label(), x + w - 20.0 * s, y + 40.0 * s, 18.0 * s, DIM);
+    let label = if all_maps()[map_index].route.is_some() { (if layout.reverse { "De B vers A" } else { "De A vers B" }).to_string() } else { layout.label() };
+    text_right(&label, x + w - 20.0 * s, y + 40.0 * s, 18.0 * s, DIM);
     let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
     for p in &track.center {
         lo = lo.min(*p);
@@ -216,20 +217,30 @@ pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32
     let off = vec2(area.0 + (area.2 - span.x * k) * 0.5, area.1 + (area.3 - span.y * k) * 0.5);
     let pt = |p: Vec2| vec2(off.x + (hi.x - p.x) * k, off.y + (hi.y - p.y) * k);
     let n = track.len();
-    for i in 0..n {
+    for i in 0..track.segments() {
         let a = pt(track.center[i]);
-        let b = pt(track.center[(i + 1) % n]);
+        let b = pt(track.center[track.next(i)]);
         draw_line(a.x, a.y, b.x, b.y, 9.0 * s, Color::new(0.0, 0.0, 0.0, 0.5));
     }
-    for i in 0..n {
+    for i in 0..track.segments() {
         let a = pt(track.center[i]);
-        let b = pt(track.center[(i + 1) % n]);
+        let b = pt(track.center[track.next(i)]);
         draw_line(a.x, a.y, b.x, b.y, 5.0 * s, accent);
     }
-    let st = pt(track.center[0]);
+    let st = pt(track.center[track.start]);
     draw_circle(st.x, st.y, 6.0 * s, WHITE);
+    if track.open {
+        // the finish: a chequered flag
+        let f = pt(track.center[track.finish]);
+        for k in 0..4 {
+            let c = if k % 3 == 0 { WHITE } else { BLACK };
+            draw_rectangle(f.x - 6.0 * s + (k % 2) as f32 * 6.0 * s, f.y - 6.0 * s + (k / 2) as f32 * 6.0 * s, 6.0 * s, 6.0 * s, c);
+        }
+        draw_rectangle_lines(f.x - 7.0 * s, f.y - 7.0 * s, 14.0 * s, 14.0 * s, 2.0, WHITE);
+    }
     // which way the cars go: an arrow a little after the start
-    let (a, b) = (pt(track.center[(n / 30).max(1)]), pt(track.center[(n / 30).max(1) + 2]));
+    let ahead = track.step(track.start, (n / 30).max(1) as isize);
+    let (a, b) = (pt(track.center[ahead]), pt(track.center[track.step(ahead, 2)]));
     let d = (b - a).normalize_or_zero();
     let side = vec2(-d.y, d.x);
     let tip = b + d * 10.0 * s;
@@ -240,8 +251,8 @@ pub fn draw_map_preview(map_index: usize, layout: Layout, x: f32, y: f32, w: f32
         text(&line, x + 20.0 * s, ly, 17.0 * s, DIM);
         ly += 22.0 * s;
     }
-    let rec = record.map_or("aucun".to_string(), fmt_time);
-    text(&format!("Longueur {:.2} km   ·   Record : {rec}", track.length / 1000.0), x + 20.0 * s, y + h - 22.0 * s, 17.0 * s, WHITE);
+    let what = if track.open { "Étape" } else { "Longueur" };
+    text(&format!("{what} {:.2} km   ·   Record : {record}", track.stage() / 1000.0), x + 20.0 * s, y + h - 22.0 * s, 17.0 * s, WHITE);
 }
 
 /// A word wider than `width` (a file path) is cut anywhere.
