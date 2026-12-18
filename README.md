@@ -33,7 +33,9 @@ cd rust && cargo run --release
 
 ### What is in the game
 
-- **Main menu** over a live demo race (it changes circuit every 80 s).
+- **Main menu** over a live demo race (it changes circuit every 80 s): a column of cards (Solo, Drift, Multijoueur,
+  Garage, Replays, Paramètres) with the car in use and the drift records below; menus use leaning rows with a gliding
+  highlight, and the help line shows each key in a chip.
 - **Solo**, five modes:
   - *Course contre l'IA*: 1–5 AI drivers, 1–10 laps or a timed race (5, 10 or 15 min: the race ends when the
     leader crosses the line after the time is up). *Normal* AI is about as fast as a good player in a stock car;
