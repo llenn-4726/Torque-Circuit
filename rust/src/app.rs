@@ -18,7 +18,7 @@ use crate::profile::{clean_name, DriftRecord, Profile, Score, LOADOUTS, RESOLUTI
 use crate::race::{gear_and_rpm, race_prize, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceOptions, RaceSetup, WEATHERS};
 use crate::replay::{downloads_dir, import_from, list_replays, short_date, Ghost, ReplayEntry, ReplayFile, REPLAY_EXT};
 use crate::track::{track_key, Layout, Track};
-use crate::ui::{wrap, draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, title, toast, Action, Menu, Row, ACCENT, DIM};
+use crate::ui::{wrap, draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, speed_line, title, toast, Action, Menu, Row, ACCENT, DIM};
 use macroquad::prelude::*;
 use std::collections::{HashMap, HashSet};
 
@@ -720,31 +720,56 @@ impl App {
 
     fn main_menu(&mut self, nav: Nav) {
         let s = scale();
-        text("TORQUE", 60.0 * s, 150.0 * s, 96.0 * s, WHITE);
-        text("CIRCUIT", 60.0 * s, 238.0 * s, 96.0 * s, ACCENT);
-        text("Rallye et circuit · solo, IA et en ligne", 64.0 * s, 276.0 * s, 20.0 * s, DIM);
+        text("TORQUE", 60.0 * s, 132.0 * s, 88.0 * s, WHITE);
+        text("CIRCUIT", 60.0 * s, 212.0 * s, 88.0 * s, ACCENT);
+        speed_line(64.0 * s, 228.0 * s, 300.0 * s, s);
+        text("Rallye, circuit et drift · solo, IA et en ligne", 64.0 * s, 262.0 * s, 19.0 * s, DIM);
         self.money_corner();
-        let rows = vec![Row::button("Solo"), Row::button("Multijoueur"), Row::button("Garage"), Row::button("Replays"), Row::button("Paramètres"), Row::button("Quitter")];
-        let car = &all_specs()[self.profile.car];
-        if let Some((i, a)) = self.menu.run(&rows, 60.0 * s, 330.0 * s, 420.0 * s, nav) {
-            match (i, a) {
-                (0, Action::Activate) => self.go(Screen::Solo),
-                (1, Action::Activate) => self.go(Screen::Multi),
-                (2, Action::Activate) => {
+        const CARDS: [(&str, &str); 7] = [
+            ("Solo", "Course, contre-la-montre, championnat, entraînement"),
+            ("Drift", "Trois routes de A à B : des points pour chaque glisse"),
+            ("Multijoueur", "En réseau local ou par IP, jusqu'à 6 joueurs"),
+            ("Garage", "Améliorations, pièces, intérieur et apparence"),
+            ("Replays", "Les courses enregistrées : revoir, exporter"),
+            ("Paramètres", "Graphismes, son, conduite, boîte, touches"),
+            ("Quitter", ""),
+        ];
+        if let Some((i, Action::Activate)) = self.menu.cards(&CARDS, 60.0 * s, 300.0 * s, 430.0 * s, nav) {
+            match i {
+                0 => {
+                    if self.solo.kind == DRIFT {
+                        self.solo.kind = RACE;
+                    }
+                    self.go(Screen::Solo);
+                }
+                1 => {
+                    self.solo.kind = DRIFT;
+                    self.go(Screen::Solo);
+                }
+                2 => self.go(Screen::Multi),
+                3 => {
                     self.garage_car = self.profile.car;
                     self.garage_cursor = self.profile.garage[self.garage_car].equipped;
                     self.go(Screen::Garage);
                 }
-                (3, Action::Activate) => self.open_replays(),
-                (4, Action::Activate) => {
+                4 => self.open_replays(),
+                5 => {
                     self.settings_page = 0;
                     self.go(Screen::Settings);
                 }
-                (5, Action::Activate) => self.quit = true,
-                _ => {}
+                _ => self.quit = true,
             }
         }
-        text(&format!("Voiture : {}  ·  {}", car.name, car.class), 60.0 * s, 660.0 * s, 20.0 * s, WHITE);
+        // the car in use, and the drift records held
+        let car = &all_specs()[self.profile.car];
+        let (px, py, pw) = (60.0 * s, 740.0 * s, 470.0 * s);
+        panel(px, py, pw, 66.0 * s, 0.72);
+        text("VOITURE", px + 18.0 * s, py + 24.0 * s, 14.0 * s, with_alpha(DIM, 0.8));
+        text(&format!("{}  ·  {}", car.name, car.class), px + 18.0 * s, py + 50.0 * s, 21.0 * s, WHITE);
+        let drift_records = self.profile.drift.len();
+        if drift_records > 0 {
+            text_right(&format!("{drift_records} record{} de drift", if drift_records > 1 { "s" } else { "" }), px + pw - 18.0 * s, py + 24.0 * s, 14.0 * s, with_alpha(DIM, 0.8));
+        }
         hint("Flèches / ZQSD / manette : naviguer   ·   Entrée : valider   ·   Échap : retour   ·   F11 : plein écran");
     }
 
@@ -1290,9 +1315,14 @@ impl App {
             6 | 7 => "Visible en vue cockpit",
             _ => "Gauche / droite pour changer",
         };
+        // the note, one line per "·" part, wrapped to the room left on the screen
         let ny = 150.0 * s + rows.len() as f32 * row_h + 16.0 * s;
-        panel(px, ny, 620.0 * s, 64.0 * s, 0.7);
-        text(note, px + 20.0 * s, ny + 38.0 * s, 17.0 * s, DIM);
+        let nw = (screen_width() - px - 24.0 * s).min(620.0 * s);
+        let lines: Vec<String> = note.split('·').flat_map(|part| wrap(part.trim(), 17.0 * s, nw - 40.0 * s)).collect();
+        panel(px, ny, nw, (22.0 + 24.0 * lines.len() as f32) * s, 0.7);
+        for (k, line) in lines.iter().enumerate() {
+            text(line, px + 20.0 * s, ny + (34.0 + 24.0 * k as f32) * s, 17.0 * s, if line.starts_with('-') { Color::new(1.0, 0.6, 0.5, 1.0) } else { DIM });
+        }
         hint("Gauche / droite : changer   ·   Moteur : Entrée pour acheter ou monter   ·   Échap : retour au garage");
 
         if buy {

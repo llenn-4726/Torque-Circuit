@@ -66,6 +66,14 @@ impl Menu {
     pub fn run(&mut self, rows: &[Row], x: f32, y: f32, w: f32, nav: Nav) -> Option<(usize, Action)> {
         let s = scale();
         let row_h = self.row * s;
+        self.navigate(rows, x, y, w, row_h, nav).flatten()
+    }
+
+    /// Keyboard, gamepad and mouse over rows `row_h` apart, then the rows
+    /// drawn; returns the action of this frame. `None` twice: no rows, or
+    /// nothing done.
+    fn navigate(&mut self, rows: &[Row], x: f32, y: f32, w: f32, row_h: f32, nav: Nav) -> Option<Option<(usize, Action)>> {
+        let s = scale();
         let count = rows.len();
         if count == 0 {
             return None;
@@ -128,26 +136,94 @@ impl Menu {
         if (self.bar - target).abs() < 0.01 {
             self.bar = target;
         }
-        for i in 0..count {
-            draw_rectangle(x, y + i as f32 * row_h, w, row_h - 4.0, Color::new(0.02, 0.03, 0.06, 0.6));
+        if self.row > 0.0 {
+            self.draw_rows(rows, x, y, w, row_h, s);
+        }
+        Some(action)
+    }
+
+    /// The rows: leaning bands, the selected one lit in the accent colour.
+    fn draw_rows(&self, rows: &[Row], x: f32, y: f32, w: f32, row_h: f32, s: f32) {
+        let h = row_h - 6.0 * s;
+        let k = h * 0.28;
+        for i in 0..rows.len() {
+            skew_rect(x, y + i as f32 * row_h, w, h, k, Color::new(0.03, 0.04, 0.08, 0.78), Color::new(0.03, 0.04, 0.08, 0.5));
         }
         let by = y + self.bar * row_h;
-        draw_rectangle(x, by, w, row_h - 4.0, with_alpha(ACCENT, 0.85));
-        draw_rectangle(x, by, 5.0 * s, row_h - 4.0, WHITE);
+        skew_rect(x, by, w, h, k, ACCENT, Color::new(0.82, 0.22, 0.06, 0.92));
+        skew_rect(x, by, 7.0 * s, h, k, WHITE, WHITE);
+        skew_rect(x + 3.0 * s, by + h, w, 3.0 * s, 0.0, with_alpha(ACCENT, 0.35), with_alpha(ACCENT, 0.0));
         for (i, r) in rows.iter().enumerate() {
             let ry = y + i as f32 * row_h;
             let selected = i == self.sel;
             // the selected label steps right as the bar arrives
             let near = (1.0 - (self.bar - i as f32).abs()).clamp(0.0, 1.0);
             let c = if !r.enabled { with_alpha(DIM, 0.4) } else if selected { WHITE } else { DIM };
-            text(&r.label, x + (20.0 + 6.0 * near) * s, ry + row_h * 0.62, 22.0 * s, c);
+            let base = ry + h * 0.66;
+            text(&r.label, x + (24.0 + 8.0 * near) * s, base, 22.0 * s, c);
             if let Some(v) = &r.value {
-                let label = if selected { format!("‹  {v}  ›") } else { v.clone() };
-                text_right(&label, x + w - 18.0 * s, ry + row_h * 0.62, 21.0 * s, c);
+                let size = 21.0 * s;
+                let right = x + w + k * 0.3 - 18.0 * s;
+                if selected {
+                    // the value in a darker slot, with its arrows
+                    let vw = text_width(v, size);
+                    let slot = vw + 56.0 * s;
+                    skew_rect(right - slot + 8.0 * s, ry + 6.0 * s, slot, h - 12.0 * s, k * 0.6, Color::new(0.0, 0.0, 0.0, 0.28), Color::new(0.0, 0.0, 0.0, 0.18));
+                    text_right(v, right - 20.0 * s, base, size, WHITE);
+                    let mid = ry + h * 0.5;
+                    arrow(right - slot + 22.0 * s, mid, -1.0, 6.0 * s, WHITE);
+                    arrow(right - 2.0 * s, mid, 1.0, 6.0 * s, WHITE);
+                } else {
+                    text_right(v, right - 20.0 * s, base, size, c);
+                }
+            }
+        }
+    }
+
+    /// The main menu: big leaning cards, a title and a line each; returns
+    /// the action of this frame.
+    pub fn cards(&mut self, items: &[(&str, &str)], x: f32, y: f32, w: f32, nav: Nav) -> Option<(usize, Action)> {
+        let s = scale();
+        let rows: Vec<Row> = items.iter().map(|(t, _)| Row::button(*t)).collect();
+        let card_h = 60.0 * s;
+        let saved = self.row;
+        self.row = 0.0;
+        let action = self.navigate(&rows, x, y, w, card_h, nav).flatten();
+        self.row = saved;
+        let h = card_h - 8.0 * s;
+        let k = h * 0.3;
+        for (i, (title, line)) in items.iter().enumerate() {
+            let cy = y + i as f32 * card_h;
+            let near = (1.0 - (self.bar - i as f32).abs()).clamp(0.0, 1.0);
+            let cw = w + 40.0 * s * near;
+            skew_rect(x, cy, cw, h, k, Color::new(0.03, 0.04, 0.08, 0.8), Color::new(0.03, 0.04, 0.08, 0.35));
+            if near > 0.0 {
+                skew_rect(x, cy, cw, h, k, with_alpha(ACCENT, near), Color::new(0.82, 0.22, 0.06, 0.9 * near));
+                skew_rect(x, cy, 7.0 * s, h, k, with_alpha(WHITE, near), with_alpha(WHITE, near));
+            }
+            let selected = i == self.sel;
+            let tx = x + (26.0 + 10.0 * near) * s;
+            if line.is_empty() {
+                text(title, tx, cy + h * 0.66, 24.0 * s, if selected { WHITE } else { DIM });
+            } else {
+                text(title, tx, cy + h * 0.47, 25.0 * s, if selected { WHITE } else { Color::new(0.9, 0.91, 0.94, 1.0) });
+                text(line, tx, cy + h * 0.83, 15.0 * s, if selected { with_alpha(WHITE, 0.9) } else { with_alpha(DIM, 0.75) });
             }
         }
         action
     }
+}
+
+/// A band leaning right: its top edge `k` further right than its bottom,
+/// shaded from `left` to `right`.
+pub fn skew_rect(x: f32, y: f32, w: f32, h: f32, k: f32, left: Color, right: Color) {
+    let v = |px: f32, py: f32, c: Color| Vertex::new2(vec3(px, py, 0.0), Vec2::ZERO, c);
+    draw_mesh(&Mesh { vertices: vec![v(x + k, y, left), v(x + w + k, y, right), v(x + w, y + h, right), v(x, y + h, left)], indices: vec![0, 1, 2, 0, 2, 3], texture: None });
+}
+
+/// A small triangle pointing left (`dir` < 0) or right, centred on (x, y).
+pub fn arrow(x: f32, y: f32, dir: f32, r: f32, c: Color) {
+    draw_triangle(vec2(x + dir * r, y), vec2(x - dir * r * 0.6, y - r), vec2(x - dir * r * 0.6, y + r), c);
 }
 
 /// UI scale for the window height (1 at 900 px).
@@ -158,8 +234,19 @@ pub fn scale() -> f32 {
 pub fn title(t: &str, sub: &str) {
     let s = scale();
     text(t, 60.0 * s, 92.0 * s, 52.0 * s, WHITE);
-    draw_rectangle(60.0 * s, 108.0 * s, text_width(t, 52.0 * s).min(500.0 * s), 4.0 * s, ACCENT);
+    speed_line(60.0 * s, 106.0 * s, text_width(t, 52.0 * s).min(500.0 * s), s);
     text(sub, 60.0 * s, 142.0 * s, 20.0 * s, DIM);
+}
+
+/// The accent line under a title, trailed by three dashes.
+pub fn speed_line(x: f32, y: f32, w: f32, s: f32) {
+    let h = 5.0 * s;
+    skew_rect(x, y, w, h, 3.0 * s, ACCENT, ACCENT);
+    let mut dx = x + w + 10.0 * s;
+    for (len, a) in [(34.0, 0.7), (20.0, 0.45), (10.0, 0.25)] {
+        skew_rect(dx, y, len * s, h, 3.0 * s, with_alpha(ACCENT, a), with_alpha(ACCENT, a));
+        dx += (len + 8.0) * s;
+    }
 }
 
 /// Darkens the background so menus stay readable over the demo race.
@@ -372,9 +459,35 @@ pub fn draw_showroom(b: &mut Batch, car: usize, paint: usize, livery: &Livery, y
 }
 
 /// Footer hint line.
+/// The help line at the bottom: "key : action" pairs split by "·", each key
+/// in a chip.
 pub fn hint(t: &str) {
     let s = scale();
-    text_center(t, screen_width() * 0.5, screen_height() - 20.0 * s, 16.0 * s, with_alpha(DIM, 0.8));
+    let (w, h) = (screen_width(), screen_height());
+    let band = 40.0 * s;
+    let v = |px: f32, py: f32, c: Color| Vertex::new2(vec3(px, py, 0.0), Vec2::ZERO, c);
+    let (clear, dark) = (Color::new(0.0, 0.0, 0.03, 0.0), Color::new(0.0, 0.0, 0.03, 0.7));
+    draw_mesh(&Mesh { vertices: vec![v(0.0, h - band, clear), v(w, h - band, clear), v(w, h, dark), v(0.0, h, dark)], indices: vec![0, 1, 2, 0, 2, 3], texture: None });
+    let size = 15.0 * s;
+    let pad = 7.0 * s;
+    let parts: Vec<(&str, &str)> = t.split('·').map(|p| p.trim()).filter(|p| !p.is_empty()).map(|p| p.split_once(" : ").unwrap_or(("", p))).collect();
+    let gap = 26.0 * s;
+    let width = |(k, a): &(&str, &str)| (if k.is_empty() { 0.0 } else { text_width(k, size) + pad * 2.0 + 8.0 * s }) + text_width(a, size);
+    let total: f32 = parts.iter().map(width).sum::<f32>() + gap * parts.len().saturating_sub(1) as f32;
+    let mut x = (w - total) * 0.5;
+    let y = h - 14.0 * s;
+    for part in &parts {
+        let (k, a) = *part;
+        if !k.is_empty() {
+            let kw = text_width(k, size) + pad * 2.0;
+            draw_rectangle(x, y - size * 1.05, kw, size * 1.45, Color::new(1.0, 1.0, 1.0, 0.14));
+            draw_rectangle(x, y + size * 0.4 - 2.0 * s, kw, 2.0 * s, Color::new(1.0, 1.0, 1.0, 0.22));
+            text(k, x + pad, y, size, WHITE);
+            x += kw + 8.0 * s;
+        }
+        text(a, x, y, size, with_alpha(DIM, 0.9));
+        x += text_width(a, size) + gap;
+    }
 }
 
 /// Short message at the top of the screen.
@@ -386,7 +499,7 @@ pub fn toast(msg: &str, age: f32) {
     let a = (3.0 - age).min(1.0);
     let w = text_width(msg, 22.0 * s) + 50.0 * s;
     let x = (screen_width() - w) * 0.5;
-    draw_rectangle(x, 24.0 * s, w, 48.0 * s, Color::new(0.05, 0.05, 0.08, 0.85 * a));
-    draw_rectangle(x, 24.0 * s, w, 3.0, with_alpha(ACCENT, a));
+    skew_rect(x, 24.0 * s, w, 48.0 * s, 10.0 * s, Color::new(0.05, 0.05, 0.08, 0.88 * a), Color::new(0.05, 0.05, 0.08, 0.88 * a));
+    skew_rect(x, 24.0 * s, 6.0 * s, 48.0 * s, 10.0 * s, with_alpha(ACCENT, a), with_alpha(ACCENT, a));
     text_center(msg, screen_width() * 0.5, 56.0 * s, 22.0 * s, with_alpha(WHITE, a));
 }

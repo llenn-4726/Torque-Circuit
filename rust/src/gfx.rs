@@ -462,8 +462,18 @@ pub fn fmt_points(n: u32) -> String {
 
 /// Rounded-looking panel: a dark translucent rectangle with a thin top line.
 pub fn panel(x: f32, y: f32, w: f32, h: f32, alpha: f32) {
-    draw_rectangle(x, y, w, h, Color::new(0.02, 0.03, 0.06, alpha));
-    draw_rectangle(x, y, w, 2.0, Color::new(1.0, 1.0, 1.0, 0.12 * alpha / 0.6));
+    // the top right corner cut off
+    let c = (12.0 * (screen_height() / 900.0).clamp(0.7, 1.6)).min(h * 0.3).min(w * 0.3);
+    let fill = Color::new(0.02, 0.03, 0.06, alpha);
+    let v = |px: f32, py: f32| Vertex::new2(vec3(px, py, 0.0), Vec2::ZERO, fill);
+    draw_mesh(&Mesh {
+        vertices: vec![v(x, y), v(x + w - c, y), v(x + w, y + c), v(x + w, y + h), v(x, y + h)],
+        indices: vec![0, 1, 2, 0, 2, 3, 0, 3, 4],
+        texture: None,
+    });
+    let line = Color::new(1.0, 1.0, 1.0, 0.12 * alpha / 0.6);
+    draw_rectangle(x, y, w - c, 2.0, line);
+    draw_line(x + w - c, y + 1.0, x + w, y + c + 1.0, 2.0, line);
 }
 
 // ------------------------------------------------------------------ alpha fix-up
