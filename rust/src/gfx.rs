@@ -414,14 +414,19 @@ pub fn load_font() {
     }
 }
 
+/// Glyphs are drawn from sizes 2 px apart (24 px and up: 4 px), stretched a
+/// little to the size asked: half as many glyphs to rasterise the first time
+/// a screen shows, so no stutter when a race begins.
 fn params(size: f32, color: Color) -> TextParams<'static> {
-    let size = size.round().max(1.0);
-    TextParams { font: FONT.with(|c| c.get()), font_size: size as u16, font_scale: 1.0, color, ..Default::default() }
+    let size = size.max(1.0);
+    let step = if size >= 24.0 { 4.0 } else { 2.0 };
+    let base = (size / step).round().max(1.0) * step;
+    TextParams { font: FONT.with(|c| c.get()), font_size: base as u16, font_scale: size / base, color, ..Default::default() }
 }
 
 pub fn text_width(s: &str, size: f32) -> f32 {
     let p = params(size, WHITE);
-    measure_text(s, p.font, p.font_size, 1.0).width
+    measure_text(s, p.font, p.font_size, p.font_scale).width
 }
 
 /// Text with a soft drop shadow, `y` is the baseline.

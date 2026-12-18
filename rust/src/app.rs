@@ -292,9 +292,9 @@ pub struct App {
     garage_map: usize,
     stats_cache: HashMap<(usize, Levels, usize, usize, usize), Stats>,
     /// garage estimates: (car, levels, tune, map) -> (lap time, speed in the tightest corner km/h)
-    estimates: HashMap<(usize, Levels, usize, usize), (f32, f32)>,
-    /// the standard layout of each circuit, for the estimates
-    tracks: Vec<Track>,
+    estimates: HashMap<EstimateKey, (f32, f32)>,
+    /// ... worked out on another thread: a lap takes about 20 ms
+    estimator: Estimator,
     /// the race just finished, kept for its replay
     finished: Option<Race>,
     replay_speed: usize,
@@ -411,7 +411,7 @@ impl App {
             garage_map: 0,
             stats_cache: HashMap::new(),
             estimates: HashMap::new(),
-            tracks: all_maps().iter().map(|m| Track::new(&m.shape, m.width)).collect(),
+            estimator: Estimator::new(),
             finished: None,
             replay_speed: 2,
             replay_paused: false,
@@ -493,18 +493,30 @@ impl App {
         })
     }
 
-    /// Estimated lap (AI at 0.95 on the standard layout) and speed in the tightest corner.
-    fn estimate(&mut self, car: usize, levels: Levels, tune: usize, map: usize) -> (f32, f32) {
-        if let Some(e) = self.estimates.get(&(car, levels, tune, map)) {
-            return *e;
+    /// Estimated lap (AI at 0.95 on the standard layout) and speed in the
+    /// tightest corner; `None` while it is being worked out.
+    fn estimate(&mut self, car: usize, levels: Levels, tune: usize, map: usize) -> Option<(f32, f32)> {
+        let e = &mut self.estimator;
+        while let Ok((key, value)) = e.done.try_recv() {
+            e.pending.remove(&key);
+            self.estimates.insert(key, value);
         }
-        let m = &all_maps()[map];
-        let params = build_tuned(&all_specs()[car], &levels, tune, Handling::default());
-        let track = &self.tracks[map];
-        let (lap, _, _) = lap_time(track, m.road, m.off_road, &params, 0.95, 0.0);
-        let corner = (road_grip(&params, m.road) * 9.81 * track.tightest_radius()).sqrt() * 3.6;
-        self.estimates.insert((car, levels, tune, map), (lap, corner));
-        (lap, corner)
+        let key = (car, levels, tune, map);
+        if let Some(v) = self.estimates.get(&key) {
+            return Some(*v);
+        }
+        if e.pending.insert(key) {
+            let params = build_tuned(&all_specs()[car], &levels, tune, Handling::default());
+            if let Err(job) = e.jobs.send((key, params)) {
+                // no worker thread: work it out here
+                let (key, params) = job.0;
+                let v = estimate_lap(&Track::new(&all_maps()[map].shape, all_maps()[map].width), map, &params);
+                e.pending.remove(&key);
+                self.estimates.insert(key, v);
+                return Some(v);
+            }
+        }
+        None
     }
 
     /// Record key of the player's car as fitted now, on a circuit layout.
@@ -1172,8 +1184,9 @@ impl App {
         draw_stats(&st, pv.as_ref(), px + 20.0 * s, sy + 4.0 * s, 580.0 * s);
 
         // what it changes on the test circuit
-        let (lap, corner) = self.estimate(car, save.equipped, tune, self.garage_map);
-        let after = if preview != save.equipped { Some(self.estimate(car, preview, tune, self.garage_map)) } else { None };
+        let now = self.estimate(car, save.equipped, tune, self.garage_map);
+        let after = if preview != save.equipped { self.estimate(car, preview, tune, self.garage_map) } else { None };
+        let (lap, corner) = now.unwrap_or((f32::NAN, f32::NAN));
         let ex = 60.0 * s;
         panel(ex, 160.0 * s, 470.0 * s, 136.0 * s, 0.7);
         text(&format!("Essai : {}", all_maps()[self.garage_map].name), ex + 20.0 * s, 190.0 * s, 20.0 * s, WHITE);
@@ -1189,9 +1202,9 @@ impl App {
         let brake_now = st.braking_100_m;
         let brake_then = pv.map(|p| p.braking_100_m);
         let lines = [
-            ("Tour estimé", fmt_time(lap), delta(lap, after.map(|a| a.0), "s", true)),
+            ("Tour estimé", if now.is_some() { fmt_time(lap) } else { "calcul…".into() }, delta(lap, after.map(|a| a.0), "s", true)),
             ("Freinage 100-0", format!("{brake_now:.1} m"), delta(brake_now, brake_then, "m", true)),
-            ("Virage le plus serré", format!("{corner:.0} km/h"), delta(corner, after.map(|a| a.1), "km/h", false)),
+            ("Virage le plus serré", if now.is_some() { format!("{corner:.0} km/h") } else { "calcul…".into() }, delta(corner, after.map(|a| a.1), "km/h", false)),
         ];
         for (k, (label, value, (d, c))) in lines.iter().enumerate() {
             let y = 222.0 * s + k as f32 * 28.0 * s;
@@ -3445,4 +3458,40 @@ fn parse_track_key(tk: &str) -> (usize, Layout) {
 /// Index of the race's circuit in `all_maps()`.
 fn map_of(race: &Race) -> usize {
     all_maps().iter().position(|m| std::ptr::eq(m, race.world.map)).unwrap_or(0)
+}
+
+/// (car, levels, preparation, circuit) of a garage estimate.
+type EstimateKey = (usize, Levels, usize, usize);
+
+/// The garage's lap estimates, worked out on a thread of their own so that
+/// moving through the parts never stalls a frame.
+struct Estimator {
+    jobs: std::sync::mpsc::Sender<(EstimateKey, crate::physics::CarParams)>,
+    done: std::sync::mpsc::Receiver<(EstimateKey, (f32, f32))>,
+    pending: HashSet<EstimateKey>,
+}
+
+impl Estimator {
+    fn new() -> Estimator {
+        let (jobs, todo) = std::sync::mpsc::channel::<(EstimateKey, crate::physics::CarParams)>();
+        let (out, done) = std::sync::mpsc::channel();
+        // if the thread cannot start, `jobs` fails to send and the estimate is made in the frame
+        let _ = std::thread::Builder::new().name("estimates".into()).spawn(move || {
+            let tracks: Vec<Track> = all_maps()[..MAP_COUNT].iter().map(|m| Track::new(&m.shape, m.width)).collect();
+            for (key, params) in todo {
+                if out.send((key, estimate_lap(&tracks[key.3], key.3, &params))).is_err() {
+                    break;
+                }
+            }
+        });
+        Estimator { jobs, done, pending: HashSet::new() }
+    }
+}
+
+/// A lap by the AI at 0.95 on circuit `map`, and the speed in its tightest corner (km/h).
+fn estimate_lap(track: &Track, map: usize, params: &crate::physics::CarParams) -> (f32, f32) {
+    let m = &all_maps()[map];
+    let (lap, _, _) = lap_time(track, m.road, m.off_road, params, 0.95, 0.0);
+    let corner = (road_grip(params, m.road) * 9.81 * track.tightest_radius()).sqrt() * 3.6;
+    (lap, corner)
 }

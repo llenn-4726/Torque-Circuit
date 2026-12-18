@@ -743,10 +743,62 @@ struct Grid2 {
     cell: f32,
     nx: usize,
     ny: usize,
-    cells: Vec<Vec<u32>>,
+    /// the triangles of cell `c` are `items[start[c]..start[c + 1]]`
+    start: Vec<u32>,
+    items: Vec<u32>,
 }
 
 impl Grid2 {
+    /// The triangles seen along `axis`, sorted into square cells of `cell` metres.
+    fn new(tris: &[([Vec3; 3], [Vec3; 3])], axis: usize, cell: f32) -> Grid2 {
+        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        for (p, _) in tris {
+            for v in p {
+                lo = lo.min(plane(axis, *v));
+                hi = hi.max(plane(axis, *v));
+            }
+        }
+        if lo.x > hi.x {
+            lo = Vec2::ZERO;
+            hi = Vec2::ZERO;
+        }
+        let nx = ((hi.x - lo.x) / cell) as usize + 1;
+        let ny = ((hi.y - lo.y) / cell) as usize + 1;
+        // the cells each triangle covers, counted, then laid out in one array
+        let spans: Vec<[usize; 4]> = tris
+            .iter()
+            .map(|(p, _)| {
+                let q = p.map(|v| plane(axis, v));
+                let (a, b) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
+                let (x0, y0) = (((a.x - lo.x) / cell) as usize, ((a.y - lo.y) / cell) as usize);
+                [x0, y0, (((b.x - lo.x) / cell) as usize).min(nx - 1), (((b.y - lo.y) / cell) as usize).min(ny - 1)]
+            })
+            .collect();
+        let mut start = vec![0u32; nx * ny + 1];
+        for &[x0, y0, x1, y1] in &spans {
+            for iy in y0..=y1 {
+                for ix in x0..=x1 {
+                    start[iy * nx + ix + 1] += 1;
+                }
+            }
+        }
+        for c in 0..nx * ny {
+            start[c + 1] += start[c];
+        }
+        let mut fill = start[..nx * ny].to_vec();
+        let mut items = vec![0u32; start[nx * ny] as usize];
+        for (t, &[x0, y0, x1, y1]) in spans.iter().enumerate() {
+            for iy in y0..=y1 {
+                for ix in x0..=x1 {
+                    let c = iy * nx + ix;
+                    items[fill[c] as usize] = t as u32;
+                    fill[c] += 1;
+                }
+            }
+        }
+        Grid2 { min: lo, cell, nx, ny, start, items }
+    }
+
     fn index(&self, q: Vec2) -> Option<usize> {
         let f = (q - self.min) / self.cell;
         if f.x < 0.0 || f.y < 0.0 {
@@ -774,36 +826,12 @@ impl Raycaster {
             })
             .collect();
         let cell = 0.06;
-        let grids = (0..3)
-            .map(|axis| {
-                let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-                for (p, _) in &tris {
-                    for v in p {
-                        lo = lo.min(plane(axis, *v));
-                        hi = hi.max(plane(axis, *v));
-                    }
-                }
-                if lo.x > hi.x {
-                    lo = Vec2::ZERO;
-                    hi = Vec2::ZERO;
-                }
-                let nx = ((hi.x - lo.x) / cell) as usize + 1;
-                let ny = ((hi.y - lo.y) / cell) as usize + 1;
-                let mut cells = vec![Vec::new(); nx * ny];
-                for (t, (p, _)) in tris.iter().enumerate() {
-                    let q = p.map(|v| plane(axis, v));
-                    let (a, b) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
-                    let (x0, y0) = (((a.x - lo.x) / cell) as usize, ((a.y - lo.y) / cell) as usize);
-                    let (x1, y1) = ((((b.x - lo.x) / cell) as usize).min(nx - 1), (((b.y - lo.y) / cell) as usize).min(ny - 1));
-                    for iy in y0..=y1 {
-                        for ix in x0..=x1 {
-                            cells[iy * nx + ix].push(t as u32);
-                        }
-                    }
-                }
-                Grid2 { min: lo, cell, nx, ny, cells }
-            })
-            .collect();
+        // one grid per axis, each on its own thread
+        let grids = std::thread::scope(|scope| {
+            let tris = &tris;
+            let work: Vec<_> = (0..3).map(|axis| scope.spawn(move || Grid2::new(tris, axis, cell))).collect();
+            work.into_iter().map(|w| w.join().expect("raycaster grid")).collect()
+        });
         Raycaster { tris, grids }
     }
 
@@ -815,7 +843,7 @@ impl Raycaster {
         let grid = &self.grids[axis];
         let cell = grid.index(q)?;
         let mut best: Option<(f32, Vec3, Vec3)> = None;
-        for &t in &grid.cells[cell] {
+        for &t in &grid.items[grid.start[cell] as usize..grid.start[cell + 1] as usize] {
             let (p, n) = &self.tris[t as usize];
             let (a, b, c) = (plane(axis, p[0]), plane(axis, p[1]), plane(axis, p[2]));
             let (v0, v1, v2) = (b - a, c - a, q - a);
@@ -1571,6 +1599,19 @@ mod tests {
                         assert!(m.heads.len() >= 2 && m.tails.len() >= 2, "{}: lamps {} / {}", spec.name, m.heads.len(), m.tails.len());
                     }
                 }
+            }
+        }
+    }
+
+    /// Time to build each car (the garage rebuilds one at each change of look).
+    #[test]
+    #[ignore]
+    fn build_time() {
+        for (k, spec) in specs().iter().enumerate() {
+            for (interior, far) in [(false, false), (true, false), (false, true)] {
+                let t = std::time::Instant::now();
+                let m = build_car(spec, k, &Livery { design: 2, number: 7, ..Livery::default() }, interior, far);
+                println!("{:14} interior {interior:5} far {far:5}: {:6.1} ms, {} triangles", spec.name, t.elapsed().as_secs_f32() * 1000.0, m.body.i.len() / 3);
             }
         }
     }
