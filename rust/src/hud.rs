@@ -3,7 +3,7 @@
 //! short messages; on a rally stage the stage clock, the medal times, the
 //! splits and the co-driver's pace notes.
 
-use crate::cars::{all_specs, paint};
+use crate::cars::{all_specs, body_rgb};
 use crate::gfx::{fmt_time, panel, text, text_center, text_right, with_alpha};
 use crate::race::{gear_and_rpm, Driver, Mode, Race, RaceEvent, SECTORS, WEATHERS};
 use crate::stage::{medal, note, MEDALS, PENALTY};
@@ -182,7 +182,7 @@ impl Hud {
         for (k, &i) in done.iter().enumerate().take(6) {
             let en = &race.entrants[i];
             let yy = h * 0.15 + 30.0 + k as f32 * 30.0 * s;
-            let (r, g, b) = paint(en.setup.paint);
+            let (r, g, b) = body_rgb(en.setup.paint, &en.setup.livery);
             draw_rectangle(rx, yy - 18.0 * s, 6.0 * s, 22.0 * s, Color::from_rgba(r, g, b, (255.0 * a) as u8));
             let c = if i == p { GOLD } else { WHITE };
             text(&format!("{}  {}", k + 1, en.setup.name), rx + 16.0 * s, yy, 19.0 * s, with_alpha(c, a));
@@ -272,7 +272,7 @@ impl Hud {
                     if mine {
                         draw_rectangle(16.0 * s, y - row_h * 0.75, pw, row_h, with_alpha(accent, 0.25));
                     }
-                    let (r, g, b) = paint(en.setup.paint);
+                    let (r, g, b) = body_rgb(en.setup.paint, &en.setup.livery);
                     draw_rectangle(26.0 * s, y - 14.0 * s, 6.0 * s, 16.0 * s, Color::from_rgba(r, g, b, 255));
                     text(&format!("{}", k + 1), 40.0 * s, y, 18.0 * s, if k == 0 { GOLD } else { WHITE });
                     let name = if en.setup.driver == Driver::Remote { format!("{} ⇄", en.setup.name) } else { en.setup.name.clone() };
@@ -565,7 +565,7 @@ impl Hud {
         }
         let me = race.player;
         for (i, e) in race.entrants.iter().enumerate().rev() {
-            let (r, g, b) = paint(e.setup.paint);
+            let (r, g, b) = body_rgb(e.setup.paint, &e.setup.livery);
             let c = map(e.car.pos);
             let mine = Some(i) == me;
             let rad = if mine { 6.5 } else { 4.5 };

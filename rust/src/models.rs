@@ -152,7 +152,9 @@ fn lynx_dress(k: &mut Kit) {
     k.laid(Proj::Back, &rrect(0.49, 0.67, 0.035, 0.02, 0.01), Role::White, 5, true);
     k.laid(Proj::Back, &rect(0.0, 0.34, 0.66, 0.08), Role::Dark, 3, false);
     k.laid(Proj::Back, &rect(0.0, 0.52, 0.2, 0.055), Role::Plate, 3, false);
-    k.rod([0.3, 0.3, -2.05], [0.3, 0.3, -2.24], 0.042, 0.045, 14, Role::Metal, true, true);
+    if k.own_exhaust() {
+        k.rod([0.3, 0.3, -2.05], [0.3, 0.3, -2.24], 0.042, 0.045, 14, Role::Metal, true, true);
+    }
     // ducktail, splitter, mirrors
     if k.own_wing() {
         let tail = Mat4::from_translation(vec3(0.0, 0.885, -2.06)) * Mat4::from_rotation_x(-0.14);
@@ -237,12 +239,16 @@ fn bison_dress(k: &mut Kit) {
     k.laid(Proj::Back, &rect(0.395, 0.7, 0.385, 0.045), Role::Tail, 4, true);
     k.laid(Proj::Back, &rect(0.0, 0.56, 0.2, 0.06), Role::Plate, 3, false);
     // bonnet scoop, ducktail, exhausts, mirrors
-    k.part([0.0, 0.9, 1.15], [0.56, 0.1, 0.9], 0.04, Role::Paint, false);
-    k.part([0.0, 0.915, 1.6], [0.44, 0.05, 0.02], 0.008, Role::Black, false);
+    if k.own_bonnet() {
+        k.part([0.0, 0.9, 1.15], [0.56, 0.1, 0.9], 0.04, Role::Paint, false);
+        k.part([0.0, 0.915, 1.6], [0.44, 0.05, 0.02], 0.008, Role::Black, false);
+    }
     if k.own_wing() {
         k.part([0.0, 0.96, -2.3], [1.56, 0.04, 0.16], 0.015, Role::Paint, false);
     }
-    k.rod([0.55, 0.28, -2.3], [0.55, 0.28, -2.5], 0.05, 0.055, 14, Role::Chrome, true, true);
+    if k.own_exhaust() {
+        k.rod([0.55, 0.28, -2.3], [0.55, 0.28, -2.5], 0.05, 0.055, 14, Role::Chrome, true, true);
+    }
     k.mirrors(0.15, 0.98, 0.92, Role::Chrome);
     seams(k, &[0.22, -1.08]);
     handles(k, &[-0.95], 0.74);
@@ -315,22 +321,28 @@ fn ridge_dress(k: &mut Kit) {
     k.part([0.0, 0.58, -2.24], [1.84, 0.16, 0.12], 0.03, Role::Dark, false);
     k.rod([0.45, 0.6, 2.34], [0.45, 1.0, 2.3], 0.03, 0.03, 10, Role::Chrome, false, true);
     k.rod([0.45, 1.0, 2.3], [-0.45, 1.0, 2.3], 0.03, 0.03, 10, Role::Chrome, false, false);
-    for x in [0.7f32, -0.7] {
-        k.part([x, 1.84, -0.85], [0.05, 0.06, 2.4], 0.015, Role::Dark, false);
-    }
-    for z in [0.0f32, -0.8, -1.6] {
-        k.part([0.0, 1.86, z], [1.45, 0.04, 0.05], 0.012, Role::Dark, false);
+    if k.own_roof() {
+        for x in [0.7f32, -0.7] {
+            k.part([x, 1.84, -0.85], [0.05, 0.06, 2.4], 0.015, Role::Dark, false);
+        }
+        for z in [0.0f32, -0.8, -1.6] {
+            k.part([0.0, 1.86, z], [1.45, 0.04, 0.05], 0.012, Role::Dark, false);
+        }
     }
     k.part([0.95, 0.4, -0.3], [0.12, 0.05, 1.6], 0.015, Role::Dark, true);
     k.mirrors(0.75, 1.36, 0.94, Role::Dark);
-    k.rod([-0.6, 0.42, -2.12], [-0.6, 0.42, -2.32], 0.045, 0.045, 12, Role::Metal, true, false);
+    if k.own_exhaust() {
+        k.rod([-0.6, 0.42, -2.12], [-0.6, 0.42, -2.32], 0.045, 0.045, 12, Role::Metal, true, false);
+    }
     k.laid(Proj::Front, &rrect(0.73, 0.85, 0.08, 0.022, 0.01), Role::Amber, 4, true);
     // a snorkel up the right pillar, a bar of lamps on the rack
     k.rod([-0.99, 0.9, 0.62], [-0.99, 1.72, 0.42], 0.045, 0.045, 12, Role::Dark, true, false);
     k.part([-0.99, 1.76, 0.47], [0.1, 0.09, 0.2], 0.03, Role::Dark, false);
-    k.part([0.0, 1.88, 0.36], [1.3, 0.04, 0.06], 0.012, Role::Dark, false);
-    for x in [0.18f32, 0.5] {
-        k.spot([x, 1.95, 0.42], 0.065, 0.1, true);
+    if k.own_roof() && !k.interior {
+        k.part([0.0, 1.88, 0.36], [1.3, 0.04, 0.06], 0.012, Role::Dark, false);
+        for x in [0.18f32, 0.5] {
+            k.spot([x, 1.95, 0.42], 0.065, 0.1, true);
+        }
     }
     seams(k, &[0.33, -0.6, -1.44]);
     handles(k, &[0.12, -0.75], 1.06);
@@ -394,8 +406,12 @@ fn vortex_dress(k: &mut Kit) {
     k.spot([0.32, 0.37, 2.09], 0.08, 0.12, true);
     k.laid(Proj::Front, &rrect(0.7, 0.51, 0.06, 0.02, 0.01), Role::Amber, 3, true);
     // bonnet vent, roof scoop, big wing on the hatch
-    k.decal(Proj::Top, &rrect(0.0, 1.0, 0.3, 0.17, 0.03), Role::Black, 3);
-    k.part([0.0, 1.45, -0.55], [0.32, 0.08, 0.32], 0.03, Role::Dark, false);
+    if k.own_bonnet() {
+        k.decal(Proj::Top, &rrect(0.0, 1.0, 0.3, 0.17, 0.03), Role::Black, 3);
+    }
+    if k.own_roof() {
+        k.part([0.0, 1.45, -0.55], [0.32, 0.08, 0.32], 0.03, Role::Dark, false);
+    }
     // a wing off the back of the roof, with end plates
     if k.own_wing() {
         let wing = Mat4::from_translation(vec3(0.0, 1.45, -1.72)) * Mat4::from_rotation_x(0.1);
@@ -407,7 +423,9 @@ fn vortex_dress(k: &mut Kit) {
     k.laid(Proj::Back, &rrect(0.64, 0.76, 0.12, 0.055, 0.02), Role::Tail, 4, true);
     k.laid(Proj::Back, &rect(0.0, 0.5, 0.2, 0.055), Role::Plate, 3, false);
     k.part([0.0, 0.36, -2.02], [1.5, 0.12, 0.06], 0.02, Role::Dark, false);
-    k.rod([0.48, 0.26, -1.95], [0.48, 0.26, -2.14], 0.05, 0.055, 14, Role::Metal, true, false);
+    if k.own_exhaust() {
+        k.rod([0.48, 0.26, -1.95], [0.48, 0.26, -2.14], 0.05, 0.055, 14, Role::Metal, true, false);
+    }
     k.part([0.78, 0.2, -1.72], [0.2, 0.28, 0.02], 0.005, Role::Dark, true);
     k.part([0.78, 0.2, 0.72], [0.2, 0.24, 0.02], 0.005, Role::Dark, true);
     k.mirrors(0.45, 0.98, 0.88, Role::Paint);
@@ -488,7 +506,9 @@ fn aster_dress(k: &mut Kit) {
         k.laid(Proj::Back, &circle(x, 0.62, 0.06), Role::Tail, 4, true);
     }
     k.laid(Proj::Back, &rect(0.0, 0.32, 0.7, 0.08), Role::Dark, 3, false);
-    k.rod([0.2, 0.3, -1.9], [0.2, 0.3, -2.06], 0.045, 0.05, 14, Role::Chrome, true, true);
+    if k.own_exhaust() {
+        k.rod([0.2, 0.3, -1.9], [0.2, 0.3, -2.06], 0.045, 0.05, 14, Role::Chrome, true, true);
+    }
     k.mirrors(0.55, 0.84, 0.88, Role::Paint);
     seams(k, &[0.85, -0.3]);
     handles(k, &[-0.2], 0.62);
@@ -558,7 +578,9 @@ fn kestrel_dress(k: &mut Kit) {
     k.spot([0.22, 0.48, 2.12], 0.1, 0.08, true);
     k.laid(Proj::Front, &rrect(0.66, 0.42, 0.06, 0.02, 0.01), Role::Amber, 3, true);
     // a matt black panel against the glare in front of the windscreen, sills
-    k.decal(Proj::Top, &rrect(0.0, 0.84, 0.5, 0.3, 0.04), Role::Dark, 1);
+    if k.own_bonnet() {
+        k.decal(Proj::Top, &rrect(0.0, 0.84, 0.5, 0.3, 0.04), Role::Dark, 1);
+    }
     sills(k, 0.0, 0.1, Role::Dark);
     // tail lights, mud flaps, mirrors, exhaust, roof vent
     k.laid(Proj::Back, &rect(0.58, 0.58, 0.16, 0.055), Role::Black, 3, true);
@@ -566,8 +588,12 @@ fn kestrel_dress(k: &mut Kit) {
     k.laid(Proj::Back, &rect(0.0, 0.52, 0.2, 0.055), Role::Plate, 3, false);
     k.part([0.78, 0.2, -1.62], [0.2, 0.26, 0.02], 0.005, Role::Dark, true);
     k.mirrors(0.45, 0.88, 0.84, Role::Chrome);
-    k.rod([-0.45, 0.24, -2.0], [-0.45, 0.24, -2.14], 0.04, 0.04, 12, Role::Chrome, true, false);
-    k.part([0.0, 1.38, -0.5], [0.3, 0.04, 0.24], 0.015, Role::Black, false);
+    if k.own_exhaust() {
+        k.rod([-0.45, 0.24, -2.0], [-0.45, 0.24, -2.14], 0.04, 0.04, 12, Role::Chrome, true, false);
+    }
+    if k.own_roof() {
+        k.part([0.0, 1.38, -0.5], [0.3, 0.04, 0.24], 0.015, Role::Black, false);
+    }
     seams(k, &[0.45, -0.53, -1.3]);
     handles(k, &[0.25, -0.68], 0.6);
 }

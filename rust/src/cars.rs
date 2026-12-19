@@ -54,9 +54,47 @@ pub const PAINT_NAMES: [&str; 10] = ["Orange", "Rouge", "Jaune", "Vert", "Bleu",
 pub const CAR_COUNT: usize = 6;
 
 /// Where the secondary paint goes.
-pub const DESIGNS: [&str; 5] = ["D'origine", "Unie", "Bandes", "Bicolore", "Rallye"];
-/// Rim styles: the car's own, or a spoke count, or a solid gravel wheel.
-pub const RIM_STYLES: [&str; 4] = ["D'origine", "5 branches", "Multibranches", "Pleine (terre)"];
+pub const DESIGNS: [&str; 10] = ["D'origine", "Unie", "Bandes", "Bicolore", "Rallye", "Flammes", "Damier", "Éclair", "Dégradé", "Course"];
+/// Rim styles: the car's own, or a spoke count, a solid gravel wheel, a
+/// turbine, split spokes or a deep dish with a polished lip.
+pub const RIM_STYLES: [&str; 7] = ["D'origine", "5 branches", "Multibranches", "Pleine (terre)", "Turbine", "6 doubles branches", "Jante à rebord"];
+/// Paint finishes: (name, gloss, metal, clear coat, effect). Effect 0.5 is a
+/// pearl shimmer, 2 a colour shift to the second paint at grazing angles.
+pub const FINISHES: [(&str, f32, f32, f32, f32); 7] = [
+    ("Brillant", 0.82, 0.0, 1.0, 0.0),
+    ("Métallisé", 0.8, 0.45, 1.0, 0.0),
+    ("Nacré", 0.86, 0.15, 1.0, 0.5),
+    ("Caméléon", 0.84, 0.3, 1.0, 2.0),
+    ("Satiné", 0.45, 0.1, 0.35, 0.0),
+    ("Mat", 0.12, 0.0, 0.04, 0.0),
+    ("Chromé", 0.97, 0.95, 0.0, 0.0),
+];
+/// Bonnets: the car's own, an air scoop, louvres, a power bulge, bare carbon.
+pub const BONNETS: [&str; 5] = ["D'origine", "Prise d'air", "Ouïes", "Bossage", "Carbone"];
+/// On the roof.
+pub const ROOFS: [&str; 5] = ["D'origine", "Écope de toit", "Barres de toit", "Rampe de phares", "Toit carbone"];
+/// Exhausts: the car's own or other tailpipes.
+pub const EXHAUSTS: [&str; 5] = ["D'origine", "Double", "Quadruple", "Gros diamètre", "Sortie latérale"];
+/// Ride heights: (name, body offset in m).
+pub const HEIGHTS: [(&str, f32); 4] = [("D'origine", 0.0), ("Rabaissée", -0.035), ("Très basse", -0.065), ("Surélevée", 0.05)];
+/// Wheel camber: (name, angle in rad, the top of the wheels in).
+pub const CAMBERS: [(&str, f32); 3] = [("Droit", 0.0), ("Léger", 0.04), ("Prononcé", 0.1)];
+/// Rim sizes: (name, share of the wheel's radius taken by the rim).
+pub const RIM_SIZES: [(&str, f32); 3] = [("D'origine", 0.0), ("+1 pouce", 0.74), ("+2 pouces", 0.8)];
+/// Window tints: (name, glass colour, gloss).
+pub const TINTS: [(&str, (u8, u8, u8)); 5] = [("Claires", (10, 14, 18)), ("Teintées", (6, 8, 10)), ("Fumées", (3, 3, 4)), ("Miroir", (60, 66, 74)), ("Bleutées", (8, 16, 34))];
+/// Tail light lenses.
+pub const TAILS: [&str; 3] = ["Rouges", "Fumés", "Cristal"];
+/// Underbody neon (`None`: off).
+pub const NEONS: [(&str, Option<(u8, u8, u8)>); 7] = [
+    ("Aucun", None),
+    ("Bleu", Some((40, 120, 255))),
+    ("Rouge", Some((255, 40, 40))),
+    ("Vert", Some((40, 255, 110))),
+    ("Violet", Some((180, 60, 255))),
+    ("Blanc", Some((235, 240, 255))),
+    ("Orange", Some((255, 140, 20))),
+];
 /// Rim colours; `None` keeps the car's own, the last one takes the body paint.
 pub const RIM_COLORS: [(&str, Option<(u8, u8, u8)>); 7] = [
     ("D'origine", None),
@@ -118,6 +156,76 @@ pub struct Livery {
     pub calipers: usize,
     pub wheel: usize,
     pub interior: usize,
+    /// colours of its own, 0 for none: `CUSTOM | 0xRRGGBB` for the body, the
+    /// second paint and the rims
+    pub body_rgb: u32,
+    pub second_rgb: u32,
+    pub rim_rgb: u32,
+    /// `FINISHES`, `BONNETS`, `ROOFS`, `EXHAUSTS`, `HEIGHTS`, `CAMBERS`, `RIM_SIZES`, `TINTS`, `TAILS`, `NEONS`
+    pub finish: usize,
+    pub bonnet: usize,
+    pub roof: usize,
+    pub exhaust: usize,
+    pub height: usize,
+    pub camber: usize,
+    pub rim_size: usize,
+    pub tint: usize,
+    pub tails: usize,
+    pub neon: usize,
+}
+
+/// Marks a colour of the player's own in a livery (`Livery::body_rgb`...).
+pub const CUSTOM: u32 = 1 << 24;
+
+/// A colour of the player's own as (r, g, b), if the livery has one.
+pub fn custom_rgb(c: u32) -> Option<(u8, u8, u8)> {
+    (c & CUSTOM != 0).then(|| ((c >> 16) as u8, (c >> 8) as u8, c as u8))
+}
+
+/// (r, g, b) as a colour of the player's own.
+pub fn pack_rgb((r, g, b): (u8, u8, u8)) -> u32 {
+    CUSTOM | (r as u32) << 16 | (g as u32) << 8 | b as u32
+}
+
+/// Hue (0..360), saturation and value (0..1) to (r, g, b).
+pub fn hsv_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    let byte = |f: f32| ((f + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    (byte(r), byte(g), byte(b))
+}
+
+/// (r, g, b) to hue (0..360), saturation and value (0..1).
+pub fn rgb_hsv((r, g, b): (u8, u8, u8)) -> (f32, f32, f32) {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d < 1e-6 {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, if max > 0.0 { d / max } else { 0.0 }, max)
+}
+
+/// The body colour of a car: its own, or the palette's.
+pub fn body_rgb(paint_index: usize, livery: &Livery) -> (u8, u8, u8) {
+    custom_rgb(livery.body_rgb).unwrap_or_else(|| paint(paint_index))
 }
 
 impl Livery {
@@ -137,7 +245,32 @@ impl Livery {
             calipers: self.calipers.min(CALIPERS.len() - 1),
             wheel: self.wheel.min(WHEELS.len() - 1),
             interior: self.interior.min(INTERIORS.len() - 1),
+            body_rgb: self.body_rgb & (CUSTOM | 0xFF_FFFF),
+            second_rgb: self.second_rgb & (CUSTOM | 0xFF_FFFF),
+            rim_rgb: self.rim_rgb & (CUSTOM | 0xFF_FFFF),
+            finish: self.finish.min(FINISHES.len() - 1),
+            bonnet: self.bonnet.min(BONNETS.len() - 1),
+            roof: self.roof.min(ROOFS.len() - 1),
+            exhaust: self.exhaust.min(EXHAUSTS.len() - 1),
+            height: self.height.min(HEIGHTS.len() - 1),
+            camber: self.camber.min(CAMBERS.len() - 1),
+            rim_size: self.rim_size.min(RIM_SIZES.len() - 1),
+            tint: self.tint.min(TINTS.len() - 1),
+            tails: self.tails.min(TAILS.len() - 1),
+            neon: self.neon.min(NEONS.len() - 1),
         }
+    }
+
+    /// The same look without its colours and finish: what the mesh of the
+    /// car depends on (the colours are given when it is drawn).
+    pub fn shape(&self) -> Livery {
+        let l = self.sanitized();
+        // a painted rim and a polished one differ in the mesh, not their colours
+        let rim_color = match l.rim_color {
+            0 | 1 => l.rim_color,
+            _ => 2,
+        };
+        Livery { paint2: 0, body_rgb: 0, second_rgb: 0, rim_rgb: 0, finish: 0, neon: 0, height: 0, camber: 0, rim_color: if l.rim_rgb != 0 { 2 } else { rim_color }, ..l }
     }
 
     /// A varied look for AI driver `k`.
@@ -156,6 +289,13 @@ impl Livery {
             calipers: [0, 1, 2, 0, 3, 0][k % 6],
             wheel: 0,
             interior: 0,
+            finish: [1, 0, 2, 1, 0, 4][k % 6],
+            bonnet: [0, 2, 0, 1, 0, 3][k % 6],
+            roof: [0, 0, 2, 0, 1, 0][k % 6],
+            exhaust: [0, 1, 0, 3, 2, 0][k % 6],
+            rim_size: [0, 1, 0, 2, 1, 0][k % 6],
+            tint: [1, 0, 2, 1, 0, 2][k % 6],
+            ..Livery::default()
         }
     }
 
@@ -518,7 +658,36 @@ pub fn fit_parts(p: &mut CarParams, livery: &Livery) {
     };
     p.downforce += down;
     p.drag += drag;
+    // ride height: lower sits steadier on tarmac, higher copes with rough ground
+    match livery.height {
+        1 => {
+            p.cg_height *= 0.96;
+            p.offroad -= 0.05;
+        }
+        2 => {
+            p.cg_height *= 0.92;
+            p.mu_front *= 1.01;
+            p.mu_rear *= 1.01;
+            p.offroad -= 0.12;
+        }
+        3 => {
+            p.cg_height *= 1.06;
+            p.mu_front *= 0.99;
+            p.mu_rear *= 0.99;
+            p.offroad += 0.1;
+        }
+        _ => {}
+    }
+    p.offroad = p.offroad.clamp(0.0, 1.0);
 }
+
+/// What each ride height changes, for the workshop.
+pub const HEIGHT_EFFECTS: [&str; 4] = [
+    "La hauteur de série",
+    "+ un peu plus stable sur le bitume   ·   - moins à l'aise sur la terre",
+    "+ plus d'adhérence sur le bitume   ·   - racle sur la terre et l'herbe",
+    "+ à l'aise sur la terre et les bosses   ·   - prend plus de roulis sur le bitume",
+];
 
 /// Measured performance, shown as bars and numbers.
 #[derive(Clone, Copy, Debug, Default)]
@@ -614,5 +783,67 @@ mod tests {
         // the muscle car is the fastest, the sports car handles best
         assert!(all[1].top_speed_kmh > all[0].top_speed_kmh);
         assert!(all[0].grip_g > all[1].grip_g);
+    }
+
+    #[test]
+    fn a_livery_from_a_bad_save_is_brought_back_into_its_tables() {
+        let wild = Livery {
+            paint2: 99, design: 99, rims: 99, rim_color: 99, lights: 99, number: 250, wing: 99, kit: 99, tyres: 99, engine: 99, calipers: 99, wheel: 99, interior: 99,
+            body_rgb: u32::MAX, second_rgb: u32::MAX, rim_rgb: 0x00FF_0000, finish: 99, bonnet: 99, roof: 99, exhaust: 99, height: 99, camber: 99, rim_size: 99, tint: 99, tails: 99, neon: 99,
+        };
+        let l = wild.sanitized();
+        assert_eq!((l.design, l.rims, l.finish, l.bonnet, l.roof, l.exhaust), (DESIGNS.len() - 1, RIM_STYLES.len() - 1, FINISHES.len() - 1, BONNETS.len() - 1, ROOFS.len() - 1, EXHAUSTS.len() - 1));
+        assert_eq!((l.height, l.camber, l.rim_size, l.tint, l.tails, l.neon), (HEIGHTS.len() - 1, CAMBERS.len() - 1, RIM_SIZES.len() - 1, TINTS.len() - 1, TAILS.len() - 1, NEONS.len() - 1));
+        assert_eq!(l.number, MAX_NUMBER);
+        // a colour of one's own keeps its mark and its colour; without the mark it is none
+        assert_eq!(custom_rgb(l.body_rgb), Some((255, 255, 255)));
+        assert_eq!(custom_rgb(l.rim_rgb), None);
+        assert_eq!(l.sanitized(), l);
+    }
+
+    #[test]
+    fn colours_go_to_hsv_and_back() {
+        for &c in PAINTS.iter().chain(&[(0, 0, 0), (255, 255, 255), (128, 64, 200), (12, 250, 99)]) {
+            let (h, s, v) = rgb_hsv(c);
+            assert!((0.0..360.0).contains(&h) && (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&v));
+            assert_eq!(hsv_rgb(h, s, v), c, "{c:?} by ({h}, {s}, {v})");
+            assert_eq!(custom_rgb(pack_rgb(c)), Some(c));
+        }
+        assert_eq!(hsv_rgb(0.0, 1.0, 1.0), (255, 0, 0));
+        assert_eq!(hsv_rgb(120.0, 1.0, 1.0), (0, 255, 0));
+        assert_eq!(hsv_rgb(240.0, 1.0, 1.0), (0, 0, 255));
+        assert_eq!(hsv_rgb(360.0, 0.0, 0.5), (128, 128, 128));
+    }
+
+    #[test]
+    fn the_shape_of_a_look_leaves_out_its_colours() {
+        let base = Livery { design: 5, bonnet: 1, roof: 2, exhaust: 3, rims: 4, rim_size: 1, tint: 2, tails: 1, ..Livery::default() };
+        let painted = Livery { paint2: 4, body_rgb: pack_rgb((1, 2, 3)), second_rgb: pack_rgb((9, 9, 9)), finish: 3, neon: 2, height: 2, camber: 1, ..base };
+        assert_eq!(base.shape(), painted.shape());
+        // what changes the mesh is kept
+        assert_ne!(base.shape(), Livery { bonnet: 2, ..base }.shape());
+        assert_ne!(base.shape(), Livery { tint: 3, ..base }.shape());
+        // a painted rim and a polished one differ, not two paints of a rim
+        let rim = |rim_color: usize, rim_rgb: u32| Livery { rim_color, rim_rgb, ..base }.shape();
+        assert_eq!(rim(3, 0), rim(5, 0));
+        assert_eq!(rim(3, 0), rim(0, pack_rgb((5, 5, 5))));
+        assert_ne!(rim(1, 0), rim(2, 0));
+        // the colour shown on the body
+        assert_eq!(body_rgb(2, &base), PAINTS[2]);
+        assert_eq!(body_rgb(2, &painted), (1, 2, 3));
+    }
+
+    #[test]
+    fn ride_height_changes_the_handling_a_little() {
+        let spec = &specs()[3];
+        let stock = build_params(spec, &[0; PART_COUNT], Handling::default());
+        let fitted = |height: usize| {
+            let mut p = stock.clone();
+            fit_parts(&mut p, &Livery { height, ..Livery::default() });
+            p
+        };
+        assert!(fitted(2).cg_height < fitted(1).cg_height && fitted(1).cg_height < stock.cg_height);
+        assert!(fitted(3).cg_height > stock.cg_height);
+        assert!(fitted(3).offroad > fitted(0).offroad && fitted(2).offroad < fitted(0).offroad);
     }
 }

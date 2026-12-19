@@ -79,21 +79,34 @@ cd rust && cargo run --release
   (Polyvalent, Route, Terre by default), each with its fitted parts and a chassis preparation (Polyvalent, Asphalte:
   lower and stiffer, Terre: higher and softer). A test circuit shows the estimated lap time, braking distance and speed
   in the tightest corner, and how the selected change moves them.
-- **Pièces et intérieur** (from the garage), per car: wing (none, lip spoiler, GT wing, rally wing: the wings press
-  the rear down at speed and add drag), body kit (sport: skirts, splitter and diffuser; wide: arch flares), tyre
-  sidewalls (white letters, white wall, red line), engine swap bought once per car (high-revving, big turbo, race V8:
-  each changes power, pull and weight, and has its own voice), brake calliper colour, steering wheel (sport, dished
-  rally, yoke) and interior (race cage, road, tan leather, carbon), both seen from the driver's seat. Records set with
-  a swap or a wing are kept apart.
+- **Atelier** (main menu, or the garage's *Atelier* row): every part of a car's look, saved per car and shown to the
+  other players online, in seven tabs. The camera frames what the selected row changes (the bonnet, the wheel, the
+  tailpipes, the lamps; the driver's seat for the interior).
+  - *Peinture*: body colour from the 10-colour chart or **a colour of one's own** (hue, saturation and brightness
+    sliders: arrows, held arrows or a click on the bar), finish (gloss, metallic, pearl, colour-shift to the second
+    colour at grazing angles, satin, matt, chrome), second colour (automatic contrast, the chart or one's own).
+  - *Décoration*: the car's own design, plain, stripes, two-tone, rally band, flames, checker, lightning bolt,
+    gradient (body colour to second colour, front to back), racing colours (band, chevrons, roof number); race number.
+  - *Carrosserie*: bonnet (air scoop, louvres, power bulge, bare carbon), roof (scoop, roof bars, a bar of four lamps,
+    bare carbon), wing (none, lip spoiler, GT wing, rally wing: the wings press the rear down at speed and add drag),
+    body kit (sport: skirts, splitter and diffuser; wide: arch flares), exhaust (twin, quad, big bore, side exit: the
+    smoke and the flames come out of the new tips) and ride height (lowered, slammed, raised: a little more grip on
+    tarmac, or more ease on dirt).
+  - *Roues*: rims (the car's own, 5 spokes, multi-spoke, solid gravel wheel, turbine, split spokes, deep dish with a
+    riveted polished lip), rim size (+1 and +2 inches: thinner sidewalls), rim colour (chart or one's own), camber,
+    tyre sidewalls (white letters, white wall, red line), brake calliper colour.
+  - *Éclairage et vitres*: headlights (halogen, xenon, yellow, blue-white), tail lights (red, smoked, crystal), window
+    tint (clear, tinted, dark, mirror, blue) and an underbody neon in six colours (faint by day, bright at night).
+  - *Intérieur*: steering wheel (sport, dished rally, yoke) and interior (race cage, road, tan leather, carbon).
+  - *Moteur*: engine swap bought once per car (high-revving, big turbo, race V8: each changes power, pull and weight,
+    and has its own voice), with *Écouter le moteur* to hear it rev before buying.
+
+  Each tab has a day / night preview and *Remettre d'origine*. Records set with a swap or a wing are kept apart.
 - **Gearbox**: six gears with real revs (weak low down, the drive cut while a gear goes in, a limiter, a downshift past
   the red line refused). Automatic by default, manual in *Paramètres → Conduite et manette*.
 - **Smoke and sound**: exhaust haze from each tailpipe, bangs and flames on lift-off at high revs, thick tyre smoke
   in slides; gear clunk, turbo blow-off, grinding gears, exhaust pops, limiter stutter, crumpling metal and breaking
   glass on big hits, a tick at each split of a stage, a buzz for a penalty, a chime for a medal.
-- **Apparence** (from the garage), saved per car and shown to the other players online: main paint and secondary paint
-  (10 colours, or an automatic contrast), design (the car's own, plain, stripes, two-tone, rally band), rims (the car's
-  own, 5 spokes, multi-spoke, solid gravel wheel), rim colour (silver, black, gold, white, bronze, body colour) and
-  headlight colour (halogen, xenon, yellow, blue-white), with a day / night preview.
 - **Pause**: Reprendre, Recommencer, *Paramètres* (the settings over the paused race), Quitter.
 - **Settings**, in seven pages:
   - *Graphismes*: quality (scenery density, particles), resolution (1280×720 to 3840×2160), fullscreen, field of view,
@@ -236,13 +249,13 @@ A save is never lost in silence:
 |---|---|
 | `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve (and a softer one on gravel), weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, engine braking, locked wheels without ABS, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres, gravity on slopes, six-speed gearbox (automatic or manual), downforce of the wings |
 | `cars.rs` | the 6 cars (physics, model sections), upgrade effects and prices, wings, kits, engine swaps, paints and liveries, stats measured by a virtual test drive |
-| `models.rs`, `carmesh.rs` | the car models: cross-sections lofted into a smooth body, stickers laid on it (windows, lamps, livery, number), 3D parts and detailed wheels |
+| `models.rs`, `carmesh.rs` | the car models: cross-sections lofted into a smooth body, stickers laid on it (windows, lamps, livery, number), 3D parts (bonnets, roof parts, tailpipes, wings) and detailed wheels; the meshes leave the paint out, so one mesh serves every colour and finish |
 | `maps.rs`, `track.rs` | the 5 circuits (polar curves) and the 3 roads (straights and bends), surfaces, relief, lighting, scenery placed by a seeded RNG |
 | `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking; the reference run of a rally stage |
 | `race.rs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, rally stages (penalties, splits, pace notes), standings, collisions (cars, rails, scenery), weather and grip, assists, tyre and exhaust smoke, dust, skid marks, rain, cameras, remote cars |
 | `stage.rs` | rally stages: medal times, the penalty, pace-note grades |
 | `replay.rs` | ghost laps (recording, playback, live gap, JSON files), the replay of the whole race, replay files (save, list, export, import) |
-| `world.rs`, `gfx.rs`, `gpu.rs` | 3D: ground, road and scenery baked into meshes by chunk and kept on the graphics card, drawn when in view; sky dome, car models lit per pixel with the sky reflected in paint and glass, the cockpit interior, sky/ground ambient, distance fog shader, billboards, text |
+| `world.rs`, `gfx.rs`, `gpu.rs` | 3D: ground, road and scenery baked into meshes by chunk and kept on the graphics card, drawn when in view; sky dome, car models lit per pixel with the sky reflected in paint and glass (paint colours and finish given at draw time: metallic, pearl, colour-shift, matt, chrome; a carbon weave), the cockpit interior, sky/ground ambient, distance fog shader, billboards, text |
 | `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer, rev counter and gear), stage HUD, menu widgets, screens |
 | `audio.rs` | procedural sound (engine harmonics with each engine's voice, gear clunk, turbo, limiter, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes) |
 | `bench.rs` | `TORQUE_BENCH`: frame times on every circuit and road, then the garage |
@@ -251,7 +264,7 @@ A save is never lost in silence:
 
 ### Online protocol
 
-WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 7. The host is player 0 and relays the
+WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 8. The host is player 0 and relays the
 messages; it overwrites the sender id, so a client can only speak for itself. Each computer simulates its own car and
 sends its state 20 times a second.
 
@@ -285,7 +298,9 @@ hello   {name, car, color, livery, version}  client -> host
 welcome {id} / reject {reason}            host -> client
 lobby   {players: [{id,name,car,color,livery}], map, laps, opts}
         livery = {paint2, design, rims, rim_color, lights, number, wing, kit, tyres, engine,
-                  calipers, wheel, interior}                          (missing: the car's own look)
+                  calipers, wheel, interior, body_rgb, second_rgb, rim_rgb, finish,
+                  bonnet, roof, exhaust, height, camber, rim_size, tint, tails, neon}
+                  (missing: the car's own look; *_rgb = 0x1RRGGBB for a colour of one's own, else 0)
 start   {players, map, laps, opts}        host -> all
         opts = {layout: {reverse, width, alt}, weather, collisions}   (missing fields: defaults)
 state   {id, x, z, h, vx, vz, yaw, steer, cp, brake, slide, ts}
@@ -310,7 +325,9 @@ version 1 migration, leaderboards, broken file kept and backup restored), wheel 
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, the JSON shape,
 a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
 search finds the host), the gearbox (shifts, limiter, refused downshifts), every car model in every livery (stickers on
-the surface, the lighter far look), the roads (open, smooth, never crossing themselves, no wrap-around), the medal
+the surface, the lighter far look), every rim style at every size, the tailpipes of each exhaust, the gradient,
+colours kept out of the meshes, a livery from a bad save brought back into its tables, colours to HSV and back, ride
+height in the handling, the roads (open, smooth, never crossing themselves, no wrap-around), the medal
 times and pace-note grades, a rally stage to the finish of every road in both directions (the time from the start,
 a medal for the AI, the car stopped before the tyre wall), and a replacement on a stage (5 s in the time, its
 message, a split at each sector).
@@ -325,7 +342,7 @@ cd rust && TORQUE_PROBE=host:47910 cargo test --release probe -- --ignored --noc
 cd rust && TORQUE_PROBE=join:127.0.0.1:47910 cargo test --release probe -- --ignored --nocapture
 ```
 
-Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, paint shop, parts, solo and its options, a race
+Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, the seven tabs of the workshop, solo and its options, a race
 on each map with rain and a variant, results, replay, settings, training, pause, championship, online, the cockpit, the
 end-of-race film, then a rally stage on each road with a split time, a penalty, the finish and the results) with the
 AI driving, and saves `/tmp/tc-<label>.png` (`TORQUE_SHOT_FROM=<frame>` skips the scenes before that frame: 8110 for
@@ -333,7 +350,8 @@ the stages). The game moves 1/60 s per frame whatever the frame rate, so the sho
 the same moment. It earns no money, but it saves the profile: set `XDG_DATA_HOME` to a scratch folder to keep yours.
 
 Car pictures: `TORQUE_MODELS=/tmp/m` saves every car from several angles, then quits (`TORQUE_MODELS_CAR=<index>` for
-one car, `TORQUE_MODELS_DESIGN=<n>` for a livery design, `TORQUE_MODELS_PARTS=wing,kit,tyres,calipers` for parts).
+one car, `TORQUE_MODELS_DESIGN=<n>` for a livery design, `TORQUE_MODELS_PARTS=wing,kit,tyres,calipers` for parts,
+`TORQUE_MODELS_LIVERY='{"bonnet":1,"finish":3,"neon":2}'` for any livery as JSON).
 
 Benchmark: `vblank_mode=0 TORQUE_BENCH=3` drives every circuit and road for 3 s after a 4 s warm-up (the AI at the
 wheel, five AI cars on the circuits), then turns every car on the garage turntable, and prints the frames per second, the frame

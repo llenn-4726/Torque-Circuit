@@ -68,7 +68,11 @@ async fn model_pictures(prefix: &str, opaque: &gfx::OpaqueAlpha) {
         // TORQUE_MODELS_PARTS=wing,kit,tyres,calipers
         let parts: Vec<usize> = std::env::var("TORQUE_MODELS_PARTS").unwrap_or_default().split(',').filter_map(|v| v.trim().parse().ok()).collect();
         let part = |i: usize| parts.get(i).copied().unwrap_or(0);
-        let livery = cars::Livery { design, number: 7, wing: part(0), kit: part(1), tyres: part(2), calipers: part(3), ..Default::default() };
+        let mut livery = cars::Livery { design, number: 7, wing: part(0), kit: part(1), tyres: part(2), calipers: part(3), ..Default::default() };
+        // TORQUE_MODELS_LIVERY={"bonnet":1,"finish":3,...}: any livery (JSON), over the one above
+        if let Some(l) = std::env::var("TORQUE_MODELS_LIVERY").ok().and_then(|j| serde_json::from_str::<cars::Livery>(&j).map_err(|e| eprintln!("TORQUE_MODELS_LIVERY : {e}")).ok()) {
+            livery = cars::Livery { number: if l.number == 0 { 7 } else { l.number }, ..l };
+        }
         for (name, yaw, pitch, dist, night, braking) in views {
             ui::draw_showroom(&mut batch, car, spec.default_paint, &livery, yaw, pitch, dist, night, braking);
             opaque.apply();
@@ -98,7 +102,8 @@ async fn main() {
         app.fixed_dt = Some(1.0 / 60.0);
     }
     // TORQUE_MODELS=/some/prefix: every car from several angles, saved as
-    // pictures (TORQUE_MODELS_CAR=index for one car, TORQUE_MODELS_DESIGN=n, TORQUE_MODELS_PARTS=wing,kit,tyres,calipers)
+    // pictures (TORQUE_MODELS_CAR=index for one car, TORQUE_MODELS_DESIGN=n,
+    // TORQUE_MODELS_PARTS=wing,kit,tyres,calipers, TORQUE_MODELS_LIVERY=json)
     if let Ok(prefix) = std::env::var("TORQUE_MODELS") {
         model_pictures(&prefix, &opaque).await;
         gpu::shutdown();

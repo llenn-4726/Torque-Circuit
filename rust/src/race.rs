@@ -3,6 +3,7 @@
 //! dust and skid marks, and the camera.
 
 use crate::ai::{road_grip, wrap_angle, AiDriver};
+use crate::carmesh::{tailpipes, Tip};
 use crate::cars::{all_specs, build_tuned, fit_parts, Handling, Levels, Livery};
 use crate::stage::PENALTY;
 use crate::gfx::{to3, with_alpha, Batch, Billboards};
@@ -278,6 +279,8 @@ pub struct Entrant {
     last_skid: [Option<Vec2>; 2],
     smoke_acc: f32,
     exhaust_acc: f32,
+    /// where the exhaust comes out with this livery
+    tips: Vec<Tip>,
     pub net: Option<NetState>,
     /// remote car: its last states, oldest first
     pub snaps: VecDeque<NetState>,
@@ -466,6 +469,7 @@ impl Race {
                 last_skid: [None, None],
                 smoke_acc: 0.0,
                 exhaust_acc: 0.0,
+                tips: tailpipes(spec, &e.livery),
                 snaps: VecDeque::new(),
                 clock_offset: None,
                 net: if e.driver == Driver::Remote { Some(NetState { pos, heading: car_heading(&world, idx), progress: tp.index as f32 / world.track.len() as f32 - 1.0, ..Default::default() }) } else { None },
@@ -1296,29 +1300,32 @@ impl Race {
             }
 
             // the exhaust: a light haze, thicker under load at low speed; bangs and flames off the throttle
-            let model = spec.model;
             let fwd = e.car.forward();
             let left = e.car.left();
             let at = |t: &[f32; 3]| {
                 let q = e.car.pos + left * t[0] + fwd * t[2];
                 vec3(q.x, e.ground.0 + t[1], q.y)
             };
+            // out of the tip, the way it points
+            let out = |t: &Tip| {
+                let d = left * t.dir[0] + fwd * t.dir[2];
+                vec3(d.x, 0.0, d.y)
+            };
             let (rpm, crackle) = e.car.gearbox.as_ref().map_or((0.3, 0.0), |g| (g.rpm, g.crackle));
             let load = e.car.throttle;
             let puff = 5.0 + load * 22.0 * (1.0 - (speed / 30.0).min(1.0)) + rpm * 6.0;
             e.exhaust_acc += puff * dt;
-            let back = vec3(-fwd.x, 0.0, -fwd.y);
             while e.exhaust_acc >= 1.0 {
                 e.exhaust_acc -= 1.0;
-                for t in model.exhaust {
+                for t in &e.tips {
                     if self.particles.len() >= self.max_particles {
                         break;
                     }
                     let r = &mut self.rng;
                     let shade = 0.55 - load * 0.2;
                     self.particles.push(Particle {
-                        pos: at(t),
-                        vel: vec3(e.car.vel.x * 0.85, r.range(0.2, 0.6), e.car.vel.y * 0.85) + back * r.range(1.5, 3.0),
+                        pos: at(&t.at),
+                        vel: vec3(e.car.vel.x * 0.85, r.range(0.2, 0.6), e.car.vel.y * 0.85) + out(t) * r.range(1.5, 3.0),
                         age: 0.0,
                         life: r.range(0.5, 1.1),
                         size0: 0.12,
@@ -1336,12 +1343,12 @@ impl Race {
                 bang = bang.max(0.5);
             }
             if bang > 0.0 {
-                for t in model.exhaust {
+                for t in &e.tips {
                     for _ in 0..4 {
                         let r = &mut self.rng;
                         self.particles.push(Particle {
-                            pos: at(t) + back * r.range(0.0, 0.25),
-                            vel: vec3(e.car.vel.x, 0.0, e.car.vel.y) + back * r.range(3.0, 6.0) + vec3(r.range(-0.4, 0.4), r.range(0.0, 0.5), r.range(-0.4, 0.4)),
+                            pos: at(&t.at) + out(t) * r.range(0.0, 0.25),
+                            vel: vec3(e.car.vel.x, 0.0, e.car.vel.y) + out(t) * r.range(3.0, 6.0) + vec3(r.range(-0.4, 0.4), r.range(0.0, 0.5), r.range(-0.4, 0.4)),
                             age: 0.0,
                             life: r.range(0.06, 0.14),
                             size0: 0.35 * bang + 0.1,

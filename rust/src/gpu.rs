@@ -37,6 +37,15 @@ pub struct CarVertex {
 pub const LAMP_HEAD: u8 = 1;
 pub const LAMP_TAIL: u8 = 2;
 // group 3 is always lit (the shader keeps it for glowing parts)
+/// Paint groups: the colour and finish come from the uniforms when the car is
+/// drawn, so a new colour needs no new mesh. The gradient mixes the body and
+/// the second colour by the vertex colour's red channel.
+pub const PAINT_BODY: u8 = 4;
+pub const PAINT_SECOND: u8 = 5;
+pub const PAINT_RIM: u8 = 6;
+pub const PAINT_FADE: u8 = 7;
+/// Bare carbon fibre: the shader weaves it.
+pub const CARBON: u8 = 8;
 
 /// Scenery baked on the CPU, to be sent to the graphics card on its first
 /// draw: one list of triangles cut in groups drawn or skipped together.
@@ -255,12 +264,16 @@ varying lowp vec4 color;
 varying mediump vec4 mat;
 varying highp vec3 world;
 varying mediump vec3 nrm;
+varying highp vec3 obj;
+varying mediump vec3 obj_n;
 uniform mat4 mvp;
 uniform mat4 model;
 void main() {
     vec4 w = model * vec4(position, 1.0);
     world = w.xyz;
     nrm = (model * vec4(normal, 0.0)).xyz;
+    obj = position;
+    obj_n = normal;
     color = color0 / 255.0;
     mat = material / 255.0;
     gl_Position = mvp * w;
@@ -273,6 +286,8 @@ varying lowp vec4 color;
 varying mediump vec4 mat;
 varying highp vec3 world;
 varying mediump vec3 nrm;
+varying highp vec3 obj;
+varying mediump vec3 obj_n;
 uniform vec4 cam;
 uniform vec4 sun_dir;
 uniform vec4 sun_color;
@@ -285,6 +300,10 @@ uniform vec4 lamps;
 uniform vec4 head_color;
 uniform vec4 fog_color;
 uniform vec4 fog_range;
+uniform vec4 paint_color;
+uniform vec4 second_color;
+uniform vec4 rim_color;
+uniform vec4 finish;
 void main() {
     vec3 n = normalize(nrm);
     vec3 v = normalize(cam.xyz - world);
@@ -294,6 +313,40 @@ void main() {
     float metal = mat.y;
     float coat = mat.w;
     vec3 base = color.rgb;
+    float group = floor(mat.z * 255.0 + 0.5);
+    float effect = 0.0;
+    if (group > 3.5 && group < 7.5) {
+        // the paints: colour and finish of this car
+        if (group == 4.0) base = paint_color.rgb;
+        else if (group == 5.0) base = second_color.rgb;
+        else if (group == 6.0) base = rim_color.rgb;
+        else base = mix(paint_color.rgb, second_color.rgb, color.r);
+        if (group != 6.0) {
+            gloss = finish.x;
+            metal = finish.y;
+            coat = finish.z;
+            effect = finish.w;
+        }
+    }
+    if (group == 8.0) {
+        // carbon fibre: a weave of tows 1.5 cm wide, each with a sheen across it,
+        // laid on the side of the car the surface faces most
+        vec3 an = abs(obj_n);
+        highp vec2 uv = an.y > max(an.x, an.z) ? obj.xz : (an.x > an.z ? obj.zy : obj.xy);
+        highp vec2 q = uv * 66.0;
+        vec2 cell = floor(q);
+        vec2 f = q - cell;
+        float way = mod(cell.x + cell.y, 2.0);
+        float across = way < 0.5 ? f.y : f.x;
+        // too fine to see from afar: an even sheen instead
+        float near = clamp((10.0 - length(world - cam.xyz)) / 6.0, 0.0, 1.0);
+        base *= mix(0.92, 0.5 + sin(across * 3.14159) * (way < 0.5 ? 0.95 : 0.65), near);
+    }
+    float facing = max(dot(n, v), 0.0);
+    if (effect > 1.0) {
+        // colour shift: the second colour shows at grazing angles
+        base = mix(base, second_color.rgb, pow(1.0 - facing, 1.6));
+    }
     float ndl = dot(n, sun_dir.xyz);
     float diff = max(ndl, 0.0) * sun_dir.w;
     vec3 amb = mix(sky_down.rgb, sky_up.rgb, n.y * 0.5 + 0.5) * sun_color.w;
@@ -312,8 +365,12 @@ void main() {
     float shine = exp2(1.0 + gloss * 9.0);
     float spec = pow(max(dot(n, h), 0.0), shine) * gloss * (0.15 + 0.85 * max(coat, metal)) * step(0.0, ndl);
     col += sun_color.rgb * sun_dir.w * spec * (1.0 + gloss * 2.0);
+    if (effect > 0.0 && effect < 1.0) {
+        // pearl: a cool shimmer toward the edges
+        float g = pow(1.0 - facing, 2.0) * effect;
+        col = mix(col, col * vec3(0.86, 0.98, 1.22) + vec3(0.05, 0.05, 0.08), g);
+    }
     // lamps
-    float group = floor(mat.z * 255.0 + 0.5);
     if (group == 1.0) {
         col = mix(col, head_color.rgb * 1.3, lamps.x);
     } else if (group == 2.0) {
@@ -326,7 +383,7 @@ void main() {
 }
 "#;
 
-const CAR_UNIFORMS: [(&str, UniformType); 14] = [
+const CAR_UNIFORMS: [(&str, UniformType); 18] = [
     ("mvp", UniformType::Mat4),
     ("model", UniformType::Mat4),
     ("cam", UniformType::Float4),
@@ -341,6 +398,10 @@ const CAR_UNIFORMS: [(&str, UniformType); 14] = [
     ("head_color", UniformType::Float4),
     ("fog_color", UniformType::Float4),
     ("fog_range", UniformType::Float4),
+    ("paint_color", UniformType::Float4),
+    ("second_color", UniformType::Float4),
+    ("rim_color", UniformType::Float4),
+    ("finish", UniformType::Float4),
 ];
 
 #[repr(C)]
@@ -359,6 +420,10 @@ struct CarUniforms {
     head_color: [f32; 4],
     fog_color: [f32; 4],
     fog_range: [f32; 4],
+    paint_color: [f32; 4],
+    second_color: [f32; 4],
+    rim_color: [f32; 4],
+    finish: [f32; 4],
 }
 
 fn car_pipeline() -> Option<Pipeline> {
@@ -439,6 +504,22 @@ pub struct Lamps {
     pub head_color: Color,
 }
 
+/// The paints of one car: body, second colour, rims, and the body's finish
+/// (gloss, metal, clear coat, effect: see `cars::FINISHES`).
+#[derive(Clone, Copy, Debug)]
+pub struct Paints {
+    pub body: Color,
+    pub second: Color,
+    pub rim: Color,
+    pub finish: [f32; 4],
+}
+
+impl Default for Paints {
+    fn default() -> Self {
+        Paints { body: Color::new(0.8, 0.8, 0.8, 1.0), second: Color::new(0.1, 0.1, 0.1, 1.0), rim: Color::new(0.8, 0.81, 0.84, 1.0), finish: [0.82, 0.0, 1.0, 0.0] }
+    }
+}
+
 /// Several parts of one car drawn in a row with the same light.
 pub struct CarDraw {
     ctx: &'static mut dyn macroquad::miniquad::RenderingBackend,
@@ -447,7 +528,7 @@ pub struct CarDraw {
 
 impl CarDraw {
     /// Starts drawing car parts (None without a working shader).
-    pub fn begin(mvp: &Mat4, eye: Vec3, env: &Env, lamps: &Lamps, alpha: f32) -> Option<CarDraw> {
+    pub fn begin(mvp: &Mat4, eye: Vec3, env: &Env, lamps: &Lamps, paints: &Paints, alpha: f32) -> Option<CarDraw> {
         let pipeline = car_pipeline()?;
         let ctx = begin();
         ctx.apply_pipeline(&pipeline);
@@ -466,6 +547,10 @@ impl CarDraw {
             head_color: rgb4(lamps.head_color),
             fog_color: rgb4(env.fog.color),
             fog_range: [env.fog.start, env.fog.end, env.fog.max, 0.0],
+            paint_color: rgb4(paints.body),
+            second_color: rgb4(paints.second),
+            rim_color: rgb4(paints.rim),
+            finish: paints.finish,
         };
         Some(CarDraw { ctx, u })
     }

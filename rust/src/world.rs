@@ -1,8 +1,8 @@
 //! The 3D world of a map: ground, road, kerbs, guard rails, scenery (baked
 //! once into static meshes), the start gantry, and the car models.
 
-use crate::carmesh::build_car;
-use crate::cars::{paint, wheel_layout, CarSpec, Livery, LIGHTS, PAINTS};
+use crate::carmesh::{build_car, paints};
+use crate::cars::{body_rgb, wheel_layout, CarSpec, Livery, CAMBERS, HEIGHTS, LIGHTS, NEONS};
 use crate::gfx::{fog_off, fog_on, rgb, rgba, to3, with_alpha, Batch, Billboards, Fog, Light};
 use crate::gpu::{draw_scenery, CarDraw, Env, GpuMesh, Lamps, SceneData, Scenery as GpuScenery};
 use std::cell::RefCell;
@@ -1084,10 +1084,10 @@ struct Look {
     tails: Vec<Vec3>,
 }
 
+/// What a car's mesh depends on: not its colours, given when it is drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct LookKey {
     car: &'static str,
-    paint: usize,
     livery: Livery,
     coarse: bool,
     interior: bool,
@@ -1098,8 +1098,8 @@ thread_local! {
     static LOOKS: RefCell<HashMap<LookKey, Rc<Look>>> = RefCell::new(HashMap::new());
 }
 
-fn look(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: bool, coarse: bool) -> Rc<Look> {
-    let key = LookKey { car: spec.name, paint: paint_index % PAINTS.len(), livery: livery.sanitized(), coarse: coarse && !interior, interior };
+fn look(spec: &CarSpec, livery: &Livery, interior: bool, coarse: bool) -> Rc<Look> {
+    let key = LookKey { car: spec.name, livery: livery.shape(), coarse: coarse && !interior, interior };
     LOOKS.with(|cell| {
         let mut map = cell.borrow_mut();
         if let Some(l) = map.get(&key) {
@@ -1108,7 +1108,7 @@ fn look(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: bool, coa
         if map.len() >= 40 {
             map.clear();
         }
-        let d = build_car(spec, key.paint, &key.livery, interior, key.coarse);
+        let d = build_car(spec, 0, &key.livery, interior, key.coarse);
         let l = Rc::new(Look {
             body: GpuMesh::new(&d.body.v, &d.body.i),
             wheel: GpuMesh::new(&d.wheel.v, &d.wheel.i),
@@ -1136,6 +1136,22 @@ fn sphere_in_view(mvp: &Mat4, c: Vec3, r: f32) -> bool {
     })
 }
 
+/// The glow of the underbody neon on the road: bright under the car, fading
+/// out a metre round it.
+fn neon_glow(b: &mut Batch, base: &Mat4, half_w: f32, half_len: f32, c: Color, strength: f32) {
+    let at = |x: f32, z: f32| base.transform_point3(vec3(x, 0.04, z));
+    let lit = Color::new(c.r, c.g, c.b, strength);
+    let clear = Color::new(c.r, c.g, c.b, 0.0);
+    let inner = [(half_w * 0.85, half_len * 0.8), (-half_w * 0.85, half_len * 0.8), (-half_w * 0.85, -half_len * 0.8), (half_w * 0.85, -half_len * 0.8)];
+    let outer = [(half_w + 1.1, half_len + 0.9), (-half_w - 1.1, half_len + 0.9), (-half_w - 1.1, -half_len - 0.9), (half_w + 1.1, -half_len - 0.9)];
+    let p = |c: (f32, f32)| at(c.0, c.1);
+    b.quad_colors([p(inner[0]), p(inner[1]), p(inner[2]), p(inner[3])], [lit; 4]);
+    for k in 0..4 {
+        let n = (k + 1) % 4;
+        b.quad_colors([p(inner[k]), p(outer[k]), p(outer[n]), p(inner[n])], [lit, clear, clear, lit]);
+    }
+}
+
 /// A soft shadow under the car: dark in the middle, fading out past its edges.
 fn soft_shadow(b: &mut Batch, base: &Mat4, half_w: f32, half_len: f32) {
     let at = |x: f32, z: f32| base.transform_point3(vec3(x, 0.035, z));
@@ -1159,8 +1175,13 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, view: &CarView, s
     let half_len = model.half_length();
     let half_w = model.half_width();
     soft_shadow(b, &base, half_w, half_len);
-    let (pr, pg, pb) = paint(paint_index);
+    let (pr, pg, pb) = body_rgb(paint_index, livery);
     let paint_c = Color::from_rgba(pr, pg, pb, 255);
+    let livery = &livery.sanitized();
+    // the underbody neon lights the road round the car, faintly by day
+    if let (_, Some((nr, ng, nb))) = NEONS[livery.neon] {
+        neon_glow(b, &base, half_w, half_len, Color::from_rgba(nr, ng, nb, 255), if night { 0.5 } else { 0.22 });
+    }
     let (hr, hg, hb) = LIGHTS[livery.lights % LIGHTS.len()].1;
     let head = Color::from_rgba(hr, hg, hb, 255);
     // headlight beams on the road
@@ -1179,16 +1200,21 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, view: &CarView, s
         return;
     }
     let far = centre.distance(view.eye) > FAR_LOOK;
-    let look = look(spec, paint_index, livery, pose.interior, far);
-    let body = body_matrix(spec, pose);
+    let look = look(spec, livery, pose.interior, far);
+    // the body sits higher or lower on its wheels with the ride height
+    let body = body_matrix(spec, pose) * Mat4::from_translation(vec3(0.0, HEIGHTS[livery.height].1, 0.0));
     let lamps = Lamps { head: if night { 1.0 } else { 0.0 }, tail: if night { 0.55 } else { 0.0 }, brake: if pose.braking { 1.0 } else { 0.0 }, head_color: head };
-    if let Some(mut d) = CarDraw::begin(&view.mvp, view.eye, &view.env, &lamps, b.fade) {
+    let colours = paints(model, paint_index, livery);
+    if let Some(mut d) = CarDraw::begin(&view.mvp, view.eye, &view.env, &lamps, &colours, b.fade) {
         d.part(&look.body, &body);
-        // wheels: they do not roll with the body; the right ones are mirrored
+        // wheels: they do not roll with the body; the right ones are mirrored;
+        // with camber the tops lean in
+        let camber = CAMBERS[livery.camber].1;
         for (i, w) in wheel_layout(spec).iter().enumerate() {
             let steer = if i < 2 { pose.steer } else { 0.0 };
             let side = if w.x > 0.0 { Mat4::IDENTITY } else { Mat4::from_scale(vec3(-1.0, 1.0, 1.0)) };
-            let hub = base * Mat4::from_translation(*w) * Mat4::from_rotation_y(steer);
+            let lean = Mat4::from_rotation_z(if w.x > 0.0 { camber } else { -camber });
+            let hub = base * Mat4::from_translation(*w) * Mat4::from_rotation_y(steer) * lean;
             d.part(&look.wheel, &(hub * Mat4::from_rotation_x(pose.wheel_spin) * side));
             d.part(&look.caliper, &(hub * side));
         }

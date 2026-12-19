@@ -4,8 +4,8 @@
 //! (wings, mirrors, spot lamps) and detailed wheels complete them. A look is
 //! built once (car, paint, livery) and kept on the graphics card.
 
-use crate::cars::{paint, CarSpec, Livery, CALIPERS, LIGHTS, PAINTS, RIM_COLORS};
-use crate::gpu::{CarVertex, LAMP_HEAD, LAMP_TAIL};
+use crate::cars::{body_rgb, custom_rgb, CarSpec, Livery, CALIPERS, EXHAUSTS, FINISHES, LIGHTS, PAINTS, RIM_COLORS, RIM_SIZES, TINTS};
+use crate::gpu::{CarVertex, Paints, CARBON, LAMP_HEAD, LAMP_TAIL, PAINT_BODY, PAINT_FADE, PAINT_RIM, PAINT_SECOND};
 use crate::models::{Arch, CarModel, Station};
 use macroquad::prelude::{vec2, vec3, Color, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
@@ -45,6 +45,10 @@ pub enum Role {
     /// race number roundel and its digits
     Plate,
     Digit,
+    /// between the body colour (0) and the second one (255)
+    Fade(u8),
+    /// bare carbon fibre: the shader weaves it
+    Carbon,
 }
 
 /// A surface finish: colour, gloss, metal, lamp group, clear coat (0..255 each).
@@ -73,64 +77,94 @@ fn from_u8((r, g, b): (u8, u8, u8)) -> Color {
     Color::from_rgba(r, g, b, 255)
 }
 
+/// The paints of a car when it is drawn: body, second colour, rims, finish.
+pub fn paints(model: &CarModel, paint_index: usize, livery: &Livery) -> Paints {
+    let body = from_u8(body_rgb(paint_index, livery));
+    let second = match custom_rgb(livery.second_rgb) {
+        Some(c) => from_u8(c),
+        None if livery.paint2 == 0 => {
+            // a lighter or darker shade of the paint, so it always shows
+            let lum = body.r * 0.3 + body.g * 0.55 + body.b * 0.15;
+            if lum > 0.55 { rgb(0.08, 0.08, 0.1) } else { rgb(0.95, 0.95, 0.95) }
+        }
+        None => from_u8(PAINTS[(livery.paint2 - 1) % PAINTS.len()]),
+    };
+    let own = match model.rim {
+        Role::Dark => rgb(0.12, 0.12, 0.13),
+        Role::Paint => body,
+        Role::Second => second,
+        Role::White => rgb(0.92, 0.92, 0.92),
+        _ => rgb(0.8, 0.81, 0.84),
+    };
+    let rim = match (custom_rgb(livery.rim_rgb), RIM_COLORS[livery.rim_color % RIM_COLORS.len()]) {
+        (Some(c), _) => from_u8(c),
+        (None, (_, Some(c))) => from_u8(c),
+        _ if livery.rim_color == RIM_COLORS.len() - 1 => body,
+        _ => own,
+    };
+    let (_, gloss, metal, coat, effect) = FINISHES[livery.finish % FINISHES.len()];
+    Paints { body, second, rim, finish: [gloss, metal, coat, effect] }
+}
+
 /// The colours of a look.
 pub struct Palette {
     pub body: Color,
     pub second: Color,
-    pub roof: Color,
+    /// the roof takes the second colour (two tones)
+    pub roof_second: bool,
     pub head: Color,
     pub rim: Color,
     /// the rim is painted (no chrome shine)
     pub rim_painted: bool,
     pub caliper: Color,
+    pub glass: Mat,
+    pub tail: Color,
 }
 
 impl Palette {
     pub fn new(model: &CarModel, paint_index: usize, livery: &Livery) -> Palette {
-        let body = from_u8(paint(paint_index));
-        let second = if livery.paint2 == 0 {
-            // a lighter or darker shade of the paint, so it always shows
-            let lum = body.r * 0.3 + body.g * 0.55 + body.b * 0.15;
-            if lum > 0.55 { rgb(0.08, 0.08, 0.1) } else { rgb(0.95, 0.95, 0.95) }
-        } else {
-            from_u8(PAINTS[(livery.paint2 - 1) % PAINTS.len()])
-        };
-        let roof = if livery.design == 3 { second } else { body };
+        let p = paints(model, paint_index, livery);
         let head = from_u8(LIGHTS[livery.lights % LIGHTS.len()].1);
-        let own = match model.rim {
-            Role::Dark => (rgb(0.12, 0.12, 0.13), true),
-            Role::Paint => (body, true),
-            Role::Second => (second, true),
-            Role::White => (rgb(0.92, 0.92, 0.92), true),
-            _ => (rgb(0.8, 0.81, 0.84), false),
-        };
-        let (rim, rim_painted) = match RIM_COLORS[livery.rim_color % RIM_COLORS.len()] {
-            (_, Some(c)) => (from_u8(c), livery.rim_color != 1),
-            _ if livery.rim_color == RIM_COLORS.len() - 1 => (body, true),
-            _ => own,
+        let own_painted = !matches!(model.rim, Role::Chrome | Role::Metal | Role::Rim);
+        let rim_painted = livery.rim_rgb != 0 || match livery.rim_color {
+            0 => own_painted,
+            1 => false,
+            _ => true,
         };
         let caliper = match CALIPERS[livery.calipers % CALIPERS.len()].1 {
             Some(c) => from_u8(c),
             None => model.caliper.unwrap_or(rgb(0.75, 0.1, 0.08)),
         };
-        Palette { body, second, roof, head, rim, rim_painted, caliper }
+        let (_, tint) = TINTS[livery.tint % TINTS.len()];
+        // the mirror tint shines like metal
+        let glass = if livery.tint == 3 { finish(from_u8(tint), 0.97, 0.55, 0, 1.0) } else { finish(from_u8(tint), 0.96, 0.0, 0, 1.0) };
+        let tail = match livery.tails {
+            1 => rgb(0.16, 0.02, 0.025),
+            2 => rgb(0.78, 0.72, 0.72),
+            _ => rgb(0.55, 0.035, 0.035),
+        };
+        Palette { body: p.body, second: p.second, roof_second: livery.design == 3, head, rim: p.rim, rim_painted, caliper, glass, tail }
     }
 
     pub fn mat(&self, role: Role) -> Mat {
         let paint = |c: Color| finish(c, 0.82, 0.0, 0, 1.0);
+        let group = |c: Color, lamp: u8| finish(c, 0.82, 0.0, lamp, 1.0);
         match role {
-            Role::Paint => paint(self.body),
-            Role::Second => paint(self.second),
-            Role::Roof => paint(self.roof),
+            Role::Paint => group(self.body, PAINT_BODY),
+            Role::Second => group(self.second, PAINT_SECOND),
+            Role::Roof if self.roof_second => group(self.second, PAINT_SECOND),
+            Role::Roof => group(self.body, PAINT_BODY),
+            Role::Fade(k) => Mat { color: [k, 0, 0, 255], gloss: 209, metal: 0, lamp: PAINT_FADE, coat: 255 },
+            Role::Carbon => finish(rgb(0.06, 0.062, 0.068), 0.9, 0.2, CARBON, 1.0),
             Role::Dark => finish(rgb(0.06, 0.06, 0.065), 0.3, 0.0, 0, 0.12),
             Role::Black => finish(rgb(0.025, 0.025, 0.03), 0.8, 0.0, 0, 0.8),
-            Role::Glass => finish(rgb(0.04, 0.055, 0.07), 0.96, 0.0, 0, 1.0),
+            Role::Glass => self.glass,
             Role::Chrome => finish(rgb(0.92, 0.93, 0.95), 0.92, 0.8, 0, 0.0),
             Role::Head => {
                 let h = self.head;
                 finish(rgb(0.72 + 0.25 * h.r, 0.72 + 0.25 * h.g, 0.72 + 0.25 * h.b), 0.95, 0.35, LAMP_HEAD, 0.9)
             }
-            Role::Tail => finish(rgb(0.55, 0.035, 0.035), 0.92, 0.0, LAMP_TAIL, 0.9),
+            Role::Tail => finish(self.tail, 0.92, 0.0, LAMP_TAIL, 0.9),
             Role::Amber => finish(rgb(0.95, 0.48, 0.06), 0.9, 0.0, 0, 0.8),
             Role::White => paint(rgb(0.94, 0.94, 0.94)),
             Role::Rubber => finish(rgb(0.04, 0.04, 0.045), 0.18, 0.0, 0, 0.0),
@@ -138,10 +172,10 @@ impl Palette {
             Role::Under => finish(rgb(0.04, 0.04, 0.045), 0.05, 0.0, 0, 0.0),
             Role::Rim => {
                 if self.rim_painted {
-                    finish(self.rim, 0.75, 0.2, 0, 0.7)
+                    finish(self.rim, 0.75, 0.2, PAINT_RIM, 0.7)
                 } else {
                     // polished alloy: half mirror, half light grey
-                    finish(self.rim, 0.85, 0.55, 0, 0.3)
+                    finish(self.rim, 0.85, 0.55, PAINT_RIM, 0.3)
                 }
             }
             Role::Caliper => finish(self.caliper, 0.6, 0.0, 0, 0.5),
@@ -1042,6 +1076,41 @@ impl Kit<'_> {
         self.livery.wing == 0
     }
 
+    /// The car keeps its own bonnet, roof parts and tailpipes.
+    pub fn own_bonnet(&self) -> bool {
+        self.livery.bonnet == 0
+    }
+
+    pub fn own_roof(&self) -> bool {
+        self.livery.roof == 0
+    }
+
+    pub fn own_exhaust(&self) -> bool {
+        self.livery.exhaust == 0
+    }
+
+    /// The flat of the roof: from the front to the back z where the cabin is
+    /// within 3 cm of its highest.
+    pub fn roof_span(&self) -> Option<(f32, f32)> {
+        let peak = self.model.cabin.iter().map(|s| s.y[2]).fold(f32::MIN, f32::max);
+        let (mut front, mut back) = (f32::MIN, f32::MAX);
+        let steps = 80;
+        for i in 0..=steps {
+            let z = self.cabin.front + (self.cabin.back - self.cabin.front) * i as f32 / steps as f32;
+            if self.cabin_at(z).y[2] > peak - 0.03 {
+                front = front.max(z);
+                back = back.min(z);
+            }
+        }
+        (front > back).then_some((front, back))
+    }
+
+    /// The top of the car (body, cabin or what was laid before the stickers)
+    /// seen from above at (x, z): the point and the normal there.
+    fn top_at(&self, x: f32, z: f32) -> Option<(Vec3, Vec3)> {
+        self.rc.cast(Proj::Top, vec2(x, z))
+    }
+
     fn keep(&self, top: f32) -> bool {
         !self.interior || top < self.roof_line
     }
@@ -1120,12 +1189,13 @@ impl Kit<'_> {
         if n == 0 {
             return;
         }
+        // above a carbon roof
         if plate {
-            self.decal(Proj::Top, &rrect(0.0, z, size * 0.75, size * 0.62, 0.05), Role::Plate, 1);
+            self.decal(Proj::Top, &rrect(0.0, z, size * 0.75, size * 0.62, 0.05), Role::Plate, 2);
         }
         for seg in number_segments(n as u32, 0.0, 0.0, size * 0.75) {
             let pts: Vec<Vec2> = seg.iter().map(|p| vec2(-p.x, z + p.y)).collect();
-            self.decal(Proj::Top, &pts, Role::Digit, 2);
+            self.decal(Proj::Top, &pts, Role::Digit, 3);
         }
     }
 
@@ -1259,51 +1329,96 @@ fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, holes: &[Hole
 
 // ------------------------------------------------------------------ wheels
 
-/// How the rims look: spokes, or a solid face.
-#[derive(Clone, Copy)]
-pub struct RimStyle {
-    pub spokes: usize,
-    pub dish: bool,
+/// How the rims look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RimStyle {
+    /// straight spokes
+    Spokes(usize),
+    /// a solid gravel wheel with a ring of holes
+    Dish,
+    /// angled vanes over a dark face
+    Turbine,
+    /// pairs of thin spokes opening toward the lip
+    Split(usize),
+    /// a wide polished lip, the spokes set far back
+    Deep(usize),
 }
 
 impl RimStyle {
     pub fn new(model: &CarModel, rims: usize) -> RimStyle {
         match rims {
-            1 => RimStyle { spokes: 5, dish: false },
-            2 => RimStyle { spokes: 10, dish: false },
-            3 => RimStyle { spokes: 0, dish: true },
-            _ => RimStyle { spokes: model.spokes, dish: model.dish },
+            1 => RimStyle::Spokes(5),
+            2 => RimStyle::Spokes(10),
+            3 => RimStyle::Dish,
+            4 => RimStyle::Turbine,
+            5 => RimStyle::Split(6),
+            6 => RimStyle::Deep(5),
+            _ if model.dish => RimStyle::Dish,
+            _ => RimStyle::Spokes(model.spokes),
         }
+    }
+
+    /// How much further back the hub, the disc and the calliper sit.
+    pub fn inset(self) -> f32 {
+        if matches!(self, RimStyle::Deep(_)) { 0.05 } else { 0.0 }
     }
 }
 
+/// The share of a wheel's radius taken by the rim: the size of the livery,
+/// else smaller on knobbly tyres.
+pub fn rim_share(lugs: bool, size: usize) -> f32 {
+    match RIM_SIZES[size.min(RIM_SIZES.len() - 1)].1 {
+        s if s > 0.0 => s,
+        _ if lugs => 0.6,
+        _ => 0.68,
+    }
+}
+
+/// A bar with rounded edges from `a` to `b`: `width` across, `thick` along the axle (x).
+fn beam(mb: &mut MeshBuilder, a: Vec3, b: Vec3, width: f32, thick: f32, bevel: f32, mat: Mat) {
+    let d = b - a;
+    let len = d.length();
+    if len < 1e-4 {
+        return;
+    }
+    let y = d / len;
+    let z = Vec3::X.cross(y).normalize_or_zero();
+    let x = y.cross(z);
+    let m = Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), ((a + b) * 0.5).extend(1.0));
+    rbox(mb, &m, Vec3::ZERO, vec3(thick, len, width), bevel, mat);
+}
+
 /// A wheel in its own space: the axle along x, the outer face toward +x.
+/// `share`: the part of the radius taken by the rim (`rim_share`).
 #[allow(clippy::too_many_arguments)]
-pub fn build_wheel(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, style: RimStyle, lugs: bool, coarse: bool, tyres: usize) {
+pub fn build_wheel(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, style: RimStyle, lugs: bool, coarse: bool, tyres: usize, share: f32) {
     // fewer sides from afar
     let n = |k: usize| if coarse { (k / 2).max(8) } else { k };
     let id = Mat4::IDENTITY;
     let hw = ww * 0.5;
-    let rim_r = r * if lugs { 0.6 } else { 0.68 };
+    let rim_r = r * share;
     let tyre = pal.mat(Role::Rubber);
-    // tyre: beads, bulging sidewalls, rounded shoulders, flat tread
-    let side_r = rim_r + (r - rim_r) * 0.45;
+    // tyre: beads, bulging sidewalls, rounded shoulders, flat tread; a big
+    // rim leaves a thin sidewall
+    let wall = r - rim_r;
+    let shoulder = r - (wall * 0.5).min(0.05);
+    let side_r = (rim_r + wall * 0.45).min(shoulder - 0.005);
     let profile = [
         (-hw * 0.8, rim_r - 0.005),
         (-hw * 0.97, side_r),
-        (-hw, r - 0.05),
+        (-hw, shoulder),
         (-hw * 0.9, r - 0.012),
         (-hw * 0.7, r),
         (hw * 0.7, r),
         (hw * 0.9, r - 0.012),
-        (hw, r - 0.05),
+        (hw, shoulder),
         (hw * 0.97, side_r),
         (hw * 0.8, rim_r - 0.005),
     ];
     revolve(mb, &id, &profile, n(36), tyre, 0.0);
     // the outer sidewall: white letters, a white wall or a red line
     let wall_x = |rad: f32| {
-        let (a, b, c) = ((hw * 0.8, rim_r - 0.005), (hw * 0.97, side_r), (hw, r - 0.05));
+        let (a, b, c) = ((hw * 0.8, rim_r - 0.005), (hw * 0.97, side_r), (hw, shoulder));
         let (p, q) = if rad < b.1 { (a, b) } else { (b, c) };
         p.0 + (q.0 - p.0) * ((rad - p.1) / (q.1 - p.1)).clamp(0.0, 1.0) + 0.0025
     };
@@ -1311,11 +1426,12 @@ pub fn build_wheel(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, style: 
     match tyres {
         1 if !coarse => {
             let white = pal.mat(Role::White);
-            let rad = (side_r + r - 0.05) * 0.5;
+            let rad = (side_r + shoulder) * 0.5;
+            let tall_max = (shoulder - side_r).max(0.012) * 0.9;
             for arc in [0.0f32, PI] {
                 for i in 0..10 {
                     let a = arc - 0.55 + i as f32 * 0.12;
-                    let tall = [0.03f32, 0.026, 0.03, 0.022, 0.03, 0.028, 0.03, 0.024, 0.03, 0.026][i];
+                    let tall = [0.03f32, 0.026, 0.03, 0.022, 0.03, 0.028, 0.03, 0.024, 0.03, 0.026][i].min(tall_max);
                     let m = Mat4::from_rotation_x(a);
                     rbox(mb, &m, vec3(wall_x(rad) + 0.001, rad, 0.0), vec3(0.004, tall, 0.022), 0.002, white);
                 }
@@ -1339,53 +1455,99 @@ pub fn build_wheel(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, style: 
     }
     // the rim: a dark barrel inside, a lip at the face, set back a little
     let face = hw * 0.72;
+    let inset = style.inset();
     let inner = pal.mat(Role::Metal);
     let rim = pal.mat(Role::Rim);
+    let chrome = pal.mat(Role::Chrome);
+    let deep = matches!(style, RimStyle::Deep(_));
     cyl(mb, &id, vec3(-hw * 0.75, 0.0, 0.0), vec3(face - 0.02, 0.0, 0.0), rim_r, rim_r, n(28), finish(rgb(0.12, 0.12, 0.13), 0.4, 0.5, 0, 0.0), false);
-    revolve(mb, &id, &[(face - 0.03, rim_r - 0.002), (face, rim_r + 0.006), (face + 0.006, rim_r - 0.012), (face - 0.004, rim_r - 0.03)], n(32), rim, 0.0);
+    revolve(mb, &id, &[(face - 0.03, rim_r - 0.002), (face, rim_r + 0.006), (face + 0.006, rim_r - 0.012), (face - 0.004, rim_r - 0.03)], n(32), if deep { chrome } else { rim }, 0.0);
     // brake disc behind the spokes
-    cyl(mb, &id, vec3(face - 0.11, 0.0, 0.0), vec3(face - 0.085, 0.0, 0.0), rim_r * 0.8, rim_r * 0.8, n(24), inner, true);
-    let hub_x = face - 0.035;
-    if style.dish {
-        // a solid gravel wheel: a dished face with a ring of holes
-        revolve(mb, &id, &[(face - 0.02, rim_r - 0.03), (face - 0.008, rim_r * 0.75), (hub_x + 0.005, rim_r * 0.35), (hub_x + 0.01, 0.0)], n(28), rim, 0.0);
-        let hole = pal.mat(Role::Under);
-        for k in 0..8 {
-            let a = k as f32 / 8.0 * TAU;
-            let (s, c) = a.sin_cos();
-            let center = vec3(face - 0.006, c * rim_r * 0.58, s * rim_r * 0.58);
-            let m = Mat4::from_translation(center) * Mat4::from_rotation_x(a);
-            cyl(mb, &m, vec3(0.0, 0.0, 0.0), vec3(0.004, 0.0, 0.0), rim_r * 0.12, rim_r * 0.12, 12, hole, true);
+    cyl(mb, &id, vec3(face - 0.11 - inset, 0.0, 0.0), vec3(face - 0.085 - inset, 0.0, 0.0), rim_r * 0.8, rim_r * 0.8, n(24), inner, true);
+    let hub_x = face - 0.035 - inset;
+    match style {
+        RimStyle::Dish => {
+            // a solid gravel wheel: a dished face with a ring of holes
+            revolve(mb, &id, &[(face - 0.02, rim_r - 0.03), (face - 0.008, rim_r * 0.75), (hub_x + 0.005, rim_r * 0.35), (hub_x + 0.01, 0.0)], n(28), rim, 0.0);
+            let hole = pal.mat(Role::Under);
+            for k in 0..8 {
+                let a = k as f32 / 8.0 * TAU;
+                let (s, c) = a.sin_cos();
+                let center = vec3(face - 0.006, c * rim_r * 0.58, s * rim_r * 0.58);
+                let m = Mat4::from_translation(center) * Mat4::from_rotation_x(a);
+                cyl(mb, &m, vec3(0.0, 0.0, 0.0), vec3(0.004, 0.0, 0.0), rim_r * 0.12, rim_r * 0.12, 12, hole, true);
+            }
         }
-    } else {
-        let n = style.spokes.max(3);
-        let width = if n > 7 { 0.028 } else { 0.055 };
-        for k in 0..n {
-            let a = k as f32 / n as f32 * TAU;
-            // each spoke leans from the recessed hub out to the lip
-            let len = rim_r - 0.055;
-            let lean = (0.03f32).atan2(len);
-            let m = Mat4::from_rotation_x(a) * Mat4::from_translation(vec3(hub_x + 0.012, 0.05 + len * 0.5, 0.0)) * Mat4::from_rotation_z(-lean);
-            rbox(mb, &m, Vec3::ZERO, vec3(0.022, len, width), 0.008, rim);
+        RimStyle::Spokes(count) => {
+            let count = count.max(3);
+            let width = if count > 7 { 0.028 } else { 0.055 };
+            for k in 0..count {
+                let a = k as f32 / count as f32 * TAU;
+                // each spoke leans from the recessed hub out to the lip
+                let len = rim_r - 0.055;
+                let lean = (0.03f32).atan2(len);
+                let m = Mat4::from_rotation_x(a) * Mat4::from_translation(vec3(hub_x + 0.012, 0.05 + len * 0.5, 0.0)) * Mat4::from_rotation_z(-lean);
+                rbox(mb, &m, Vec3::ZERO, vec3(0.022, len, width), 0.008, rim);
+            }
+        }
+        RimStyle::Turbine => {
+            // a dark face, and over it vanes pitched like a turbine's
+            revolve(mb, &id, &[(face - 0.022, rim_r - 0.028), (face - 0.03, rim_r * 0.55), (hub_x, 0.07)], n(28), finish(rgb(0.09, 0.09, 0.1), 0.5, 0.4, 0, 0.0), 0.0);
+            let vanes = if coarse { 10 } else { 14 };
+            let len = rim_r - 0.1;
+            for k in 0..vanes {
+                let a = k as f32 / vanes as f32 * TAU;
+                let m = Mat4::from_rotation_x(a) * Mat4::from_translation(vec3(face - 0.016, 0.075 + len * 0.5, 0.0)) * Mat4::from_rotation_y(0.75);
+                rbox(mb, &m, Vec3::ZERO, vec3(0.012, len, 0.055), 0.004, rim);
+            }
+            // a ring holding the tips
+            revolve(mb, &id, &[(face - 0.012, rim_r - 0.022), (face - 0.004, rim_r - 0.026), (face - 0.004, rim_r - 0.04), (face - 0.012, rim_r - 0.044)], n(32), rim, 0.0);
+        }
+        RimStyle::Split(pairs) => {
+            for k in 0..pairs.max(3) {
+                let a = k as f32 / pairs.max(3) as f32 * TAU;
+                for side in [-1.0f32, 1.0] {
+                    let (from, to) = (a + side * 0.2, a + side * 0.1);
+                    let p0 = vec3(hub_x + 0.012, from.cos() * 0.055, from.sin() * 0.055);
+                    let p1 = vec3(face + 0.004, to.cos() * (rim_r - 0.01), to.sin() * (rim_r - 0.01));
+                    beam(mb, p0, p1, 0.022, 0.022, 0.007, rim);
+                }
+            }
+        }
+        RimStyle::Deep(count) => {
+            // the flat of the polished lip, a step down into the barrel, the
+            // spokes far back
+            revolve(mb, &id, &[(face + 0.005, rim_r - 0.01), (face + 0.005, rim_r - 0.046), (face - 0.003, rim_r - 0.052), (hub_x + 0.03, rim_r - 0.056)], n(32), chrome, 0.0);
+            for k in 0..count.max(3) {
+                let a = k as f32 / count.max(3) as f32 * TAU;
+                let dir = vec3(0.0, a.cos(), a.sin());
+                beam(mb, vec3(hub_x + 0.012, 0.0, 0.0) + dir * 0.05, vec3(hub_x + 0.03, 0.0, 0.0) + dir * (rim_r - 0.058), 0.05, 0.024, 0.008, rim);
+            }
+            if !coarse {
+                for k in 0..18 {
+                    let a = k as f32 / 18.0 * TAU;
+                    let c = vec3(face + 0.005, a.cos() * (rim_r - 0.028), a.sin() * (rim_r - 0.028));
+                    cyl(mb, &id, c, c + vec3(0.005, 0.0, 0.0), 0.0045, 0.004, 6, chrome, true);
+                }
+            }
         }
     }
     // hub, nuts and centre cap
     cyl(mb, &id, vec3(hub_x - 0.01, 0.0, 0.0), vec3(hub_x + 0.016, 0.0, 0.0), 0.075, 0.07, 18, rim, true);
-    let nut = pal.mat(Role::Chrome);
     for k in 0..if coarse { 0 } else { 5 } {
         let a = k as f32 / 5.0 * TAU;
         let c = vec3(hub_x + 0.016, a.cos() * 0.045, a.sin() * 0.045);
-        cyl(mb, &id, c, c + vec3(0.012, 0.0, 0.0), 0.009, 0.008, 6, nut, true);
+        cyl(mb, &id, c, c + vec3(0.012, 0.0, 0.0), 0.009, 0.008, 6, chrome, true);
     }
-    cyl(mb, &id, vec3(hub_x + 0.016, 0.0, 0.0), vec3(hub_x + 0.026, 0.0, 0.0), 0.028, 0.022, 14, nut, true);
+    cyl(mb, &id, vec3(hub_x + 0.016, 0.0, 0.0), vec3(hub_x + 0.026, 0.0, 0.0), 0.028, 0.022, 14, chrome, true);
 }
 
 /// The brake calliper (it does not turn with the wheel), in wheel space.
-pub fn build_caliper(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, lugs: bool) {
-    let rim_r = r * if lugs { 0.6 } else { 0.68 };
+pub fn build_caliper(mb: &mut MeshBuilder, pal: &Palette, r: f32, ww: f32, share: f32, inset: f32) {
+    let rim_r = r * share;
     let face = ww * 0.5 * 0.72;
     let m = Mat4::from_rotation_x(0.75);
-    rbox(mb, &m, vec3(face - 0.075, rim_r * 0.72, 0.0), vec3(0.045, 0.09, 0.17), 0.015, pal.mat(Role::Caliper));
+    rbox(mb, &m, vec3(face - 0.075 - inset, rim_r * 0.72, 0.0), vec3(0.045, 0.09, 0.17), 0.015, pal.mat(Role::Caliper));
 }
 
 // ------------------------------------------------------------------ a whole car
@@ -1432,6 +1594,8 @@ pub fn build_car(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: 
         let roof = pal.mat(Role::Roof);
         loft_mesh(&mut mb, &cabin_loft, model.cabin_round, model.roof_crown, &LoftLook { side: roof, top: roof, under: roof, open: None, caps: true, holes: Vec::new(), cut_x: 0.0, cell: 0.01 });
     }
+    // a scoop or a bulge on the bonnet: before the stickers, so they follow it
+    bonnet_shell(&mut mb, &whole, &body_loft, &cabin_loft, &livery, &pal);
     let rc = Raycaster::new(&mb);
     wheel_arches(&mut mb, &whole, &body_loft, &holes, x_in, &arch, &pal);
     let roof_line = model.cabin.iter().map(|s| s.y[0]).fold(f32::MAX, f32::min) + 0.25;
@@ -1440,21 +1604,30 @@ pub fn build_car(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: 
     apply_design(&mut kit);
     fit_parts(&mut kit);
     let (heads, tails) = (dedup(kit.heads), dedup(kit.tails));
+    if livery.design == 8 {
+        fade_paint(&mut mb, &body_loft);
+    }
     let lugs = model.lugs;
+    let style = RimStyle::new(model, livery.rims);
+    let share = rim_share(lugs, livery.rim_size);
     let mut wheel = MeshBuilder::default();
-    build_wheel(&mut wheel, &pal, spec.wheel_radius, spec.wheel_width, RimStyle::new(model, livery.rims), lugs, coarse, livery.tyres);
+    build_wheel(&mut wheel, &pal, spec.wheel_radius, spec.wheel_width, style, lugs, coarse, livery.tyres, share);
     let mut caliper = MeshBuilder::default();
     if model.caliper.is_some() || livery.calipers > 0 {
-        build_caliper(&mut caliper, &pal, spec.wheel_radius, spec.wheel_width, lugs);
+        build_caliper(&mut caliper, &pal, spec.wheel_radius, spec.wheel_width, share, style.inset());
     }
     CarMeshData { body: mb, wheel, caliper, heads, tails }
 }
 
-/// The livery's design: the car's own, plain, stripes, two tones or rally;
-/// and the race number on the doors.
+/// The livery's design (`DESIGNS`), and the race number on the doors. The
+/// gradient is laid on the paint itself at the end (`fade_paint`).
 fn apply_design(k: &mut Kit) {
     let m = k.model;
     match k.livery.design {
+        5 => flames(k),
+        6 => checker(k),
+        7 => lightning(k),
+        9 => race_colours(k),
         0 => (m.livery)(k),
         2 => k.top_stripes(m.stripes.0, m.stripes.1, Role::Second),
         3 => k.side_strip(k.body.front - 0.05, k.body.back + 0.05, 0.0, 0.32, Role::Second, 0),
@@ -1470,15 +1643,337 @@ fn apply_design(k: &mut Kit) {
             let front = k.body.front;
             let screen = k.cabin.front;
             k.decal(Proj::Top, &rect(0.0, (front + screen) * 0.5, 0.16, (front - screen) * 0.5 - 0.02), Role::Second, 0);
-            let roof = k.model.cabin.iter().max_by(|a, b| a.y[2].total_cmp(&b.y[2])).map_or(0.0, |s| s.z);
-            if !k.interior {
-                k.top_number(roof - 0.25, 0.42, true);
-            }
+            roof_number(k);
         }
         _ => {}
     }
     let (z, y, size) = m.door;
     k.door_numbers(z, y, size);
+}
+
+/// The race number in the middle of the roof, read from behind.
+fn roof_number(k: &mut Kit) {
+    if let (false, Some((front, back))) = (k.interior, k.roof_span()) {
+        k.top_number((front + back) * 0.5, 0.42, true);
+    }
+}
+
+/// A ribbon along `path`, `widths` wide at its points: convex pieces, one
+/// per stretch, for `decal`. Pieces with no width are left out.
+fn ribbon(path: &[Vec2], widths: &[f32]) -> Vec<Vec<Vec2>> {
+    let n = path.len();
+    let across = |i: usize| {
+        let d = path[(i + 1).min(n - 1)] - path[i.saturating_sub(1)];
+        vec2(-d.y, d.x).normalize_or_zero()
+    };
+    (0..n.saturating_sub(1))
+        .filter(|&i| widths[i] + widths[i + 1] > 0.004)
+        .map(|i| {
+            let (na, nb) = (across(i), across(i + 1));
+            let (wa, wb) = (widths[i] * 0.5, widths[i + 1] * 0.5);
+            let (a, b) = (path[i], path[i + 1]);
+            if wb < 1e-4 { vec![a - na * wa, b, a + na * wa] } else { vec![a - na * wa, b - nb * wb, b + nb * wb, a + na * wa] }
+        })
+        .collect()
+}
+
+/// Flames licking back from the nose along the sides and over the bonnet:
+/// the second colour, with a core between the two colours.
+fn flames(k: &mut Kit) {
+    let front = k.body.front - 0.02;
+    let axle = k.spec.base.cg_front;
+    let n = 8;
+    // along the sides: (height on the side, how far past the front wheel, width)
+    for (i, &(f, reach, wide)) in [(0.14f32, 0.75f32, 0.13f32), (0.34, 1.4, 0.15), (0.52, 0.95, 0.14), (0.7, 1.6, 0.13), (0.88, 0.85, 0.1)].iter().enumerate() {
+        let tip = axle - reach;
+        let path: Vec<Vec2> = (0..n)
+            .map(|j| {
+                let t = j as f32 / (n - 1) as f32;
+                let z = front + (tip - front) * t;
+                let s = k.body_at(z);
+                let y = s.y[0] + 0.03 + (s.y[1] - s.y[0] - 0.06) * f + (t * 4.5 + i as f32 * 1.7).sin() * 0.035 * t;
+                vec2(z, y)
+            })
+            .collect();
+        for (layer, role, share, end) in [(0u8, Role::Second, 1.0f32, 1.0f32), (1, Role::Fade(150), 0.42, 0.8)] {
+            let widths: Vec<f32> = (0..n).map(|j| wide * share * (1.0 - j as f32 / (n - 1) as f32 / end).max(0.0).powf(0.7)).collect();
+            for q in ribbon(&path, &widths) {
+                k.sides(&q, role, layer);
+            }
+        }
+    }
+    // over the bonnet, each side of the middle
+    let len = front - k.cabin.front;
+    for (i, &(xf, reach)) in [(0.14f32, 0.62f32), (0.4, 0.88), (0.68, 0.55)].iter().enumerate() {
+        let path: Vec<Vec2> = (0..n)
+            .map(|j| {
+                let t = j as f32 / (n - 1) as f32;
+                let z = front - len * reach * t;
+                let w = k.body_at(z).w[2];
+                vec2(w * xf + (t * 4.0 + i as f32 * 2.1).sin() * 0.04 * t, z)
+            })
+            .collect();
+        for (layer, role, share, end) in [(0u8, Role::Second, 1.0f32, 1.0f32), (1, Role::Fade(150), 0.42, 0.8)] {
+            let widths: Vec<f32> = (0..n).map(|j| 0.15 * share * (1.0 - j as f32 / (n - 1) as f32 / end).max(0.0).powf(0.7)).collect();
+            for q in ribbon(&path, &widths) {
+                k.laid(Proj::Top, &q, role, layer, true);
+            }
+        }
+    }
+}
+
+/// Two rows of squares low along each side, three across the bonnet.
+fn checker(k: &mut Kit) {
+    let size = 0.1;
+    let (front, back) = (k.body.front - 0.08, k.body.back + 0.08);
+    let cols = ((front - back) / size) as usize;
+    for c in 0..cols {
+        let z = front - (c as f32 + 0.5) * size;
+        let s = k.body_at(z);
+        let low = s.y[0] + 0.03 + (s.y[1] - s.y[0]) * 0.14;
+        for row in 0..2 {
+            if (c + row) % 2 == 0 {
+                k.sides(&rect(z, low + (row as f32 + 0.5) * size, size * 0.5, size * 0.5), Role::Second, 0);
+            }
+        }
+    }
+    let screen = k.cabin.front;
+    if k.body.front - screen > 0.5 {
+        let w = k.body_at(screen + 0.2).w[2] - 0.02;
+        let cols = (w * 2.0 / size) as usize;
+        let x0 = -(cols as f32) * size * 0.5;
+        for c in 0..cols {
+            for row in 0..3 {
+                if (c + row) % 2 == 0 {
+                    k.decal(Proj::Top, &rect(x0 + (c as f32 + 0.5) * size, screen + 0.1 + (row as f32 + 0.5) * size, size * 0.5, size * 0.5), Role::Second, 0);
+                }
+            }
+        }
+    }
+}
+
+/// A lightning bolt along each side, from high at the front to low at the
+/// back: strokes standing on their ends, each joined to the next.
+fn lightning(k: &mut Kit) {
+    let (front, back) = (k.body.front - 0.3, k.body.back + 0.35);
+    // (share of the length, share of the side's height) at each turn, and the width there
+    let turns = [(0.0f32, 0.9f32, 0.17f32), (0.42, 0.5, 0.15), (0.3, 0.5, 0.15), (0.74, 0.14, 0.12), (0.6, 0.14, 0.12), (1.0, -0.1, 0.0)];
+    let at = |k: &Kit, t: f32, f: f32| {
+        let z = front + (back - front) * t;
+        let s = k.body_at(z);
+        vec2(z, s.y[0] + 0.02 + (s.y[1] - s.y[0] - 0.04) * f)
+    };
+    for w in turns.windows(2) {
+        let ((ta, fa, wa), (tb, fb, wb)) = (w[0], w[1]);
+        let (a, b) = (at(k, ta, fa), at(k, tb, fb));
+        let shape = vec![a - vec2(0.0, wa * 0.5), b - vec2(0.0, wb * 0.5), b + vec2(0.0, wb * 0.5), a + vec2(0.0, wa * 0.5)];
+        k.sides(&shape, Role::Second, 0);
+    }
+}
+
+/// Racing colours: a broad band along the sides under a thin line, three
+/// chevrons on the bonnet, the number on the roof.
+fn race_colours(k: &mut Kit) {
+    let (front, back) = (k.body.front - 0.05, k.body.back + 0.05);
+    k.side_strip(front, back, 0.3, 0.6, Role::Second, 0);
+    k.side_strip(front, back, 0.67, 0.73, Role::Fade(150), 0);
+    let screen = k.cabin.front;
+    let len = front - screen;
+    if len > 0.5 {
+        for i in 0..3 {
+            let apex = screen + len * (0.45 + 0.17 * i as f32);
+            let w = k.body_at(apex).w[2] * 0.5;
+            // one arm, mirrored
+            let arm = vec![vec2(0.0, apex), vec2(0.0, apex - 0.1), vec2(w, apex - 0.1 - w * 0.5), vec2(w, apex - w * 0.5)];
+            k.laid(Proj::Top, &arm, Role::Second, 0, true);
+        }
+    }
+    roof_number(k);
+}
+
+/// The gradient design: the body colour at the front fading into the
+/// second colour toward the back, the lower parts first.
+fn fade_paint(mb: &mut MeshBuilder, body: &Loft) {
+    let len = (body.front - body.back).max(1.0);
+    for v in mb.v.iter_mut().filter(|v| v.mat[2] == PAINT_BODY) {
+        let [_, y, z] = v.pos;
+        let s = body.at(z);
+        let up = ((y - s.y[0]) / (s.y[2] - s.y[0]).max(0.1)).clamp(0.0, 1.6);
+        let t = (body.front - z) / len + (0.5 - up) * 0.3;
+        let k = smooth((t - 0.2) / 0.6);
+        v.color = [(k * 255.0).round() as u8, 0, 0, 255];
+        v.mat[2] = PAINT_FADE;
+    }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The bonnet's shape from the livery: an air scoop or a power bulge, laid
+/// before the stickers so they follow it. `whole` sees the body alone.
+fn bonnet_shell(mb: &mut MeshBuilder, whole: &Raycaster, body: &Loft, cabin: &Loft, livery: &Livery, pal: &Palette) {
+    let (front, screen) = (body.front - 0.04, cabin.front);
+    let len = front - screen;
+    if len < 0.5 {
+        return;
+    }
+    let top = |z: f32| whole.cast(Proj::Top, vec2(0.0, z));
+    let paint = pal.mat(Role::Paint);
+    match livery.bonnet {
+        1 => {
+            // an air scoop open to the front, its back sloping into the bonnet
+            let z = screen + len * 0.42;
+            let Some((p, n)) = top(z) else { return };
+            let m = Mat4::from_translation(p) * Mat4::from_rotation_x(n.z.atan2(n.y));
+            let (w, h, l) = ((body.at(z).w[2] * 0.62).min(0.52), 0.1, (len * 0.4).min(0.55));
+            rbox(mb, &m, vec3(0.0, h * 0.5 - 0.025, 0.0), vec3(w, h, l), 0.03, paint);
+            let ramp = m * Mat4::from_translation(vec3(0.0, h - 0.03, -l * 0.5)) * Mat4::from_rotation_x(-0.42);
+            rbox(mb, &ramp, vec3(0.0, -0.04, -0.09), vec3(w - 0.02, 0.08, 0.2), 0.03, paint);
+            rbox(mb, &m, vec3(0.0, h * 0.5 - 0.008, l * 0.5 + 0.002), vec3(w - 0.07, h - 0.045, 0.012), 0.004, pal.mat(Role::Black));
+        }
+        3 => {
+            // a bulge down the middle, rising from the front and running back
+            // to the windscreen
+            let (z0, z1) = (screen + 0.05, screen + len * 0.78);
+            let steps = 8;
+            let stations: Vec<Station> = (0..=steps)
+                .filter_map(|i| {
+                    let t = i as f32 / steps as f32;
+                    let z = z1 + (z0 - z1) * t;
+                    let (p, _) = top(z)?;
+                    let rise = smooth(t / 0.4) * 0.09;
+                    Some(Station { z, y: [p.y - 0.03, p.y + rise * 0.72, p.y + rise], w: [0.34, 0.33, 0.25] })
+                })
+                .collect();
+            if stations.len() == steps + 1 {
+                let loft = Loft::new(&stations);
+                loft_mesh(mb, &loft, [0.01, 0.06, 0.08], 0.012, &LoftLook { side: paint, top: paint, under: paint, open: None, caps: true, holes: Vec::new(), cut_x: 0.0, cell: 0.01 });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A tailpipe: where its tip is and which way it points (car space), its radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tip {
+    pub at: [f32; 3],
+    pub dir: [f32; 3],
+    pub r: f32,
+}
+
+/// The tailpipes of a car in its livery: its own, or those of the exhaust option.
+pub fn tailpipes(spec: &CarSpec, livery: &Livery) -> Vec<Tip> {
+    let model = spec.model;
+    let back = [0.0, 0.0, -1.0];
+    let own = || model.exhaust.iter().map(|&at| Tip { at, dir: back, r: 0.045 }).collect();
+    let Some(first) = model.exhaust.first() else { return own() };
+    let (y, z) = (first[1], first[2]);
+    let body = Loft::new(model.body);
+    let w = body.at(z + 0.2).w[0];
+    let pipe = |x: f32, r: f32| Tip { at: [x, y, z], dir: back, r };
+    match livery.exhaust.min(EXHAUSTS.len() - 1) {
+        1 => vec![pipe(w * 0.55, 0.048), pipe(-w * 0.55, 0.048)],
+        2 => [0.47f32, 0.63, -0.47, -0.63].iter().map(|&f| pipe(w * f, 0.04)).collect(),
+        3 => vec![pipe(if first[0] == 0.0 { 0.0 } else { first[0].signum() * w * 0.42 }, 0.07)],
+        4 => {
+            // out of the sills, in front of the rear wheels
+            let zr = -spec.base.cg_rear + spec.wheel_radius + 0.25;
+            let s = body.at(zr);
+            [1.0f32, -1.0].iter().map(|&side| Tip { at: [side * (s.w[0].max(s.w[1]) + 0.03), s.y[0] + 0.07, zr], dir: [side, 0.0, 0.0], r: 0.042 }).collect()
+        }
+        _ => own(),
+    }
+}
+
+/// The parts of the bonnet option laid over the stickers: louvres or bare carbon.
+fn bonnet_parts(k: &mut Kit) {
+    let (front, screen) = (k.body.front - 0.04, k.cabin.front);
+    let len = front - screen;
+    if len < 0.5 {
+        return;
+    }
+    match k.livery.bonnet {
+        2 => {
+            // rows of slats each side of the middle, over a dark recess
+            let (z0, z1) = (screen + len * 0.22, screen + len * 0.55);
+            let x = k.body_at((z0 + z1) * 0.5).w[2] * 0.42;
+            for side in [1.0f32, -1.0] {
+                k.decal(Proj::Top, &rrect(side * x, (z0 + z1) * 0.5, 0.15, (z1 - z0) * 0.5 + 0.03, 0.02), Role::Black, 1);
+                let slats = 6;
+                for i in 0..slats {
+                    let z = z0 + (z1 - z0) * (i as f32 + 0.5) / slats as f32;
+                    let Some((p, n)) = k.top_at(side * x, z) else { continue };
+                    let m = Mat4::from_translation(p + n * 0.012) * Mat4::from_rotation_x(n.z.atan2(n.y) - 0.55);
+                    k.part_at(&m, [0.0, 0.0, 0.0], [0.26, 0.01, 0.045], 0.004, Role::Dark, false);
+                }
+            }
+        }
+        4 => {
+            let w = k.body_at(screen + len * 0.5).w[2] + 0.12;
+            k.decal(Proj::Top, &rect(0.0, screen + len * 0.5 + 0.01, w, len * 0.5 - 0.02), Role::Carbon, 1);
+        }
+        _ => {}
+    }
+}
+
+/// The roof option: a scoop, bars, a bar of lamps or bare carbon.
+fn roof_parts(k: &mut Kit) {
+    let Some((front, back)) = k.roof_span() else { return };
+    let half = k.cabin_at((front + back) * 0.5).w[2];
+    let peak = k.cabin_at((front + back) * 0.5).y[2] + k.model.roof_crown;
+    let at = |k: &Kit, x: f32, z: f32| k.top_at(x, z).map_or(peak, |(p, _)| p.y);
+    match k.livery.roof {
+        1 => {
+            // a scoop at the front of the roof, open to the front
+            let z = front - 0.2;
+            let y = at(k, 0.0, z);
+            k.part([0.0, y + 0.03, z], [0.34, 0.08, 0.32], 0.03, Role::Paint, false);
+            k.part([0.0, y + 0.035, z + 0.161], [0.27, 0.045, 0.01], 0.004, Role::Black, false);
+        }
+        2 => {
+            // two bars along the roof on four feet, two bars across
+            let x = half - 0.09;
+            let (z0, z1) = (front - 0.05, back + 0.05);
+            let y = at(k, x, (z0 + z1) * 0.5) + 0.06;
+            k.part([x, y, (z0 + z1) * 0.5], [0.035, 0.03, z0 - z1], 0.01, Role::Black, true);
+            for z in [z0 - 0.06, z1 + 0.06] {
+                let foot = at(k, x, z);
+                k.part([x, (foot + y) * 0.5, z], [0.04, y - foot + 0.01, 0.06], 0.01, Role::Dark, true);
+            }
+            for z in [z0 - (z0 - z1) * 0.3, z1 + (z0 - z1) * 0.3] {
+                k.part([0.0, y + 0.012, z], [x * 2.0, 0.025, 0.04], 0.008, Role::Metal, false);
+            }
+        }
+        3 => {
+            // a bar of four lamps at the front of the roof
+            let z = front - 0.08;
+            let y = at(k, 0.0, z) + 0.07;
+            k.part([0.0, y, z], [half * 1.7, 0.035, 0.06], 0.012, Role::Dark, false);
+            for x in [half * 0.62, -half * 0.62] {
+                let foot = at(k, x, z);
+                k.part([x, (foot + y) * 0.5, z], [0.04, y - foot, 0.05], 0.01, Role::Dark, false);
+            }
+            for x in [half * 0.22, half * 0.62] {
+                k.spot([x, y + 0.075, z + 0.04], 0.062, 0.09, true);
+            }
+        }
+        4 => {
+            k.decal(Proj::Top, &rect(0.0, (front + back) * 0.5, half + 0.1, (front - back) * 0.5 + 0.02), Role::Carbon, 1);
+        }
+        _ => {}
+    }
+}
+
+/// The tailpipes of the exhaust option: a flared chrome tip, its dark bore.
+fn exhaust_parts(k: &mut Kit) {
+    for t in tailpipes(k.spec, &k.livery) {
+        let (tip, dir) = (Vec3::from(t.at), Vec3::from(t.dir));
+        k.rod((tip - dir * 0.16).to_array(), t.at, t.r * 0.92, t.r, 16, Role::Chrome, false, false);
+        k.rod((tip - dir * 0.006).to_array(), (tip - dir * 0.002).to_array(), t.r * 0.8, t.r * 0.8, 16, Role::Under, true, false);
+    }
 }
 
 impl Kit<'_> {
@@ -1504,8 +1999,17 @@ impl Kit<'_> {
     }
 }
 
-/// The wing and the body kit of the livery.
+/// The parts of the livery: bonnet, roof, exhaust, wing and body kit.
 fn fit_parts(k: &mut Kit) {
+    if !k.own_bonnet() {
+        bonnet_parts(k);
+    }
+    if !k.own_roof() && !k.interior {
+        roof_parts(k);
+    }
+    if !k.own_exhaust() {
+        exhaust_parts(k);
+    }
     let wing = k.livery.wing;
     if wing >= 2 {
         // on the boot lid, or off the back of the roof when the cabin runs to the tail
@@ -1582,14 +2086,28 @@ fn dedup(points: Vec<Vec3>) -> Vec<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cars::{specs, DESIGNS, RIM_STYLES};
+    use crate::cars::{specs, BONNETS, DESIGNS, RIM_STYLES, ROOFS, TAILS, TINTS};
 
     #[test]
     fn every_car_builds_in_every_livery() {
         for (k, spec) in specs().iter().enumerate() {
             for design in 0..DESIGNS.len() {
                 for interior in [false, true] {
-                    let livery = Livery { design, rims: design % RIM_STYLES.len(), number: 7 + design as u8, ..Livery::default() };
+                    let livery = Livery {
+                        design,
+                        rims: design % RIM_STYLES.len(),
+                        number: 7 + design as u8,
+                        bonnet: design % BONNETS.len(),
+                        roof: (design + 2) % ROOFS.len(),
+                        exhaust: design % EXHAUSTS.len(),
+                        rim_size: design % RIM_SIZES.len(),
+                        tint: design % TINTS.len(),
+                        tails: design % TAILS.len(),
+                        wing: design % 5,
+                        kit: design % 3,
+                        tyres: design % 4,
+                        ..Livery::default()
+                    };
                     let m = build_car(spec, k, &livery, interior, design % 2 == 1);
                     assert!(m.body.i.len() > 3000, "{} has too few triangles", spec.name);
                     assert!(m.body.v.iter().all(|v| v.pos.iter().chain(&v.normal).all(|c| c.is_finite())), "{}: bad vertex", spec.name);
@@ -1601,6 +2119,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_rim_style_builds_at_every_size() {
+        let spec = &specs()[0];
+        let pal = Palette::new(spec.model, 0, &Livery::default());
+        let mut counts = Vec::new();
+        for rims in 0..RIM_STYLES.len() {
+            for size in 0..RIM_SIZES.len() {
+                let style = RimStyle::new(spec.model, rims);
+                let mut mb = MeshBuilder::default();
+                build_wheel(&mut mb, &pal, spec.wheel_radius, spec.wheel_width, style, false, false, 1, rim_share(false, size));
+                assert!(mb.v.iter().all(|v| v.pos.iter().chain(&v.normal).all(|c| c.is_finite())), "rims {rims} size {size}");
+                // nothing sticks out past the tyre
+                let r = mb.v.iter().map(|v| v.pos[1].hypot(v.pos[2])).fold(0.0, f32::max);
+                assert!(r < spec.wheel_radius + 0.02, "rims {rims} size {size}: {r}");
+                counts.push(mb.i.len());
+            }
+        }
+        // the styles differ (the car's own is one of the others)
+        counts.sort();
+        counts.dedup();
+        assert!(counts.len() >= RIM_STYLES.len() - 1, "{counts:?}");
+    }
+
+    #[test]
+    fn tailpipes_follow_the_exhaust_option() {
+        for spec in specs().iter() {
+            let own = tailpipes(spec, &Livery::default());
+            assert_eq!(own.len(), spec.model.exhaust.len());
+            let counts: Vec<usize> = (0..EXHAUSTS.len()).map(|e| tailpipes(spec, &Livery { exhaust: e, ..Livery::default() }).len()).collect();
+            assert_eq!(&counts[1..], &[2, 4, 1, 2], "{}", spec.name);
+            for e in 1..EXHAUSTS.len() {
+                for t in tailpipes(spec, &Livery { exhaust: e, ..Livery::default() }) {
+                    // behind the car, or out of a sill pointing sideways
+                    let half = spec.model.half_width();
+                    assert!(t.at[2] < -1.5 || (t.dir[0].abs() > 0.9 && t.at[0].abs() > half * 0.8), "{} exhaust {e}: {:?}", spec.name, t);
+                    assert!(t.at[1] > 0.1 && t.at[1] < 0.8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_gradient_paints_from_body_to_second() {
+        let spec = &specs()[3];
+        let m = build_car(spec, 0, &Livery { design: 8, ..Livery::default() }, false, true);
+        let fades: Vec<(f32, u8)> = m.body.v.iter().filter(|v| v.mat[2] == PAINT_FADE).map(|v| (v.pos[2], v.color[0])).collect();
+        assert!(fades.len() > 500);
+        assert!(!m.body.v.iter().any(|v| v.mat[2] == PAINT_BODY), "the whole body fades");
+        let mean = |front: bool| {
+            let pick: Vec<f32> = fades.iter().filter(|(z, _)| if front { *z > 1.2 } else { *z < -1.2 }).map(|(_, k)| *k as f32).collect();
+            pick.iter().sum::<f32>() / pick.len().max(1) as f32
+        };
+        assert!(mean(true) < 60.0 && mean(false) > 190.0, "front {} back {}", mean(true), mean(false));
+    }
+
+    #[test]
+    fn colours_are_not_in_the_mesh() {
+        // two paints and two finishes build the same triangles: the shader colours them
+        let spec = &specs()[1];
+        let a = build_car(spec, 0, &Livery { body_rgb: crate::cars::pack_rgb((10, 200, 30)), finish: 2, ..Livery::default() }.shape(), false, true);
+        let b = build_car(spec, 0, &Livery { finish: 5, ..Livery::default() }.shape(), false, true);
+        assert_eq!(a.body.i.len(), b.body.i.len());
+        assert!(a.body.v.iter().zip(&b.body.v).all(|(p, q)| p.color == q.color && p.mat == q.mat));
     }
 
     /// Time to build each car (the garage rebuilds one at each change of look).

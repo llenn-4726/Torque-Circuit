@@ -6,9 +6,9 @@
 
 use crate::ai::{lap_time, road_grip, AiDriver, STYLES};
 use crate::audio::{Audio, Sfx};
-use crate::cars::{all_specs, build_tuned, fit_parts, CALIPERS, ENGINES, INTERIORS, KITS, TYRE_STYLES, WHEELS, WINGS, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, MAX_NUMBER, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
+use crate::cars::{all_specs, body_rgb, build_tuned, custom_rgb, fit_parts, hsv_rgb, measure, pack_rgb, rgb_hsv, Handling, Levels, Livery, Stats, BONNETS, CALIPERS, CAMBERS, CAR_COUNT, DESIGNS, ENGINES, EXHAUSTS, FINISHES, HEIGHTS, HEIGHT_EFFECTS, INTERIORS, KITS, LIGHTS, MAX_LEVEL, MAX_NUMBER, NEONS, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_SIZES, RIM_STYLES, ROOFS, TAILS, TINTS, TUNES, TUNE_EFFECTS, TYRE_STYLES, WHEELS, WINGS};
 use crate::stage::{medal, targets, MEDALS, PENALTY};
-use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
+use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, text_width, with_alpha, Batch, Billboards, Light};
 use crate::hud::{draw_stage_card, StageResult, ordinal, ordinal_place, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
 use crate::maps::{all_maps, MAP_COUNT, ROAD_COUNT};
@@ -18,13 +18,21 @@ use crate::profile::{clean_name, Profile, Score, LOADOUTS, RESOLUTIONS};
 use crate::race::{gear_and_rpm, race_prize, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceOptions, RaceSetup, WEATHERS};
 use crate::replay::{downloads_dir, import_from, list_replays, short_date, Ghost, ReplayEntry, ReplayFile, REPLAY_EXT};
 use crate::track::{track_key, Layout, Track};
-use crate::ui::{wrap, draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, speed_line, title, toast, Action, Menu, Row, ACCENT, DIM};
+use crate::ui::{wrap, draw_map_preview, draw_stats, draw_turntable, hint, scale, shade_left, speed_line, title, toast, Action, Menu, Row, View, ACCENT, DIM};
 use macroquad::prelude::*;
 use std::collections::{HashMap, HashSet};
 
 /// (name, AI skill, AI parts level, prize factor). Normal is about as fast as a
 /// good player in a stock car; Difficile needs upgrades (see balance_report in ai.rs).
 pub const DIFFICULTIES: [(&str, f32, usize, f32); 3] = [("Facile", 0.86, 0, 0.7), ("Normal", 0.93, 0, 1.0), ("Difficile", 0.985, 2, 1.4)];
+/// The engine's voice of car `car` (`audio::Audio::set_voice`): its own, or the swap's.
+fn voice_of(car: usize, livery: &Livery) -> u8 {
+    match livery.engine.min(ENGINES.len() - 1) {
+        0 => all_specs()[car].model.voice,
+        swap => swap as u8,
+    }
+}
+
 /// Windows asks before letting other computers reach a game that hosts.
 const WINDOWS_FIREWALL: &str = "Windows : autorisez le jeu dans le pare-feu, ou lancez autoriser-pare-feu.bat";
 pub const AI_NAMES: [&str; 5] = ["Marco", "Yuki", "Sofia", "Kofi", "Lena"];
@@ -60,6 +68,19 @@ pub const CHAMP_POINTS: [u32; 6] = [10, 8, 6, 5, 4, 3];
 pub const CHAMP_BONUS: [u32; 3] = [3000, 1500, 800];
 /// Replay speeds.
 const REPLAY_SPEEDS: [f32; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
+/// Tabs of the workshop, and the line under its title on each.
+const ATELIER_TABS: [&str; 7] = ["Peinture", "Décoration", "Carrosserie", "Roues", "Éclairage et vitres", "Intérieur", "Moteur"];
+const ATELIER_LINES: [&str; 7] = [
+    "Couleurs du nuancier ou les vôtres, et la finition de la peinture",
+    "Motifs dans la couleur secondaire, et le numéro de course",
+    "Capot, toit, aileron, kit, échappement et hauteur de caisse",
+    "Jantes, taille, couleur, carrossage, pneus et étriers",
+    "Phares, feux arrière, vitres et néons sous la caisse",
+    "Le volant et l'habitacle, vus du siège du pilote",
+    "Changer de moteur, et l'écouter avant d'acheter",
+];
+/// How long the engine plays in the workshop (s).
+const LISTEN: f32 = 4.2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Screen {
@@ -67,10 +88,8 @@ enum Screen {
     Solo,
     SoloOptions,
     Garage,
-    /// the car's looks: paints, design, rims, headlights
-    Paint,
-    /// wing, body kit, tyres, engine swap, callipers, steering wheel, interior
-    Parts,
+    /// the workshop: paints, designs, body parts, wheels, lights, interior, engine swaps
+    Atelier,
     Settings,
     Leaderboards,
     Multi,
@@ -176,7 +195,8 @@ impl SoloSetup {
 struct ChampRow {
     name: String,
     car: usize,
-    paint: usize,
+    /// body colour
+    color: (u8, u8, u8),
     points: u32,
     wins: usize,
     /// points scored in the last round
@@ -248,7 +268,8 @@ struct Reconnect {
 struct ResultRow {
     name: String,
     car: usize,
-    paint: usize,
+    /// body colour
+    color: (u8, u8, u8),
     time: Option<f32>,
     best: Option<f32>,
     mine: bool,
@@ -333,7 +354,18 @@ pub struct App {
     outcome: Option<Outcome>,
     lap_record: bool,
     message: (String, f32),
-    turn: f32,
+    /// the garage camera, and where it is going (None: round the car)
+    view: View,
+    view_target: Option<View>,
+    /// workshop: the tab, the screen it goes back to, the engine heard (s left)
+    atelier_tab: usize,
+    atelier_back: Screen,
+    listen: f32,
+    /// colours of one's own being edited, as hue, saturation, value (body,
+    /// second, rims): a grey keeps its hue
+    hsv: [(f32, f32, f32); 3],
+    /// a slider held left or right (s)
+    hold: f32,
     lan_ip: Option<String>,
     /// screenshot / demo mode: the AI drives the player's car
     pub autopilot: Option<AiDriver>,
@@ -439,7 +471,13 @@ impl App {
             outcome: None,
             lap_record: false,
             message: (String::new(), 99.0),
-            turn: 0.6,
+            view: View::ROUND,
+            view_target: None,
+            atelier_tab: 0,
+            atelier_back: Screen::Main,
+            listen: 0.0,
+            hsv: [(0.0, 0.0, 0.0); 3],
+            hold: 0.0,
             lan_ip: lan_ip(),
             autopilot: None,
             fixed_dt: None,
@@ -535,7 +573,16 @@ impl App {
         }
         self.reconnect_tick(dt);
         self.message.1 += dt;
-        self.turn += dt * 0.35;
+        // the garage camera glides to what the workshop shows, or turns round the car
+        let k = if self.autopilot.is_some() { 1.0 } else { 1.0 - (-dt * 3.5).exp() };
+        match self.view_target {
+            Some(to) => self.view.toward(&to, k),
+            None => {
+                let round = View { yaw: self.view.yaw + dt * 0.35, ..View::ROUND };
+                self.view.toward(&round, k);
+                self.view.yaw = round.yaw;
+            }
+        }
         if is_key_pressed(KeyCode::F11) {
             self.profile.settings.fullscreen = !self.profile.settings.fullscreen;
             self.apply_window();
@@ -556,14 +603,13 @@ impl App {
         match self.screen {
             Screen::Race => self.race_frame(dt, nav),
             Screen::Replay => self.replay_frame(dt, nav),
-            Screen::Garage | Screen::Paint | Screen::Parts => {
+            Screen::Garage | Screen::Atelier => {
                 let g = &self.profile.garage[self.garage_car];
-                let night = self.screen == Screen::Paint && self.paint_night;
-                draw_turntable(&mut self.batch, self.garage_car, g.color, &g.livery, self.turn, night);
+                let night = self.screen == Screen::Atelier && self.paint_night;
+                draw_turntable(&mut self.batch, self.garage_car, g.color, &g.livery, &self.view, night);
                 match self.screen {
                     Screen::Garage => self.garage(nav),
-                    Screen::Paint => self.paint_shop(nav),
-                    _ => self.parts_shop(nav),
+                    _ => self.atelier(nav, dt),
                 }
             }
             _ => {
@@ -586,7 +632,12 @@ impl App {
             }
         }
         if self.screen != Screen::Race {
-            self.audio.set_car(false, 0.0, 0.0, 0.0);
+            if self.listen > 0.0 && self.screen == Screen::Atelier {
+                self.engine_preview(dt);
+            } else {
+                self.listen = 0.0;
+                self.audio.set_car(false, 0.0, 0.0, 0.0);
+            }
             self.controls.set_rumble(0.0, 0.0);
         }
         // fade from black after a change of screen (not in the screenshot tour)
@@ -737,11 +788,12 @@ impl App {
         speed_line(64.0 * s, 228.0 * s, 300.0 * s, s);
         text("Rallye, circuit et spéciales · solo, IA et en ligne", 64.0 * s, 262.0 * s, 19.0 * s, DIM);
         self.money_corner();
-        const CARDS: [(&str, &str); 7] = [
+        const CARDS: [(&str, &str); 8] = [
             ("Solo", "Course, contre-la-montre, championnat, entraînement"),
             ("Spéciales", "Trois routes de A à B, seul contre le chrono"),
             ("Multijoueur", "En réseau local ou par IP, jusqu'à 6 joueurs"),
-            ("Garage", "Améliorations, pièces, intérieur et apparence"),
+            ("Garage", "Améliorations, réglages, voiture de course"),
+            ("Atelier", "Peinture, décos, carrosserie, jantes, néons, moteur"),
             ("Replays", "Les courses enregistrées : revoir, exporter"),
             ("Paramètres", "Graphismes, son, conduite, boîte, touches"),
             ("Quitter", ""),
@@ -764,8 +816,13 @@ impl App {
                     self.garage_cursor = self.profile.garage[self.garage_car].equipped;
                     self.go(Screen::Garage);
                 }
-                4 => self.open_replays(),
-                5 => {
+                4 => {
+                    self.garage_car = self.profile.car;
+                    self.garage_cursor = self.profile.garage[self.garage_car].equipped;
+                    self.open_atelier(Screen::Main);
+                }
+                5 => self.open_replays(),
+                6 => {
                     self.settings_page = 0;
                     self.go(Screen::Settings);
                 }
@@ -774,7 +831,7 @@ impl App {
         }
         // the car in use
         let car = &all_specs()[self.profile.car];
-        let (px, py, pw) = (60.0 * s, 740.0 * s, 470.0 * s);
+        let (px, py, pw) = (60.0 * s, 790.0 * s, 470.0 * s);
         panel(px, py, pw, 66.0 * s, 0.72);
         text("VOITURE", px + 18.0 * s, py + 24.0 * s, 14.0 * s, with_alpha(DIM, 0.8));
         text(&format!("{}  ·  {}", car.name, car.class), px + 18.0 * s, py + 50.0 * s, 21.0 * s, WHITE);
@@ -1077,6 +1134,7 @@ impl App {
         let car = self.garage_car;
         let spec = &all_specs()[car];
         title("Garage", "Améliorations, réglages enregistrés et apparence");
+        self.view_target = None;
         self.money_corner();
         text(spec.name, 60.0 * s, h - 150.0 * s, 44.0 * s, WHITE);
         text(spec.class, 60.0 * s, h - 118.0 * s, 22.0 * s, ACCENT);
@@ -1085,7 +1143,7 @@ impl App {
             text("✔ Voiture de course", 60.0 * s, h - 60.0 * s, 18.0 * s, Color::new(0.4, 1.0, 0.55, 1.0));
         }
 
-        // rows: 0 car, 1 loadout, 2 preparation, 3..=7 parts, 8 looks (paint shop), 9 test circuit, 10 choose, 11 back
+        // rows: 0 car, 1 loadout, 2 preparation, 3..=7 parts, 8 workshop, 9 test circuit, 10 choose, 11 back
         const PART0: usize = 3;
         let save = self.profile.garage[car].clone();
         let tune = save.tune();
@@ -1107,8 +1165,8 @@ impl App {
             };
             rows.push(Row::value(PART_NAMES[p], state));
         }
-        rows.push(Row::value("Apparence", format!("{} · {} ›", PAINT_NAMES[save.color], DESIGNS[save.livery.design])));
-        rows.push(Row::value("Pièces et intérieur", format!("{} · {} ›", WINGS[save.livery.wing], ENGINES[save.livery.engine].0)));
+        let colour = if custom_rgb(save.livery.body_rgb).is_some() { "Couleur perso" } else { PAINT_NAMES[save.color] };
+        rows.push(Row::value("Atelier", format!("{colour} · {} ›", DESIGNS[save.livery.design])));
         rows.push(Row::value("Circuit d'essai", all_maps()[self.garage_map].name));
         rows.push(Row::button(if self.profile.car == car { "Retour" } else { "Choisir cette voiture" }));
         rows.push(Row::button("Retour").disabled(self.profile.car == car));
@@ -1149,7 +1207,7 @@ impl App {
         } else if sel == 1 {
             "Chaque réglage garde ses pièces montées et sa préparation (ex. Route, Terre)."
         } else if sel == 8 {
-            "Entrée : peintures, décoration, jantes et phares"
+            "Entrée : peinture, décos, carrosserie, jantes, éclairage, intérieur et moteur"
         } else {
             ""
         };
@@ -1232,13 +1290,9 @@ impl App {
                     self.garage_cursor[p] = (self.garage_cursor[p] as i32 + d).clamp(0, MAX_LEVEL as i32) as usize;
                 }
             }
-            (8, Action::Activate) => self.go(Screen::Paint),
-            (9, Action::Activate) => {
-                self.parts_engine = self.profile.garage[car].livery.engine;
-                self.go(Screen::Parts);
-            }
-            (10, _) => self.garage_map = (self.garage_map as i32 + d).rem_euclid(MAP_COUNT as i32) as usize,
-            (11, Action::Activate) => {
+            (8, _) => self.open_atelier(Screen::Garage),
+            (9, _) => self.garage_map = (self.garage_map as i32 + d).rem_euclid(MAP_COUNT as i32) as usize,
+            (10, Action::Activate) => {
                 if self.profile.car == car {
                     self.save();
                     self.leave_garage();
@@ -1248,7 +1302,7 @@ impl App {
                     self.say(format!("{} sera votre voiture de course", spec.name));
                 }
             }
-            (12, Action::Activate) => {
+            (11, Action::Activate) => {
                 self.save();
                 self.leave_garage();
             }
@@ -1256,211 +1310,496 @@ impl App {
         }
     }
 
-    /// Parts: wing, body kit, tyre walls, engine swap (bought once per car),
-    /// callipers, steering wheel and interior.
-    fn parts_shop(&mut self, nav: Nav) {
+    /// Opens the workshop on the garage's car; Retour goes back to `back`.
+    fn open_atelier(&mut self, back: Screen) {
+        self.atelier_back = back;
+        self.parts_engine = self.profile.garage[self.garage_car].livery.engine;
+        self.paint_night = self.atelier_tab == 4;
+        self.go(Screen::Atelier);
+    }
+
+    fn leave_atelier(&mut self) {
+        self.save();
+        self.listen = 0.0;
+        self.view_target = None;
+        let back = self.atelier_back;
+        self.go(back);
+        if back == Screen::Garage {
+            self.menu.sel = 8;
+        }
+    }
+
+    /// The engine heard in the workshop: idle, a blip, a pull to the top of
+    /// the revs, then off the throttle back down.
+    fn engine_preview(&mut self, dt: f32) {
+        let t = LISTEN - self.listen;
+        self.listen = (self.listen - dt).max(0.0);
+        let (rpm, load) = if t < 0.7 {
+            (0.1, 0.05)
+        } else if t < 1.15 {
+            let u = (t - 0.7) / 0.45;
+            (0.1 + 0.5 * (u * std::f32::consts::PI).sin(), if u < 0.5 { 0.8 } else { 0.0 })
+        } else if t < 1.7 {
+            (0.1, 0.05)
+        } else if t < 3.4 {
+            (0.12 + 0.88 * ((t - 1.7) / 1.7).powf(1.25), 1.0)
+        } else {
+            (1.0 - 0.9 * ((t - 3.4) / 0.8).min(1.0).sqrt(), 0.0)
+        };
+        self.audio.set_car(self.listen > 0.0, rpm, load, 0.0);
+    }
+
+    /// Colour `k` of car `car` (0 body, 1 second, 2 rims) becomes a colour of one's own.
+    fn set_own(&mut self, car: usize, k: usize, (h, s, v): (f32, f32, f32)) {
+        self.hsv[k] = (h, s, v);
+        let c = pack_rgb(hsv_rgb(h, s, v));
+        let l = &mut self.profile.garage[car].livery;
+        match k {
+            0 => l.body_rgb = c,
+            1 => l.second_rgb = c,
+            _ => l.rim_rgb = c,
+        }
+    }
+
+    /// The workshop: every part of a car's look by tab, the camera framing
+    /// what the selected row changes, and the engine swaps with a listen.
+    fn atelier(&mut self, nav: Nav, dt: f32) {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum R {
+            Tab,
+            Car,
+            Body,
+            Finish,
+            Second,
+            /// hue, saturation, value of a colour of one's own (0 body, 1 second, 2 rims)
+            Hue(usize),
+            Sat(usize),
+            Val(usize),
+            Design,
+            Number,
+            Bonnet,
+            Roof,
+            Wing,
+            Kit,
+            Exhaust,
+            Height,
+            Rims,
+            RimSize,
+            RimColor,
+            Camber,
+            Tyres,
+            Calipers,
+            Lights,
+            Tails,
+            Tint,
+            Neon,
+            Wheel,
+            Interior,
+            Engine,
+            Listen,
+            Preview,
+            Reset,
+            Back,
+        }
         let s = scale();
         let (w, h) = (screen_width(), screen_height());
         let car = self.garage_car;
         let spec = &all_specs()[car];
-        title("Pièces et intérieur", "Aileron, carrosserie, pneus, moteur, freins, volant, intérieur : pour chaque voiture");
+        let tab = self.atelier_tab.min(ATELIER_TABS.len() - 1);
+        title("Atelier", ATELIER_LINES[tab]);
+        self.money_corner();
         text(spec.name, 60.0 * s, h - 150.0 * s, 44.0 * s, WHITE);
         text(spec.class, 60.0 * s, h - 118.0 * s, 22.0 * s, ACCENT);
         let g = self.profile.garage[car].clone();
-        let l = g.livery;
-        let shown = self.parts_engine.min(ENGINES.len() - 1);
+        let l = g.livery.sanitized();
+        // the three colours as shown, and as hue, saturation, value
+        let shown = crate::carmesh::paints(spec.model, g.color, &l);
+        let rgb = |c: Color| ((c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
+        let colours = [body_rgb(g.color, &l), rgb(shown.second), rgb(shown.rim)];
+        let own = [l.body_rgb, l.second_rgb, l.rim_rgb].map(|c| custom_rgb(c).is_some());
+        for k in 0..3 {
+            let (hh, ss, vv) = self.hsv[k];
+            if hsv_rgb(hh, ss, vv) != colours[k] {
+                self.hsv[k] = rgb_hsv(colours[k]);
+            }
+        }
+        let hsv = self.hsv;
+        let engine = self.parts_engine.min(ENGINES.len() - 1);
         let owned = |k: usize| k == 0 || g.engines & (1 << k) != 0;
-        let engine_state = if shown == l.engine {
-            format!("{} (monté)", ENGINES[shown].0)
-        } else if owned(shown) {
-            format!("{} : Entrée pour monter", ENGINES[shown].0)
-        } else {
-            format!("{} : {}", ENGINES[shown].0, fmt_money(ENGINES[shown].1))
+        let sliders = |rows: &mut Vec<(R, Row)>, k: usize| {
+            let (hh, ss, vv) = hsv[k];
+            rows.push((R::Hue(k), Row::value("      Teinte", format!("{hh:.0}°"))));
+            rows.push((R::Sat(k), Row::value("      Saturation", format!("{:.0} %", ss * 100.0))));
+            rows.push((R::Val(k), Row::value("      Luminosité", format!("{:.0} %", vv * 100.0))));
         };
-        let rows = vec![
-            Row::value("Voiture", spec.name),
-            Row::value("Aileron", WINGS[l.wing]),
-            Row::value("Carrosserie", KITS[l.kit]),
-            Row::value("Flancs des pneus", TYRE_STYLES[l.tyres]),
-            Row::value("Moteur", engine_state),
-            Row::value("Étriers de frein", CALIPERS[l.calipers].0),
-            Row::value("Volant", WHEELS[l.wheel]),
-            Row::value("Intérieur", INTERIORS[l.interior]),
-            Row::button("Retour"),
-        ];
+        let second_name = if own[1] { "Personnalisée" } else { l.secondary_name() };
+        let mut rows: Vec<(R, Row)> = vec![(R::Tab, Row::value("Catégorie", format!("{}  ({}/{})", ATELIER_TABS[tab], tab + 1, ATELIER_TABS.len()))), (R::Car, Row::value("Voiture", spec.name))];
+        match tab {
+            0 => {
+                rows.push((R::Body, Row::value("Couleur", if own[0] { "Personnalisée" } else { PAINT_NAMES[g.color] })));
+                if own[0] {
+                    sliders(&mut rows, 0);
+                }
+                rows.push((R::Finish, Row::value("Finition", FINISHES[l.finish].0)));
+                rows.push((R::Second, Row::value("Couleur secondaire", second_name)));
+                if own[1] {
+                    sliders(&mut rows, 1);
+                }
+            }
+            1 => {
+                rows.push((R::Design, Row::value("Décoration", DESIGNS[l.design])));
+                rows.push((R::Second, Row::value("Couleur secondaire", second_name)));
+                if own[1] {
+                    sliders(&mut rows, 1);
+                }
+                rows.push((R::Number, Row::value("Numéro", if l.number == 0 { "Aucun".to_string() } else { l.number.to_string() })));
+            }
+            2 => {
+                rows.push((R::Bonnet, Row::value("Capot", BONNETS[l.bonnet])));
+                rows.push((R::Roof, Row::value("Toit", ROOFS[l.roof])));
+                rows.push((R::Wing, Row::value("Aileron", WINGS[l.wing])));
+                rows.push((R::Kit, Row::value("Kit carrosserie", KITS[l.kit])));
+                rows.push((R::Exhaust, Row::value("Échappement", EXHAUSTS[l.exhaust])));
+                rows.push((R::Height, Row::value("Hauteur de caisse", HEIGHTS[l.height].0)));
+            }
+            3 => {
+                rows.push((R::Rims, Row::value("Jantes", RIM_STYLES[l.rims])));
+                rows.push((R::RimSize, Row::value("Taille des jantes", RIM_SIZES[l.rim_size].0)));
+                rows.push((R::RimColor, Row::value("Couleur des jantes", if own[2] { "Personnalisée" } else { RIM_COLORS[l.rim_color].0 })));
+                if own[2] {
+                    sliders(&mut rows, 2);
+                }
+                rows.push((R::Camber, Row::value("Carrossage", CAMBERS[l.camber].0)));
+                rows.push((R::Tyres, Row::value("Flancs des pneus", TYRE_STYLES[l.tyres])));
+                rows.push((R::Calipers, Row::value("Étriers de frein", CALIPERS[l.calipers].0)));
+            }
+            4 => {
+                rows.push((R::Lights, Row::value("Phares", LIGHTS[l.lights].0)));
+                rows.push((R::Tails, Row::value("Feux arrière", TAILS[l.tails])));
+                rows.push((R::Tint, Row::value("Vitres", TINTS[l.tint].0)));
+                rows.push((R::Neon, Row::value("Néons", NEONS[l.neon].0)));
+            }
+            5 => {
+                rows.push((R::Wheel, Row::value("Volant", WHEELS[l.wheel])));
+                rows.push((R::Interior, Row::value("Intérieur", INTERIORS[l.interior])));
+            }
+            _ => {
+                let state = if engine == l.engine {
+                    format!("{} (monté)", ENGINES[engine].0)
+                } else if owned(engine) {
+                    format!("{} : Entrée pour monter", ENGINES[engine].0)
+                } else {
+                    format!("{} : {}", ENGINES[engine].0, fmt_money(ENGINES[engine].1))
+                };
+                rows.push((R::Engine, Row::value("Moteur", state)));
+                rows.push((R::Listen, Row::button(if self.listen > 0.0 { "Écoute en cours…" } else { "Écouter le moteur" })));
+            }
+        }
+        rows.push((R::Preview, Row::value("Aperçu", if self.paint_night { "Nuit (phares allumés)" } else { "Jour" })));
+        rows.push((R::Reset, Row::button("Remettre d'origine")));
+        rows.push((R::Back, Row::button("Retour")));
+        let kinds: Vec<R> = rows.iter().map(|r| r.0).collect();
+        let list: Vec<Row> = rows.into_iter().map(|r| r.1).collect();
+
         let px = w - 660.0 * s;
+        let top = 150.0 * s;
         let row_h = 38.0 * s;
         let mut nav = nav;
-        let buy = nav.ok && self.menu.sel == 4;
+        let current = kinds[self.menu.sel.min(kinds.len() - 1)];
+        // holding left or right keeps a slider moving
+        let held = (is_key_down(KeyCode::Right) || is_key_down(KeyCode::D)) as i32 - (is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) || is_key_down(KeyCode::Q)) as i32;
+        if matches!(current, R::Hue(_) | R::Sat(_) | R::Val(_)) && held != 0 {
+            self.hold += dt;
+            if self.hold > 0.4 {
+                self.hold -= 0.05;
+                if held > 0 {
+                    nav.right = true;
+                } else {
+                    nav.left = true;
+                }
+            }
+        } else {
+            self.hold = 0.0;
+        }
+        let buy = nav.ok && current == R::Engine;
         if buy {
             nav.ok = false;
         }
+        // a click or a drag on a slider's bar sets it there
+        let (bar_x, bar_w) = (px + 214.0 * s, 230.0 * s);
+        let m = mouse_position();
+        let mut dragged: Option<(R, f32)> = None;
+        if is_mouse_button_down(MouseButton::Left) {
+            for (i, kind) in kinds.iter().enumerate() {
+                let ry = top + i as f32 * row_h;
+                if matches!(kind, R::Hue(_) | R::Sat(_) | R::Val(_)) && m.1 >= ry && m.1 < ry + row_h - 4.0 * s && m.0 >= bar_x - 8.0 * s && m.0 <= bar_x + bar_w + 8.0 * s {
+                    dragged = Some((*kind, ((m.0 - bar_x) / bar_w).clamp(0.0, 1.0)));
+                }
+            }
+        }
         self.menu.row = 38.0;
-        let action = self.menu.run(&rows, px, 150.0 * s, 620.0 * s, nav);
-        // what the selected part does
-        let note = match self.menu.sel {
-            1 => match l.wing {
+        let action = self.menu.run(&list, px, top, 620.0 * s, nav);
+        let current = kinds[self.menu.sel.min(kinds.len() - 1)];
+
+        // the sliders' bars, and a swatch by each colour
+        for (i, kind) in kinds.iter().enumerate() {
+            let ry = top + i as f32 * row_h;
+            let (k, part) = match kind {
+                R::Hue(k) => (*k, 0),
+                R::Sat(k) => (*k, 1),
+                R::Val(k) => (*k, 2),
+                R::Body | R::Second | R::RimColor => {
+                    // left of the value (and of its arrows when selected)
+                    let c = colours[match kind { R::Body => 0, R::Second => 1, _ => 2 }];
+                    let vw = list[i].value.as_deref().map_or(0.0, |v| text_width(v, 21.0 * s));
+                    let right = px + 620.0 * s + (row_h - 6.0 * s) * 0.28 * 0.3 - 18.0 * s;
+                    let (x, y) = (right - vw - 100.0 * s, ry + 7.0 * s);
+                    draw_rectangle(x - 2.0, y - 2.0, 30.0 * s + 4.0, row_h - 18.0 * s + 4.0, Color::new(1.0, 1.0, 1.0, 0.6));
+                    draw_rectangle(x, y, 30.0 * s, row_h - 18.0 * s, Color::from_rgba(c.0, c.1, c.2, 255));
+                    continue;
+                }
+                _ => continue,
+            };
+            let (hh, ss, vv) = hsv[k];
+            let stop = |t: f32| {
+                let c = match part {
+                    0 => hsv_rgb(t * 360.0, ss.max(0.4), vv.max(0.5)),
+                    1 => hsv_rgb(hh, t, vv.max(0.3)),
+                    _ => hsv_rgb(hh, ss, t),
+                };
+                Color::from_rgba(c.0, c.1, c.2, 255)
+            };
+            let y = ry + row_h * 0.5 - 7.0 * s;
+            let pieces = 12;
+            for j in 0..pieces {
+                let (t0, t1) = (j as f32 / pieces as f32, (j + 1) as f32 / pieces as f32);
+                crate::ui::skew_rect(bar_x + bar_w * t0, y, bar_w / pieces as f32 + 0.5, 8.0 * s, 0.0, stop(t0), stop(t1));
+            }
+            let at = match part {
+                0 => hh / 360.0,
+                1 => ss,
+                _ => vv,
+            };
+            let mx = bar_x + bar_w * at;
+            draw_rectangle(mx - 3.0 * s, y - 4.0 * s, 6.0 * s, 16.0 * s, Color::new(0.0, 0.0, 0.0, 0.7));
+            draw_rectangle(mx - 1.5 * s, y - 3.0 * s, 3.0 * s, 14.0 * s, WHITE);
+        }
+
+        // what the selected row does
+        let note: String = match current {
+            R::Tab => "Gauche / droite : changer de catégorie".into(),
+            R::Body | R::Second | R::RimColor => "Le nuancier, ou « Personnalisée » pour régler teinte, saturation et luminosité".into(),
+            R::Hue(_) | R::Sat(_) | R::Val(_) => "Gauche / droite (maintenir pour aller vite), ou cliquer sur la barre".into(),
+            R::Finish => match l.finish {
+                1 => "Métallisé : des paillettes qui accrochent la lumière",
+                2 => "Nacré : des reflets irisés vers les bords",
+                3 => "Caméléon : la couleur secondaire apparaît sous les angles rasants",
+                4 => "Satiné : un brillant doux",
+                5 => "Mat : presque aucun reflet",
+                6 => "Chromé : un miroir",
+                _ => "Brillant : un vernis classique",
+            }
+            .into(),
+            R::Design => "Les motifs prennent la couleur secondaire".into(),
+            R::Wing => match l.wing {
                 0 => "L'aileron de série de la voiture (ou aucun)",
                 1 => "Rien sur le coffre : le plus léger dans l'air",
                 2 => "+ un peu d'appui à haute vitesse   ·   à peine plus de traînée",
                 3 => "+ beaucoup d'appui sur l'arrière en courbe rapide   ·   - vitesse de pointe",
                 _ => "+ bon appui, bien sur la terre   ·   - un peu de vitesse de pointe",
-            },
-            2 => "Jupes, lame et diffuseur, ou extensions d'ailes boulonnées : pour le style",
-            4 => ENGINES[shown].2,
-            6 | 7 => "Visible en vue cockpit",
-            _ => "Gauche / droite pour changer",
+            }
+            .into(),
+            R::Kit => "Jupes, lame et diffuseur, ou extensions d'ailes boulonnées : pour le style".into(),
+            R::Exhaust => "Change aussi d'où sortent la fumée et les flammes".into(),
+            R::Height => HEIGHT_EFFECTS[l.height].into(),
+            R::Bonnet | R::Roof | R::Camber | R::RimSize | R::Tyres | R::Calipers | R::Rims => "Pour le style : aucun effet sur la conduite".into(),
+            R::Neon => "Une lueur sous la caisse, bien plus visible de nuit".into(),
+            R::Wheel | R::Interior => "Vu du siège du pilote, comme en vue cockpit".into(),
+            R::Engine | R::Listen => ENGINES[engine].2.into(),
+            R::Preview => "La voiture de jour, ou de nuit phares allumés".into(),
+            R::Reset => format!("Remet d'origine ce qui se règle dans « {} »", ATELIER_TABS[tab]),
+            _ => "Gauche / droite pour changer".into(),
         };
-        // the note, one line per "·" part, wrapped to the room left on the screen
-        let ny = 150.0 * s + rows.len() as f32 * row_h + 16.0 * s;
+        let ny = top + list.len() as f32 * row_h + 16.0 * s;
         let nw = (screen_width() - px - 24.0 * s).min(620.0 * s);
         let lines: Vec<String> = note.split('·').flat_map(|part| wrap(part.trim(), 17.0 * s, nw - 40.0 * s)).collect();
         panel(px, ny, nw, (22.0 + 24.0 * lines.len() as f32) * s, 0.7);
         for (k, line) in lines.iter().enumerate() {
             text(line, px + 20.0 * s, ny + (34.0 + 24.0 * k as f32) * s, 17.0 * s, if line.starts_with('-') { Color::new(1.0, 0.6, 0.5, 1.0) } else { DIM });
         }
-        hint("Gauche / droite : changer   ·   Moteur : Entrée pour acheter ou monter   ·   Échap : retour au garage");
+        hint("Haut / bas : choisir   ·   Gauche / droite : changer   ·   Entrée : valider   ·   Échap : retour");
+
+        // the camera frames what the row changes (or turns round the car)
+        let (ht, wr, zf, zr) = (spec.half_track, spec.wheel_radius, spec.base.cg_front, -spec.base.cg_rear);
+        let at = |yaw: f32, dist: f32, height: f32, look: Vec3| Some(View { yaw, dist, height, look, seat: false });
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        self.view_target = match current {
+            R::Bonnet => at(0.5, 6.2, 3.6, vec3(0.0, 0.8, zf * 0.7)),
+            R::Roof => at(1.0, 7.0, 4.4, vec3(0.0, 1.1, -0.3)),
+            R::Wing => at(2.55, 7.0, 3.0, vec3(0.0, 0.9, zr - 0.3)),
+            R::Exhaust => at(2.75, 6.0, 1.1, vec3(0.0, 0.45, zr - 0.5)),
+            R::Kit | R::Height => at(half_pi + 0.12, 7.4, 1.0, vec3(0.0, 0.55, 0.0)),
+            R::Rims | R::RimSize | R::RimColor | R::Hue(2) | R::Sat(2) | R::Val(2) | R::Camber | R::Tyres | R::Calipers => at(1.2, 4.2, 0.75, vec3(ht, wr, zf)),
+            R::Lights => at(0.32, 6.6, 1.1, vec3(0.0, 0.6, zf + 0.5)),
+            R::Tails => at(std::f32::consts::PI - 0.4, 6.6, 1.2, vec3(0.0, 0.7, zr - 0.5)),
+            R::Tint => at(0.95, 6.2, 1.9, vec3(0.0, 1.0, -0.2)),
+            R::Neon => at(0.7, 7.6, 1.5, vec3(0.0, 0.3, 0.0)),
+            R::Wheel | R::Interior => Some(View { yaw: -0.3, seat: true, ..View::ROUND }),
+            R::Engine | R::Listen => at(2.6, 7.2, 1.7, vec3(0.0, 0.6, zr * 0.6)),
+            _ => None,
+        };
 
         if buy {
-            let price = ENGINES[shown].1;
-            if shown == l.engine {
+            let price = ENGINES[engine].1;
+            if engine == l.engine {
                 return;
             }
-            if !owned(shown) {
+            if !owned(engine) {
                 if self.profile.money < price {
                     self.say(format!("Il manque {}", fmt_money(price - self.profile.money)));
                     return;
                 }
                 self.profile.money -= price;
-                self.profile.garage[car].engines |= 1 << shown;
+                self.profile.garage[car].engines |= 1 << engine;
                 self.audio.play(Sfx::Cash);
             }
-            self.profile.garage[car].livery.engine = shown;
-            self.say(format!("{} monté", ENGINES[shown].0));
+            self.profile.garage[car].livery.engine = engine;
+            self.say(format!("{} monté", ENGINES[engine].0));
             self.save();
+            return;
+        }
+        if let Some((kind, t)) = dragged {
+            let (k, part) = match kind {
+                R::Hue(k) => (k, 0),
+                R::Sat(k) => (k, 1),
+                R::Val(k) => (k, 2),
+                _ => return,
+            };
+            let (mut hh, mut ss, mut vv) = hsv[k];
+            match part {
+                0 => hh = t * 359.9,
+                1 => ss = t,
+                _ => vv = t,
+            }
+            self.set_own(car, k, (hh, ss, vv));
+            // saved when leaving the workshop
             return;
         }
         let Some((i, a)) = action else {
             return;
         };
+        let kind = kinds[i];
         let d = if let Action::Adjust(d) = a { d } else { 0 };
         let step = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
-        let lv = &mut self.profile.garage[car].livery;
-        match (i, a) {
-            (_, Action::Back) | (8, Action::Activate) => {
-                self.save();
-                self.go(Screen::Garage);
-                self.menu.sel = 9;
+        match (kind, a) {
+            (_, Action::Back) | (R::Back, Action::Activate) => {
+                self.leave_atelier();
                 return;
             }
-            (0, _) => {
+            (R::Tab, _) => {
+                self.atelier_tab = step(tab, ATELIER_TABS.len());
+                self.paint_night = self.atelier_tab == 4;
+                return;
+            }
+            (R::Car, _) => {
                 self.garage_car = step(car, CAR_COUNT);
                 self.garage_cursor = self.profile.garage[self.garage_car].equipped;
                 self.parts_engine = self.profile.garage[self.garage_car].livery.engine;
                 return;
             }
-            (1, _) => lv.wing = step(lv.wing, WINGS.len()),
-            (2, _) => lv.kit = step(lv.kit, KITS.len()),
-            (3, _) => lv.tyres = step(lv.tyres, TYRE_STYLES.len()),
-            (4, Action::Adjust(_)) => {
-                self.parts_engine = step(shown, ENGINES.len());
+            (R::Engine, Action::Adjust(_)) => {
+                self.parts_engine = step(engine, ENGINES.len());
                 return;
             }
-            (5, _) => lv.calipers = step(lv.calipers, CALIPERS.len()),
-            (6, _) => lv.wheel = step(lv.wheel, WHEELS.len()),
-            (7, _) => lv.interior = step(lv.interior, INTERIORS.len()),
-            _ => return,
-        }
-        self.save();
-    }
-
-    /// Buys or fits the level under the cursor of part `p` (in the active loadout).
-    /// The paint shop: main and secondary paint, design, rims, rim colour, headlights.
-    fn paint_shop(&mut self, nav: Nav) {
-        let s = scale();
-        let (w, h) = (screen_width(), screen_height());
-        let car = self.garage_car;
-        let spec = &all_specs()[car];
-        title("Apparence", "Peintures, décoration, jantes et phares : enregistrés pour chaque voiture");
-        text(spec.name, 60.0 * s, h - 150.0 * s, 44.0 * s, WHITE);
-        text(spec.class, 60.0 * s, h - 118.0 * s, 22.0 * s, ACCENT);
-        let g = self.profile.garage[car].clone();
-        let l = g.livery;
-        let rows = vec![
-            Row::value("Voiture", spec.name),
-            Row::value("Peinture principale", PAINT_NAMES[g.color]),
-            Row::value("Peinture secondaire", l.secondary_name()),
-            Row::value("Décoration", DESIGNS[l.design]),
-            Row::value("Jantes", RIM_STYLES[l.rims]),
-            Row::value("Couleur des jantes", RIM_COLORS[l.rim_color].0),
-            Row::value("Phares", LIGHTS[l.lights].0),
-            Row::value("Numéro", if l.number == 0 { "Aucun".to_string() } else { l.number.to_string() }),
-            Row::value("Aperçu", if self.paint_night { "Nuit (phares allumés)" } else { "Jour" }),
-            Row::button("Couleurs d'origine"),
-            Row::button("Retour"),
-        ];
-        let px = w - 660.0 * s;
-        let row_h = 38.0 * s;
-        self.menu.row = 38.0;
-        let action = self.menu.run(&rows, px, 150.0 * s, 620.0 * s, nav);
-        // swatches under the paint rows: the main paint, then "auto" and the paints for the secondary
-        let sy = 150.0 * s + rows.len() as f32 * row_h + 16.0 * s;
-        panel(px, sy, 620.0 * s, 104.0 * s, 0.7);
-        for (line, (label, current, offset)) in [("Principale", g.color, 0usize), ("Secondaire", l.paint2, 1)].into_iter().enumerate() {
-            let y = sy + 14.0 * s + line as f32 * 44.0 * s;
-            text(label, px + 20.0 * s, y + 22.0 * s, 17.0 * s, DIM);
-            let count = PAINTS.len() + offset;
-            for k in 0..count {
-                let x = px + 150.0 * s + k as f32 * 38.0 * s;
-                let c = if offset == 1 && k == 0 {
-                    Color::new(0.5, 0.5, 0.5, 1.0)
-                } else {
-                    let (r, g, b) = PAINTS[k - offset];
-                    Color::from_rgba(r, g, b, 255)
-                };
-                if k == current {
-                    draw_rectangle(x - 3.0, y - 3.0, 32.0 * s + 6.0, 30.0 * s + 6.0, WHITE);
-                }
-                draw_rectangle(x, y, 32.0 * s, 30.0 * s, c);
-                if offset == 1 && k == 0 {
-                    text_center("A", x + 16.0 * s, y + 22.0 * s, 16.0 * s, WHITE);
-                }
-            }
-        }
-        hint("Gauche / droite : changer   ·   Échap : retour au garage");
-
-        let Some((i, a)) = action else {
-            return;
-        };
-        let d = if let Action::Adjust(d) = a { d } else { 0 };
-        let step = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
-        let g = &mut self.profile.garage[car];
-        match (i, a) {
-            (_, Action::Back) | (10, Action::Activate) => {
-                self.save();
-                self.go(Screen::Garage);
-                self.menu.sel = 8;
+            (R::Listen, Action::Activate) => {
+                self.audio.set_voice(voice_of(car, &Livery { engine, ..l }));
+                self.listen = LISTEN;
                 return;
             }
-            (0, _) => {
-                self.garage_car = step(car, CAR_COUNT);
-                self.garage_cursor = self.profile.garage[self.garage_car].equipped;
-                return;
-            }
-            (1, _) => g.color = step(g.color, PAINTS.len()),
-            (2, _) => g.livery.paint2 = step(g.livery.paint2, PAINTS.len() + 1),
-            (3, _) => g.livery.design = step(g.livery.design, DESIGNS.len()),
-            (4, _) => g.livery.rims = step(g.livery.rims, RIM_STYLES.len()),
-            (5, _) => g.livery.rim_color = step(g.livery.rim_color, RIM_COLORS.len()),
-            (6, _) => g.livery.lights = step(g.livery.lights, LIGHTS.len()),
-            (7, Action::Adjust(_)) => g.livery.number = step(g.livery.number as usize, MAX_NUMBER as usize + 1) as u8,
-            (8, _) => {
+            (R::Preview, _) => {
                 self.paint_night = !self.paint_night;
                 return;
             }
-            (9, Action::Activate) => {
-                g.color = spec.default_paint;
-                g.livery = Livery { number: g.livery.number, ..Livery::default() };
+            (R::Hue(k) | R::Sat(k) | R::Val(k), Action::Adjust(_)) => {
+                let (mut hh, mut ss, mut vv) = hsv[k];
+                match kind {
+                    R::Hue(_) => hh = (hh + d as f32 * 6.0).rem_euclid(360.0),
+                    R::Sat(_) => ss = (ss + d as f32 * 0.04).clamp(0.0, 1.0),
+                    _ => vv = (vv + d as f32 * 0.04).clamp(0.0, 1.0),
+                }
+                self.set_own(car, k, (hh, ss, vv));
+                self.save();
+                return;
+            }
+            _ => {}
+        }
+        let g = &mut self.profile.garage[car];
+        match (kind, a) {
+            (R::Body, _) => {
+                // the paints, then a colour of one's own starting from the one shown
+                match step(if own[0] { PAINTS.len() } else { g.color }, PAINTS.len() + 1) {
+                    n if n == PAINTS.len() => g.livery.body_rgb = pack_rgb(colours[0]),
+                    n => {
+                        g.livery.body_rgb = 0;
+                        g.color = n;
+                    }
+                }
+            }
+            (R::Finish, _) => g.livery.finish = step(l.finish, FINISHES.len()),
+            (R::Second, _) => {
+                // the contrasting shade, the paints, then one's own
+                match step(if own[1] { PAINTS.len() + 1 } else { l.paint2 }, PAINTS.len() + 2) {
+                    n if n == PAINTS.len() + 1 => g.livery.second_rgb = pack_rgb(colours[1]),
+                    n => {
+                        g.livery.second_rgb = 0;
+                        g.livery.paint2 = n;
+                    }
+                }
+            }
+            (R::RimColor, _) => match step(if own[2] { RIM_COLORS.len() } else { l.rim_color }, RIM_COLORS.len() + 1) {
+                n if n == RIM_COLORS.len() => g.livery.rim_rgb = pack_rgb(colours[2]),
+                n => {
+                    g.livery.rim_rgb = 0;
+                    g.livery.rim_color = n;
+                }
+            },
+            (R::Design, _) => g.livery.design = step(l.design, DESIGNS.len()),
+            (R::Number, Action::Adjust(_)) => g.livery.number = step(l.number as usize, MAX_NUMBER as usize + 1) as u8,
+            (R::Bonnet, _) => g.livery.bonnet = step(l.bonnet, BONNETS.len()),
+            (R::Roof, _) => g.livery.roof = step(l.roof, ROOFS.len()),
+            (R::Wing, _) => g.livery.wing = step(l.wing, WINGS.len()),
+            (R::Kit, _) => g.livery.kit = step(l.kit, KITS.len()),
+            (R::Exhaust, _) => g.livery.exhaust = step(l.exhaust, EXHAUSTS.len()),
+            (R::Height, _) => g.livery.height = step(l.height, HEIGHTS.len()),
+            (R::Rims, _) => g.livery.rims = step(l.rims, RIM_STYLES.len()),
+            (R::RimSize, _) => g.livery.rim_size = step(l.rim_size, RIM_SIZES.len()),
+            (R::Camber, _) => g.livery.camber = step(l.camber, CAMBERS.len()),
+            (R::Tyres, _) => g.livery.tyres = step(l.tyres, TYRE_STYLES.len()),
+            (R::Calipers, _) => g.livery.calipers = step(l.calipers, CALIPERS.len()),
+            (R::Lights, _) => g.livery.lights = step(l.lights, LIGHTS.len()),
+            (R::Tails, _) => g.livery.tails = step(l.tails, TAILS.len()),
+            (R::Tint, _) => g.livery.tint = step(l.tint, TINTS.len()),
+            (R::Neon, _) => g.livery.neon = step(l.neon, NEONS.len()),
+            (R::Wheel, _) => g.livery.wheel = step(l.wheel, WHEELS.len()),
+            (R::Interior, _) => g.livery.interior = step(l.interior, INTERIORS.len()),
+            (R::Reset, Action::Activate) => {
+                let o = &mut g.livery;
+                match tab {
+                    0 => {
+                        (o.body_rgb, o.finish, o.paint2, o.second_rgb) = (0, 0, 0, 0);
+                        g.color = spec.default_paint;
+                    }
+                    1 => (o.design, o.paint2, o.second_rgb) = (0, 0, 0),
+                    2 => (o.bonnet, o.roof, o.wing, o.kit, o.exhaust, o.height) = (0, 0, 0, 0, 0, 0),
+                    3 => (o.rims, o.rim_size, o.rim_color, o.rim_rgb, o.camber, o.tyres, o.calipers) = (0, 0, 0, 0, 0, 0, 0),
+                    4 => (o.lights, o.tails, o.tint, o.neon) = (0, 0, 0, 0),
+                    5 => (o.wheel, o.interior) = (0, 0),
+                    _ => {
+                        o.engine = 0;
+                        self.parts_engine = 0;
+                    }
+                }
+                self.say(format!("{} : d'origine", ATELIER_TABS[tab]));
             }
             _ => return,
         }
@@ -1473,6 +1812,7 @@ impl App {
         self.go(to);
     }
 
+    /// Buys or fits the level under the cursor of part `p` (in the active loadout).
     fn apply_part(&mut self, p: usize) {
         let car = self.garage_car;
         let c = self.garage_cursor[p];
@@ -1934,7 +2274,7 @@ impl App {
         text(&format!("Joueurs ({}/6)", self.lobby_players.len()), 80.0 * s, top + 30.0 * s, 20.0 * s, ACCENT);
         for (k, p) in self.lobby_players.iter().enumerate() {
             let y = top + 64.0 * s + k as f32 * 34.0 * s;
-            let (r, g, b) = PAINTS[p.color % PAINTS.len()];
+            let (r, g, b) = body_rgb(p.color % PAINTS.len(), &p.livery);
             draw_rectangle(80.0 * s, y - 16.0 * s, 8.0 * s, 20.0 * s, Color::from_rgba(r, g, b, 255));
             let me = self.net.as_ref().and_then(|n| n.my_id()) == Some(p.id);
             text(&format!("{}{}", p.name, if p.id == 0 { "  (hôte)" } else { "" }), 100.0 * s, y, 19.0 * s, if me { WHITE } else { DIM });
@@ -2242,7 +2582,7 @@ impl App {
     fn start_championship(&mut self) {
         let mut entrants = self.opponents(self.solo.opponents, self.solo.difficulty);
         entrants.push(self.me(Driver::Player));
-        let table = entrants.iter().map(|e| ChampRow { name: e.name.clone(), car: e.car, paint: e.paint, points: 0, wins: 0, last: 0, mine: e.driver == Driver::Player }).collect();
+        let table = entrants.iter().map(|e| ChampRow { name: e.name.clone(), car: e.car, color: body_rgb(e.paint, &e.livery), points: 0, wins: 0, last: 0, mine: e.driver == Driver::Player }).collect();
         let mut opts = self.solo.opts();
         opts.minutes = 0;
         self.champ = Some(Championship { rounds: champ_rounds(self.solo.rounds, self.solo.layout()), round: 0, table, entrants, difficulty: self.solo.difficulty, laps: self.solo.laps(), opts, live: false });
@@ -2258,12 +2598,16 @@ impl App {
         }
         let (map, layout) = c.rounds[c.round];
         c.live = true;
-        // the player may have changed the car's parts in the garage between rounds
+        // the player may have changed the car's parts and looks between rounds
         let mut entrants = c.entrants.clone();
         if let Some(e) = entrants.iter_mut().find(|e| e.driver == Driver::Player) {
             e.levels = me.levels;
             e.tune = me.tune;
             e.paint = me.paint;
+            e.livery = me.livery;
+        }
+        if let Some(row) = c.table.iter_mut().find(|r| r.mine) {
+            row.color = body_rgb(me.paint, &me.livery);
         }
         let opts = RaceOptions { layout, ..c.opts };
         let laps = c.laps;
@@ -2428,9 +2772,7 @@ impl App {
             let skid = if e.off_road || race.world.map.road.loose > 0.5 { skid * 0.3 } else { skid };
             let idle = if race.started() { rpm } else { 0.15 + e.input.throttle * 0.3 };
             self.audio.set_car(!self.paused || online, idle, if race.started() { e.input.throttle } else { 0.2 }, skid);
-            // the engine's voice: the car's own, or the swap's
-            let swap = e.setup.livery.engine.min(ENGINES.len() - 1);
-            self.audio.set_voice(if swap == 0 { all_specs()[e.setup.car].model.voice } else { swap as u8 });
+            self.audio.set_voice(voice_of(e.setup.car, &e.setup.livery));
             self.knock = (self.knock - dt * 2.5).max(0.0);
             let k = self.profile.settings.rumble;
             if self.paused || self.autopilot.is_some() || k <= 0.0 {
@@ -2665,7 +3007,7 @@ impl App {
             .iter()
             .map(|&i| {
                 let e = &race.entrants[i];
-                ResultRow { name: e.setup.name.clone(), car: e.setup.car, paint: e.setup.paint, time: e.finish_time.filter(|t| *t < f32::MAX), best: e.best_lap, mine: i == me }
+                ResultRow { name: e.setup.name.clone(), car: e.setup.car, color: body_rgb(e.setup.paint, &e.setup.livery), time: e.finish_time.filter(|t| *t < f32::MAX), best: e.best_lap, mine: i == me }
             })
             .collect();
         let stage = (race.mode == Mode::Stage).then(|| {
@@ -2722,7 +3064,7 @@ impl App {
             if r.mine {
                 draw_rectangle(x, y - 26.0 * s, w, 36.0 * s, with_alpha(ACCENT, 0.25));
             }
-            let (pr, pg, pb) = PAINTS[r.paint % PAINTS.len()];
+            let (pr, pg, pb) = r.color;
             draw_rectangle(x + 64.0 * s, y - 18.0 * s, 8.0 * s, 22.0 * s, Color::from_rgba(pr, pg, pb, 255));
             text(&ordinal(k + 1), x + 20.0 * s, y, 20.0 * s, if k == 0 { Color::new(1.0, 0.82, 0.25, 1.0) } else { WHITE });
             text(&r.name, x + 90.0 * s, y, 20.0 * s, WHITE);
@@ -2954,7 +3296,7 @@ impl App {
             if r.mine {
                 draw_rectangle(x, y - 26.0 * s, w, 36.0 * s, with_alpha(ACCENT, 0.25));
             }
-            let (pr, pg, pb) = PAINTS[r.paint % PAINTS.len()];
+            let (pr, pg, pb) = r.color;
             draw_rectangle(x + 64.0 * s, y - 18.0 * s, 8.0 * s, 22.0 * s, Color::from_rgba(pr, pg, pb, 255));
             text(&ordinal(k + 1), x + 20.0 * s, y, 20.0 * s, if k == 0 { Color::new(1.0, 0.82, 0.25, 1.0) } else { WHITE });
             text(&r.name, x + 90.0 * s, y, 20.0 * s, WHITE);
@@ -3054,7 +3396,7 @@ impl App {
         let (w, h) = (screen_width(), screen_height());
         panel(20.0 * s, h - 120.0 * s, w - 40.0 * s, 100.0 * s, 0.7);
         let e = &race.entrants[race.replay_focus.min(n - 1)];
-        let (pr, pg, pb) = PAINTS[e.setup.paint % PAINTS.len()];
+        let (pr, pg, pb) = body_rgb(e.setup.paint, &e.setup.livery);
         draw_rectangle(40.0 * s, h - 104.0 * s, 8.0 * s, 26.0 * s, Color::from_rgba(pr, pg, pb, 255));
         text(&format!("REPLAY · {} · {}", e.setup.name, all_specs()[e.setup.car].name), 58.0 * s, h - 84.0 * s, 24.0 * s, WHITE);
         let state = if self.replay_paused { "pause".to_string() } else { format!("×{}", REPLAY_SPEEDS[self.replay_speed]) };
@@ -3115,41 +3457,75 @@ impl App {
                 None
             }
             160 => Some("garage"),
+            // the workshop, one tab after the other: the camera frames the row chosen
             161 => {
-                // the paint shop: a rally car in a two-colour livery, gravel wheels, yellow lamps
+                // a colour of one's own in a colour-shifting finish
                 self.garage_car = 3;
-                self.profile.garage[3].livery = Livery { paint2: 7, design: 4, rims: 3, rim_color: 4, lights: 2, number: 5, wing: 4, kit: 2, calipers: 2, ..Livery::default() };
-                self.go(Screen::Paint);
+                self.profile.garage[3].livery = Livery { body_rgb: pack_rgb(hsv_rgb(205.0, 0.85, 0.75)), second_rgb: pack_rgb(hsv_rgb(290.0, 0.7, 0.8)), finish: 3, design: 7, rims: 5, number: 5, wing: 4, kit: 2, ..Livery::default() };
+                self.atelier_tab = 0;
+                self.open_atelier(Screen::Garage);
                 self.menu.sel = 3;
                 None
             }
-            164 => Some("paint"),
-            165 => {
+            163 => Some("atelier-peinture"),
+            164 => {
                 self.garage_car = 4;
-                self.profile.garage[4].livery = Livery { paint2: 2, design: 2, rims: 1, rim_color: 3, lights: 1, number: 0, wing: 3, kit: 1, tyres: 1, ..Livery::default() };
+                self.profile.garage[4].livery = Livery { paint2: 3, design: 5, rims: 1, rim_color: 3, number: 0, wing: 3, kit: 1, tyres: 1, bonnet: 1, ..Livery::default() };
+                self.atelier_tab = 1;
+                self.open_atelier(Screen::Garage);
+                self.menu.sel = 2;
                 None
             }
-            167 => Some("paint-aster"),
-            168 => {
+            166 => Some("atelier-deco"),
+            167 => {
                 self.garage_car = 5;
-                self.paint_night = true;
-                self.profile.garage[5].livery = Livery { paint2: 8, design: 3, rims: 2, rim_color: 1, lights: 2, number: 16, kit: 2, tyres: 2, interior: 2, wheel: 2, ..Livery::default() };
+                self.profile.garage[5].livery = Livery { paint2: 8, design: 8, rims: 2, number: 16, bonnet: 3, roof: 1, exhaust: 3, kit: 2, finish: 1, ..Livery::default() };
+                self.atelier_tab = 2;
+                self.open_atelier(Screen::Garage);
+                self.menu.sel = 2;
                 None
             }
-            169 => {
-                self.paint_night = false;
-                Some("paint-kestrel")
-            }
+            169 => Some("atelier-carrosserie"),
             170 => {
-                // the parts: the Aster with a GT wing and the sport kit, looking at the engine swaps
-                self.garage_car = 4;
-                self.parts_engine = 3;
-                self.go(Screen::Parts);
-                self.menu.sel = 4;
+                self.garage_car = 0;
+                self.profile.garage[0].livery = Livery { rims: 6, rim_size: 2, camber: 2, height: 2, rim_rgb: pack_rgb((214, 170, 60)), calipers: 3, design: 9, paint2: 7, number: 7, ..Livery::default() };
+                self.atelier_tab = 3;
+                self.open_atelier(Screen::Garage);
+                self.menu.sel = 2;
                 None
             }
-            172 => Some("parts"),
+            172 => Some("atelier-roues"),
             173 => {
+                self.garage_car = 1;
+                self.profile.garage[1].livery = Livery { neon: 4, tint: 2, lights: 1, tails: 1, design: 6, finish: 5, rims: 4, rim_size: 1, ..Livery::default() };
+                self.atelier_tab = 4;
+                self.open_atelier(Screen::Garage);
+                self.menu.sel = 5;
+                None
+            }
+            175 => Some("atelier-eclairage"),
+            176 => {
+                self.garage_car = 5;
+                self.profile.garage[5].livery.interior = 2;
+                self.profile.garage[5].livery.wheel = 2;
+                self.atelier_tab = 5;
+                self.open_atelier(Screen::Garage);
+                self.menu.sel = 3;
+                None
+            }
+            178 => Some("atelier-interieur"),
+            179 => {
+                self.garage_car = 2;
+                self.profile.garage[2].livery = Livery { exhaust: 4, roof: 3, bonnet: 2, design: 9, paint2: 2, ..Livery::default() };
+                self.atelier_tab = 6;
+                self.open_atelier(Screen::Garage);
+                self.parts_engine = 3;
+                self.menu.sel = 2;
+                None
+            }
+            181 => Some("atelier-moteur"),
+            183 => {
+                self.atelier_tab = 0;
                 self.go(Screen::Solo);
                 self.solo.map = 1;
                 self.solo.trace = 3;
