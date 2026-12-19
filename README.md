@@ -33,8 +33,8 @@ cd rust && cargo run --release
 
 ### What is in the game
 
-- **Main menu** over a live demo race (it changes circuit every 80 s): a column of cards (Solo, Drift, Multijoueur,
-  Garage, Replays, Paramètres) with the car in use and the drift records below; menus use leaning rows with a gliding
+- **Main menu** over a live demo race (it changes circuit every 80 s): a column of cards (Solo, Spéciales, Multijoueur,
+  Garage, Replays, Paramètres) with the car in use below; menus use leaning rows with a gliding
   highlight, and the help line shows each key in a chip.
 - **Solo**, five modes:
   - *Course contre l'IA*: 1–5 AI drivers, 1–10 laps or a timed race (5, 10 or 15 min: the race ends when the
@@ -47,12 +47,14 @@ cd rust && cargo run --release
   - *Championnat*: 5 rounds (one per circuit) or 10 (and the reversed layouts) against the same field. Points
     10-8-6-5-4-3 per round, a final bonus for the first three (3 000 / 1 500 / 800 $ × difficulty), the garage between
     rounds, a table after each round.
-  - *Drift*: alone on a point-to-point road (see the roads below), from A to B or from B to A, for points instead of
-    time. A slide scores from 12° of angle, more the wider (full rate from 35°) and the faster it is, × 1.5 within
-    1.6 m of the wall. The multiplier grows by 0.5 every 2 s of sliding and on each switch of side, up to × 5. A chain
-    is banked 1.3 s after the car straightens up; a hit, a wheel off the road or a spin (past 105°) loses it. Bronze,
-    silver and gold targets grow with the length of the road. The HUD shows the chain, its multiplier, an angle gauge
-    and the medals; the record of each road and direction is kept with the car that set it.
+  - *Spéciale*: a rally stage, alone against the clock on a point-to-point road (see the roads below), from A to B or
+    from B to A, from a standing start. The clock runs from the start line to the finish arch; each `R` (car put back
+    on the road) adds 5 s. Medal times come from a run of the AI at 0.95 in your own car, parts and weather: gold
+    within 2 %, silver within 10 %, bronze within 20 %. The HUD shows the stage clock, the penalties, the record,
+    the road left with its three sectors, the medal times (crossed out once out of reach), split times against the
+    record (green or red), and the co-driver's **pace notes**: the next corner graded like a rally note (*Gauche 3*,
+    *Épingle droite*, 1 slow to 6 nearly flat) with its distance, and the one after when it follows close. The stage
+    record is kept like a lap record (per car, parts and preparation), with its ghost.
 - **Layouts**: each circuit in its normal direction or reversed, with or without an alternative section, narrow,
   normal or wide.
 - **Race options**: rolling or standing start, collisions between cars on or off, weather (dry, damp, rain, changing:
@@ -87,7 +89,7 @@ cd rust && cargo run --release
   the red line refused). Automatic by default, manual in *Paramètres → Conduite et manette*.
 - **Smoke and sound**: exhaust haze from each tailpipe, bangs and flames on lift-off at high revs, thick tyre smoke
   in slides; gear clunk, turbo blow-off, grinding gears, exhaust pops, limiter stutter, crumpling metal and breaking
-  glass on big hits, a chime when a drift chain is banked.
+  glass on big hits, a tick at each split of a stage, a buzz for a penalty, a chime for a medal.
 - **Apparence** (from the garage), saved per car and shown to the other players online: main paint and secondary paint
   (10 colours, or an automatic contrast), design (the car's own, plain, stripes, two-tone, rally band), rims (the car's
   own, 5 spokes, multi-spoke, solid gravel wheel), rim colour (silver, black, gold, white, bronze, body colour) and
@@ -150,7 +152,7 @@ most playful. All parts at level 3 save over 8 % per lap everywhere.
 | Spéciale des Combes | rally stage on gravel through wooded hills | 3.4 km |
 | Col Enneigé | snowy mountain pass between guard rails, climbs and descents | 3.26 km |
 
-The drift mode runs on three **roads** instead: open stages from a start line to a finish arch, built from straights
+The rally stages run on three **roads** instead: open stages from a start line to a finish arch, built from straights
 and bends (no loop), with a tyre wall at each end.
 
 | Road | Setting | Stage |
@@ -176,7 +178,7 @@ You start with 2 000 $. Every part at level 3 on one car costs 15 300 $ (was 20 
 | Race vs AI | 1 500 / 1 000 / 700 / 450 / 300 / 200 $ by position × difficulty (0.7 / 1.0 / 1.4) × laps / 3 (timed race: the winner's laps) |
 | Championship | the race prize each round, + 3 000 / 1 500 / 800 $ × difficulty for the first three at the end |
 | Time trial | 300 $ + 50 $ per lap, + 500 $ when you beat the lap record |
-| Drift | 150 $ without a medal, 400 / 800 / 1 500 $ for bronze / silver / gold, + 500 $ for a road record |
+| Rally stage | 150 $ without a medal, 400 / 800 / 1 500 $ for bronze / silver / gold, + 500 $ for a stage record |
 | Online (2 players or more) | 1 500 / 1 000 / 700 / 450 / 300 / 200 $ by position × laps / 3 |
 
 ### Controls
@@ -212,10 +214,10 @@ and the last camera), lap records, leaderboards, last host address. Values out o
 - **Replays** are in `replays/<date>_<circuit>.tcreplay` next to the profile: JSON with the circuit, layout, weather,
   the cars (name, car, paint, livery, finish time) and every car's pose 20 times a second (about 30 kB per car and
   minute).
-- **Drift records** are keyed `"drift-<road><direction>"` (the roads follow the circuits: `5` is the Route des
-  Lacets, `6r` the Docks de Port-Noir from B to A), with the score, the car and the date.
+- **Stage records** are lap records of the roads (the roads follow the circuits: `5` is the Route des Lacets, `6r`
+  the Docks de Port-Noir from B to A); old drift scores in a save are ignored.
 - **Leaderboards** are keyed `"<circuit><layout>|course-<laps or minutes>-<difficulty>-<opponents>-<weather>"` or
-  `"…|chrono-<weather>"`, 10 results each.
+  `"…|chrono-<weather>"` or `"…|speciale-<weather>"`, 10 results each.
 - **Migration**: a version 1 save is upgraded on load. Its records `"map-car"` become `"map-car-?????-?"` (parts
   unknown), and each car gets its three saved setups.
 
@@ -236,12 +238,12 @@ A save is never lost in silence:
 | `cars.rs` | the 6 cars (physics, model sections), upgrade effects and prices, wings, kits, engine swaps, paints and liveries, stats measured by a virtual test drive |
 | `models.rs`, `carmesh.rs` | the car models: cross-sections lofted into a smooth body, stickers laid on it (windows, lamps, livery, number), 3D parts and detailed wheels |
 | `maps.rs`, `track.rs` | the 5 circuits (polar curves) and the 3 roads (straights and bends), surfaces, relief, lighting, scenery placed by a seeded RNG |
-| `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking; a drift pilot for the screenshot tour |
-| `race.rs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, drift runs, standings, collisions (cars, rails, scenery), weather and grip, assists, tyre and exhaust smoke, dust, skid marks, rain, cameras, remote cars |
-| `drift.rs` | drift scoring: angle and speed, multiplier, chains banked or lost, medals |
+| `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking; the reference run of a rally stage |
+| `race.rs` | grid or rolling start, countdown, laps, sectors and checkpoints, timed races, rally stages (penalties, splits, pace notes), standings, collisions (cars, rails, scenery), weather and grip, assists, tyre and exhaust smoke, dust, skid marks, rain, cameras, remote cars |
+| `stage.rs` | rally stages: medal times, the penalty, pace-note grades |
 | `replay.rs` | ghost laps (recording, playback, live gap, JSON files), the replay of the whole race, replay files (save, list, export, import) |
 | `world.rs`, `gfx.rs`, `gpu.rs` | 3D: ground, road and scenery baked into meshes by chunk and kept on the graphics card, drawn when in view; sky dome, car models lit per pixel with the sky reflected in paint and glass, the cockpit interior, sky/ground ambient, distance fog shader, billboards, text |
-| `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer, rev counter and gear), drift HUD, menu widgets, screens |
+| `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer, rev counter and gear), stage HUD, menu widgets, screens |
 | `audio.rs` | procedural sound (engine harmonics with each engine's voice, gear clunk, turbo, limiter, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes) |
 | `bench.rs` | `TORQUE_BENCH`: frame times on every circuit and road, then the garage |
 | `net.rs`, `referee.rs` | online play and the host's checks, see below |
@@ -308,10 +310,10 @@ version 1 migration, leaderboards, broken file kept and backup restored), wheel 
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, the JSON shape,
 a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
 search finds the host), the gearbox (shifts, limiter, refused downshifts), every car model in every livery (stickers on
-the surface, the lighter far look), the roads (open, smooth, never crossing themselves, no wrap-around), the drift
-scoring (linked slides, multiplier, chains lost on a crash or a spin, the wall bonus, medals), a drift run to the finish
-of every road in both directions, a slide scored and banked in a real run, and a drift pilot holding slides on every
-road.
+the surface, the lighter far look), the roads (open, smooth, never crossing themselves, no wrap-around), the medal
+times and pace-note grades, a rally stage to the finish of every road in both directions (the time from the start,
+a medal for the AI, the car stopped before the tyre wall), and a replacement on a stage (5 s in the time, its
+message, a split at each sector).
 
 Balance numbers (lap time per car, map, part and AI level):
 `cargo test --release balance_report -- --ignored --nocapture`.
@@ -325,8 +327,9 @@ cd rust && TORQUE_PROBE=join:127.0.0.1:47910 cargo test --release probe -- --ign
 
 Screenshots: `TORQUE_SHOT=/tmp/tc` runs a scripted tour (menu, garage, paint shop, parts, solo and its options, a race
 on each map with rain and a variant, results, replay, settings, training, pause, championship, online, the cockpit, the
-end-of-race film, then the drift mode on each road with a slide, the finish and the results) with the AI driving,
-and saves `/tmp/tc-<label>.png`. The game moves 1/60 s per frame whatever the frame rate, so the shots always land at
+end-of-race film, then a rally stage on each road with a split time, a penalty, the finish and the results) with the
+AI driving, and saves `/tmp/tc-<label>.png` (`TORQUE_SHOT_FROM=<frame>` skips the scenes before that frame: 8110 for
+the stages). The game moves 1/60 s per frame whatever the frame rate, so the shots always land at
 the same moment. It earns no money, but it saves the profile: set `XDG_DATA_HOME` to a scratch folder to keep yours.
 
 Car pictures: `TORQUE_MODELS=/tmp/m` saves every car from several angles, then quits (`TORQUE_MODELS_CAR=<index>` for

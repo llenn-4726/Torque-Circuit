@@ -178,75 +178,6 @@ impl AiDriver {
     }
 }
 
-/// A driver that slides through the corners on purpose: it follows the AI's
-/// line and speed, kicks the tail out with the handbrake as a corner comes,
-/// then holds the angle with the throttle while the front wheels catch it.
-/// The screenshot tour drives with it, and the tests of the drift mode.
-#[derive(Clone, Copy, Debug)]
-pub struct DriftPilot {
-    pub ai: AiDriver,
-    /// slip angle it aims for in a corner (rad)
-    pub angle: f32,
-    /// handbrake time left (s), and the time until it may pull it again
-    kick: f32,
-    rest: f32,
-    /// how far the tail was out at the last frame (rad)
-    last: f32,
-    /// the side of the bend the handbrake was pulled for (< 0 left)
-    side: f32,
-}
-
-impl DriftPilot {
-    pub fn new() -> DriftPilot {
-        DriftPilot { ai: AiDriver::new(0.9, 0.0), angle: 0.5, kick: 0.0, rest: 0.0, last: 0.0, side: 0.0 }
-    }
-
-    pub fn drive(&mut self, track: &Track, car: &Car, tp: &TrackPos, grip: f32, dt: f32) -> Input {
-        let mut input = self.ai.drive(track, car, tp, grip, &[], dt);
-        let speed = car.speed();
-        let seg = track.length / track.len() as f32;
-        let slip = car.slip_angle();
-        // the bend coming (< 0 to the left), and how far the tail is out toward
-        // its outside (in a left bend the car points left of where it goes: slip < 0)
-        let bend = track.bend_at(track.step(tp.index, (10.0 / seg) as isize), 5);
-        let out = slip * bend.signum();
-        let swing = (out - self.last) / dt.max(1e-3);
-        self.last = out;
-        self.kick -= dt;
-        self.rest -= dt;
-        if slip.abs() > 0.12 && speed > 5.0 {
-            // sliding: steer the path from where the car goes, the front
-            // wheels' own pull toward the direction of travel catches the angle
-            let look = ((12.0 + speed * 0.8) / seg).round().max(2.0) as isize;
-            let to = track.lateral(track.step(tp.index, look), self.ai.offset) - car.pos;
-            let err = wrap_angle(to.x.atan2(to.y) - car.vel.x.atan2(car.vel.y));
-            // and damp the spin: the yaw the bend asks for against the car's
-            let yaw_want = -bend / (2.0 * seg) * speed;
-            input.steer = (-err * 1.2 - (yaw_want - car.yaw_rate) * 0.4).clamp(-1.0, 1.0);
-        }
-        if speed > 10.0 && bend.abs() > 0.012 {
-            if out < 0.08 && self.rest <= 0.0 && speed > 13.0 && input.brake < 0.1 {
-                self.kick = 0.25;
-                self.rest = 1.5;
-                self.side = bend.signum();
-            }
-            // more power swings the tail further out, none past the angle
-            input.throttle = if out > self.angle + 0.25 { 0.0 } else { (0.5 + (self.angle - out) * 2.0 - swing * 0.4).clamp(0.0, 1.0) };
-        } else if slip.abs() > 0.2 {
-            // out of the bend: ease off and let the car straighten
-            input.throttle = input.throttle.min(0.4);
-        }
-        if self.kick > 0.0 {
-            // a tug of the handbrake, the wheel turned into the bend
-            input.handbrake = true;
-            input.throttle = 0.4;
-            input.brake = 0.0;
-            input.steer = self.side * 0.6;
-        }
-        input
-    }
-}
-
 /// One flying lap by an AI driver from just behind the line; returns (lap
 /// time, time off the road, lap done). The garage uses it to estimate a lap.
 pub fn lap_time(track: &Track, road: Surface, off_road: Surface, params: &CarParams, skill: f32, lane: f32) -> (f32, f32, bool) {
@@ -280,6 +211,35 @@ pub fn lap_time(track: &Track, road: Surface, off_road: Surface, params: &CarPar
     (time, off, progress >= n)
 }
 
+/// A run down a rally stage by an AI driver from a standing start on the
+/// line; the stage time, or `None` if it never got to the finish. Gives
+/// the medal times of the player's car.
+pub fn stage_time(track: &Track, road: Surface, off_road: Surface, params: &CarParams, skill: f32) -> Option<f32> {
+    const DT: f32 = 1.0 / 240.0;
+    let (idx, lane) = crate::world::grid_slot(track, 0);
+    let mut car = Car::new(track.lateral(idx, lane), track.heading_at(idx), params.clone());
+    car.gearbox = Some(crate::physics::Gearbox::new(crate::race::gear_speed(params), false));
+    let grip = road_grip(params, road);
+    let mut ai = AiDriver::new(skill, 0.0);
+    let mut tp = track.locate(car.pos);
+    let mut time = 0.0f32;
+    let limit = 120.0 + track.stage() / 5.0;
+    while tp.index < track.finish {
+        if time > limit {
+            return None;
+        }
+        let input = ai.drive(track, &car, &tp, grip, &[], DT * 4.0);
+        let surface = if track.on_track(&tp) { road } else { off_road };
+        car.slope = track.slope(car.pos, &tp);
+        for _ in 0..4 {
+            car.step(&input, surface, DT);
+        }
+        time += DT * 4.0;
+        tp = track.locate_near(car.pos, tp.index);
+    }
+    Some(time)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -297,63 +257,6 @@ pub(crate) mod tests {
         let track = Track::new(&m.shape, m.width);
         let params = build_params(spec, &levels, Handling::default());
         lap_time(&track, m.road, m.off_road, &params, skill, lane)
-    }
-
-    /// The drift pilot on every open road: how far it gets and what it scores.
-    #[test]
-    fn drift_pilot_slides_along_every_road() {
-        use crate::drift::{DriftEvent, DriftScore};
-        use crate::maps::roads;
-        for (ri, m) in roads().iter().enumerate() {
-            let mut best = 0;
-            for car_index in [0usize, 1] {
-                let track = Track::for_map(m, crate::track::Layout::default());
-                let params = build_params(&specs()[car_index], &[0; PART_COUNT], Handling::default());
-                let grip = road_grip(&params, m.road);
-                let (idx, lane) = crate::world::grid_slot(&track, 0);
-                let mut car = Car::new(track.lateral(idx, lane), track.heading_at(idx), params);
-                car.gearbox = Some(crate::physics::Gearbox::new(crate::race::gear_speed(&car.params), false));
-                let mut pilot = DriftPilot::new();
-                let mut tp = track.locate(car.pos);
-                let mut score = DriftScore::default();
-                let (mut t, mut lost, mut links) = (0.0f32, 0, 0);
-                let dt = 1.0 / 60.0;
-                while tp.index < track.finish && t < 300.0 {
-                    let input = pilot.drive(&track, &car, &tp, grip, dt);
-                    let surface = if track.on_track(&tp) { m.road } else { m.off_road };
-                    for _ in 0..4 {
-                        car.step(&input, surface, dt / 4.0);
-                    }
-                    tp = track.locate_near(car.pos, tp.index);
-                    // the walls of a road with barriers
-                    let limit = track.width * 0.5 + 0.8 - 1.0;
-                    let hit = if m.barriers && tp.offset.abs() > limit {
-                        let nrm = track.normal[tp.index] * -tp.offset.signum();
-                        car.pos += nrm * (tp.offset.abs() - limit);
-                        let vn = car.vel.dot(nrm);
-                        if vn < 0.0 {
-                            car.vel -= nrm * vn * 1.3;
-                        }
-                        (-vn / 15.0).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let edge = track.width * 0.5 + if m.barriers { 0.8 } else { 0.0 } - tp.offset.abs() - 1.0;
-                    match score.update(dt, car.slip_angle(), car.speed(), track.on_track(&tp), edge, hit) {
-                        Some(DriftEvent::Lost(_)) => lost += 1,
-                        Some(DriftEvent::Link) => links += 1,
-                        _ => {}
-                    }
-                    t += dt;
-                }
-                score.bank();
-                println!("road {ri} car {car_index}: {:.0} s, {} pts in {} chains ({lost} lost, {links} links), sliding {:.0} s, max {:.0}°, best chain {}", t, score.total, score.chains, score.drift_time, score.max_angle, score.best_chain);
-                assert!(tp.index >= track.finish, "the drift pilot never reached the end of {}", m.name);
-                best = best.max(score.total);
-            }
-            // the physics must let a sliding car string a few chains together on every road
-            assert!(best > 100, "nobody could hold a slide on {}: {best} pts", m.name);
-        }
     }
 
     #[test]

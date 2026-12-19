@@ -11,7 +11,7 @@ mod audio;
 mod bench;
 mod carmesh;
 mod cars;
-mod drift;
+mod stage;
 mod gfx;
 mod gpu;
 mod hud;
@@ -105,7 +105,8 @@ async fn main() {
         return;
     }
     let mut bench = bench_seconds().map(bench::Bench::new);
-    let mut frame = 0u32;
+    // TORQUE_SHOT_FROM=n: the tour starts at frame n (the scenes before it are skipped)
+    let mut frame = std::env::var("TORQUE_SHOT_FROM").ok().and_then(|f| f.parse::<u32>().ok()).filter(|_| shot.is_some()).unwrap_or(0);
     loop {
         let start = std::time::Instant::now();
         app.frame();

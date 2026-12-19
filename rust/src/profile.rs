@@ -103,16 +103,6 @@ pub struct Score {
     pub date: u64,
 }
 
-/// The best drift score on an open road and its direction.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct DriftRecord {
-    pub score: u32,
-    pub car: usize,
-    /// seconds since 1970
-    pub date: u64,
-}
-
 /// The best results of one circuit layout and race configuration.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -224,8 +214,6 @@ pub struct Profile {
     pub records: BTreeMap<String, f32>,
     /// best results per "track|configuration"
     pub leaderboards: BTreeMap<String, Board>,
-    /// best drift score per open road and direction (`drift_key`)
-    pub drift: BTreeMap<String, DriftRecord>,
     /// last address typed to join an online game
     pub last_host: String,
     /// set when the file on disk could not be read: saving would destroy it
@@ -244,7 +232,6 @@ impl Default for Profile {
             settings: Settings::default(),
             records: BTreeMap::new(),
             leaderboards: BTreeMap::new(),
-            drift: BTreeMap::new(),
             last_host: "127.0.0.1".into(),
             no_save: false,
         }
@@ -451,21 +438,6 @@ impl Profile {
     pub fn best_record(&self, track: &str, car: usize) -> Option<f32> {
         let prefix = format!("{track}-{car}-");
         self.records.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(_, t)| *t).fold(None, |a, t| Some(a.map_or(t, |b: f32| b.min(t))))
-    }
-
-    /// Key of a drift record: the road and its layout (`track::track_key`).
-    pub fn drift_key(track: &str) -> String {
-        format!("drift-{track}")
-    }
-
-    /// Stores a drift score; true when it beats the old record.
-    pub fn offer_drift(&mut self, key: &str, record: DriftRecord) -> bool {
-        if self.drift.get(key).is_none_or(|r| record.score > r.score) {
-            self.drift.insert(key.to_string(), record);
-            true
-        } else {
-            false
-        }
     }
 
     /// Puts a result in its leaderboard; returns its rank (1 = best) if it made the list.

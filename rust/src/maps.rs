@@ -19,7 +19,7 @@ pub struct Shape {
 
 /// How many circuits there are (races, time trials, championships, online).
 pub const MAP_COUNT: usize = 5;
-/// The open roads of the drift mode: in `all_maps`, after the circuits.
+/// The open roads of the rally stages: in `all_maps`, after the circuits.
 pub const ROAD_COUNT: usize = 3;
 pub const ALL_MAPS: usize = MAP_COUNT + ROAD_COUNT;
 
@@ -80,7 +80,7 @@ pub struct MapSpec {
     /// smoke colour (asphalt) or dust colour (dirt), with alpha
     pub smoke: (Rgb, f32),
     pub off_dust: (Rgb, f32),
-    /// an open road from A to B (drift mode) instead of a circuit: `shape` and `alt` are not used
+    /// an open road from A to B (rally stage) instead of a circuit: `shape` and `alt` are not used
     pub route: Option<Route>,
 }
 
@@ -242,12 +242,12 @@ const CANYON: [Piece; 23] = [
     S(70.0), B(-120.0, 55.0), S(60.0), B(70.0, 140.0), S(130.0), B(85.0, 110.0), B(-50.0, 160.0), S(100.0), B(-90.0, 100.0), S(90.0), B(55.0, 170.0), S(120.0),
 ];
 
-/// The open roads of the drift mode.
+/// The open roads of the rally stages.
 pub fn roads() -> [MapSpec; ROAD_COUNT] {
     [
         MapSpec {
             name: "Route des Lacets",
-            subtitle: "Drift · col au crépuscule · rails",
+            subtitle: "Spéciale · col au crépuscule · rails",
             description: "Une route de col qui grimpe en épingles entre les sapins, au coucher du soleil. Des rails de chaque côté : pas le droit à l'erreur.",
             shape: NO_SHAPE,
             alt: (0.0, 0.0, 0.0, 0.0),
@@ -268,7 +268,7 @@ pub fn roads() -> [MapSpec; ROAD_COUNT] {
         },
         MapSpec {
             name: "Docks de Port-Noir",
-            subtitle: "Drift · port · nuit",
+            subtitle: "Spéciale · port · nuit",
             description: "Les quais déserts la nuit : des virages à angle droit entre les conteneurs, une épingle autour d'un entrepôt et une longue ligne droite au bord de l'eau.",
             shape: NO_SHAPE,
             alt: (0.0, 0.0, 0.0, 0.0),
@@ -289,7 +289,7 @@ pub fn roads() -> [MapSpec; ROAD_COUNT] {
         },
         MapSpec {
             name: "Corniche du Canyon",
-            subtitle: "Drift · désert · grandes courbes",
+            subtitle: "Spéciale · désert · grandes courbes",
             description: "Une route goudronnée qui serpente au fond d'un canyon : de longues courbes rapides pour dériver à pleine vitesse. Le sable ne pardonne pas.",
             shape: NO_SHAPE,
             alt: (0.0, 0.0, 0.0, 0.0),

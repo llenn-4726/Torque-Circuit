@@ -4,17 +4,17 @@
 //! join / lobby, LAN list), the race with its pause menu, the results, the
 //! championship table and the replay.
 
-use crate::ai::{lap_time, road_grip, AiDriver, DriftPilot, STYLES};
+use crate::ai::{lap_time, road_grip, AiDriver, STYLES};
 use crate::audio::{Audio, Sfx};
 use crate::cars::{all_specs, build_tuned, fit_parts, CALIPERS, ENGINES, INTERIORS, KITS, TYRE_STYLES, WHEELS, WINGS, measure, Handling, Levels, Livery, Stats, CAR_COUNT, DESIGNS, LIGHTS, MAX_LEVEL, MAX_NUMBER, PAINTS, PAINT_NAMES, PART_COUNT, PART_EFFECTS, PART_NAMES, PART_PRICES, RIM_COLORS, RIM_STYLES, TUNES, TUNE_EFFECTS};
-use crate::drift::{DriftEvent, DriftScore, MEDALS};
-use crate::gfx::{fmt_money, fmt_points, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
-use crate::hud::{draw_drift_card, ordinal, ordinal_place, Hud};
+use crate::stage::{medal, targets, MEDALS, PENALTY};
+use crate::gfx::{fmt_money, fmt_time, panel, text, text_center, text_right, with_alpha, Batch, Billboards, Light};
+use crate::hud::{draw_stage_card, StageResult, ordinal, ordinal_place, Hud};
 use crate::input::{button_label, default_buttons, default_keys, key_label, pressed_key_name, Controls, Nav, ACTIONS, AXES, MAX_BUTTONS, MAX_KEYS};
 use crate::maps::{all_maps, MAP_COUNT, ROAD_COUNT};
 use crate::net::{lan_ip, Client, Finder, Host, Msg, Net, NetEvent, NetOptions, PlayerInfo, PORT, SEND_EVERY};
 use crate::physics::{Input, Shift};
-use crate::profile::{clean_name, DriftRecord, Profile, Score, LOADOUTS, RESOLUTIONS};
+use crate::profile::{clean_name, Profile, Score, LOADOUTS, RESOLUTIONS};
 use crate::race::{gear_and_rpm, race_prize, Driver, EntrantSetup, Mode, NetState, Race, RaceEvent, RaceOptions, RaceSetup, WEATHERS};
 use crate::replay::{downloads_dir, import_from, list_replays, short_date, Ghost, ReplayEntry, ReplayFile, REPLAY_EXT};
 use crate::track::{track_key, Layout, Track};
@@ -40,14 +40,14 @@ const PAD_PAGE: usize = 6;
 /// Settings page of the profile.
 const PROFILE_PAGE: usize = 7;
 /// Solo modes in the order the "Mode" row cycles through them.
-const SOLO_MODES: [&str; 5] = ["Course contre l'IA", "Contre-la-montre", "Entraînement", "Championnat", "Drift"];
+const SOLO_MODES: [&str; 5] = ["Course contre l'IA", "Contre-la-montre", "Entraînement", "Championnat", "Spéciale"];
 const RACE: usize = 0;
 const TIME_TRIAL: usize = 1;
 const TRAINING: usize = 2;
 const CHAMPIONSHIP: usize = 3;
-const DRIFT: usize = 4;
-/// Drift prize: no medal, bronze, silver, gold (a record adds 500).
-const DRIFT_PRIZES: [u32; 4] = [150, 400, 800, 1500];
+const STAGE: usize = 4;
+/// Rally stage prize: no medal, bronze, silver, gold (a record adds 500).
+const STAGE_PRIZES: [u32; 4] = [150, 400, 800, 1500];
 /// Layouts of the "Tracé" row: (reverse, alternative section, label).
 const TRACES: [(bool, bool, &str); 4] = [(false, false, "Normal"), (true, false, "Inversé"), (false, true, "Variante"), (true, true, "Inversé + variante")];
 const WIDTHS: [&str; 3] = ["Étroite", "Normale", "Large"];
@@ -110,7 +110,7 @@ struct SoloSetup {
     ghost: bool,
     /// championship: one round per circuit, or twice as many (and the reversed layouts)
     rounds: usize,
-    /// drift mode: the open road (0..ROAD_COUNT) and whether it is driven from B to A
+    /// rally stage: the open road (0..ROAD_COUNT) and whether it is driven from B to A
     road: usize,
     road_reverse: bool,
 }
@@ -120,19 +120,19 @@ impl SoloSetup {
         match self.kind {
             TIME_TRIAL => Mode::TimeTrial,
             TRAINING => Mode::Training,
-            DRIFT => Mode::Drift,
+            STAGE => Mode::Stage,
             _ => Mode::Race,
         }
     }
 
-    /// The map driven: a circuit, or in drift mode an open road.
+    /// The map driven: a circuit, or on a rally stage an open road.
     fn map_index(&self) -> usize {
-        if self.kind == DRIFT { MAP_COUNT + self.road } else { self.map }
+        if self.kind == STAGE { MAP_COUNT + self.road } else { self.map }
     }
 
     /// The layout driven: of an open road only the direction and the width.
     fn track_layout(&self) -> Layout {
-        if self.kind == DRIFT { Layout { reverse: self.road_reverse, width: self.width, alt: false } } else { self.layout() }
+        if self.kind == STAGE { Layout { reverse: self.road_reverse, width: self.width, alt: false } } else { self.layout() }
     }
 
     fn layout(&self) -> Layout {
@@ -259,8 +259,8 @@ struct Outcome {
     position: usize,
     prize: u32,
     lines: Vec<String>,
-    /// drift mode: the score, the medal (0 none .. 3 gold) and the stage length (m)
-    drift: Option<(DriftScore, usize, f32)>,
+    /// rally stage: the time, the medal, the medal times and the penalties
+    stage: Option<StageResult>,
 }
 
 pub struct App {
@@ -339,10 +339,10 @@ pub struct App {
     pub autopilot: Option<AiDriver>,
     /// screenshot tour: every frame advances the game by this much, whatever the frame rate
     pub fixed_dt: Option<f32>,
-    /// ... and slides it along the roads of the drift mode
-    drift_pilot: Option<DriftPilot>,
-    /// screenshot tour: the slide of the current run already taken
-    tour_caught: bool,
+    /// reference time of each rally stage (AI at 0.95 in the player's car), by record key and weather
+    stage_refs: HashMap<String, f32>,
+    /// screenshot tour: the frame of the first split time of the stage
+    tour_mark: Option<u32>,
     pub quit: bool,
     /// message the player must acknowledge (a broken save found at start-up)
     alert: Option<String>,
@@ -443,8 +443,8 @@ impl App {
             lan_ip: lan_ip(),
             autopilot: None,
             fixed_dt: None,
-            drift_pilot: None,
-            tour_caught: false,
+            stage_refs: HashMap::new(),
+            tour_mark: None,
             quit: false,
             alert,
             settings_page: 0,
@@ -735,11 +735,11 @@ impl App {
         text("TORQUE", 60.0 * s, 132.0 * s, 88.0 * s, WHITE);
         text("CIRCUIT", 60.0 * s, 212.0 * s, 88.0 * s, ACCENT);
         speed_line(64.0 * s, 228.0 * s, 300.0 * s, s);
-        text("Rallye, circuit et drift · solo, IA et en ligne", 64.0 * s, 262.0 * s, 19.0 * s, DIM);
+        text("Rallye, circuit et spéciales · solo, IA et en ligne", 64.0 * s, 262.0 * s, 19.0 * s, DIM);
         self.money_corner();
         const CARDS: [(&str, &str); 7] = [
             ("Solo", "Course, contre-la-montre, championnat, entraînement"),
-            ("Drift", "Trois routes de A à B : des points pour chaque glisse"),
+            ("Spéciales", "Trois routes de A à B, seul contre le chrono"),
             ("Multijoueur", "En réseau local ou par IP, jusqu'à 6 joueurs"),
             ("Garage", "Améliorations, pièces, intérieur et apparence"),
             ("Replays", "Les courses enregistrées : revoir, exporter"),
@@ -749,13 +749,13 @@ impl App {
         if let Some((i, Action::Activate)) = self.menu.cards(&CARDS, 60.0 * s, 300.0 * s, 430.0 * s, nav) {
             match i {
                 0 => {
-                    if self.solo.kind == DRIFT {
+                    if self.solo.kind == STAGE {
                         self.solo.kind = RACE;
                     }
                     self.go(Screen::Solo);
                 }
                 1 => {
-                    self.solo.kind = DRIFT;
+                    self.solo.kind = STAGE;
                     self.go(Screen::Solo);
                 }
                 2 => self.go(Screen::Multi),
@@ -772,16 +772,12 @@ impl App {
                 _ => self.quit = true,
             }
         }
-        // the car in use, and the drift records held
+        // the car in use
         let car = &all_specs()[self.profile.car];
         let (px, py, pw) = (60.0 * s, 740.0 * s, 470.0 * s);
         panel(px, py, pw, 66.0 * s, 0.72);
         text("VOITURE", px + 18.0 * s, py + 24.0 * s, 14.0 * s, with_alpha(DIM, 0.8));
         text(&format!("{}  ·  {}", car.name, car.class), px + 18.0 * s, py + 50.0 * s, 21.0 * s, WHITE);
-        let drift_records = self.profile.drift.len();
-        if drift_records > 0 {
-            text_right(&format!("{drift_records} record{} de drift", if drift_records > 1 { "s" } else { "" }), px + pw - 18.0 * s, py + 24.0 * s, 14.0 * s, with_alpha(DIM, 0.8));
-        }
         hint("Flèches / ZQSD / manette : naviguer   ·   Entrée : valider   ·   Échap : retour   ·   F11 : plein écran");
     }
 
@@ -805,17 +801,17 @@ impl App {
             Back,
         }
         let s = scale();
-        title("Solo", "Course, contre-la-montre, entraînement libre, championnat ou drift");
+        title("Solo", "Course, contre-la-montre, entraînement libre, championnat ou spéciale");
         self.money_corner();
         let kind = self.solo.kind;
         let car = self.profile.car;
         let save = &self.profile.garage[car];
         let racing = kind == RACE || kind == CHAMPIONSHIP;
-        let drift = kind == DRIFT;
+        let stage = kind == STAGE;
         let mut rows: Vec<(R, Row)> = vec![(R::Mode, Row::value("Mode", SOLO_MODES[kind]))];
         if kind == CHAMPIONSHIP {
             rows.push((R::Rounds, Row::value("Manches", if self.solo.rounds > MAP_COUNT { format!("{} (dont {MAP_COUNT} inversées)", 2 * MAP_COUNT) } else { format!("{MAP_COUNT} (une par circuit)") })));
-        } else if drift {
+        } else if stage {
             rows.push((R::Road, Row::value("Route", all_maps()[MAP_COUNT + self.solo.road].name)));
             rows.push((R::Direction, Row::value("Sens", if self.solo.road_reverse { "De B vers A" } else { "De A vers B" })));
         } else {
@@ -828,7 +824,7 @@ impl App {
             rows.push((R::Opponents, Row::value("Adversaires", self.solo.opponents.to_string())));
             rows.push((R::Difficulty, Row::value("Difficulté", DIFFICULTIES[self.solo.difficulty].0)));
         }
-        if kind != TRAINING && !drift {
+        if kind != TRAINING && !stage {
             let label = if kind == RACE { self.solo.length_label() } else { format!("{} tour{}", self.solo.laps(), if self.solo.laps() > 1 { "s" } else { "" }) };
             rows.push((R::Length, Row::value(if kind == RACE { "Durée" } else { "Tours" }, label)));
         }
@@ -836,7 +832,7 @@ impl App {
         rows.push((R::Start, Row::button(match kind {
             TRAINING => "Lancer l'entraînement",
             CHAMPIONSHIP => "Lancer le championnat",
-            DRIFT => "Lancer le drift",
+            STAGE => "Lancer la spéciale",
             _ => "Lancer la course",
         })));
         rows.push((R::Boards, Row::button("Classements et records")));
@@ -845,8 +841,10 @@ impl App {
         let action = self.menu.run(&plain, 60.0 * s, 170.0 * s, 520.0 * s, nav);
         let w = screen_width();
         let pw = (w - 700.0 * s).clamp(300.0 * s, 620.0 * s);
-        let layout = self.solo.layout();
-        let record = self.profile.record(&self.my_record_key(self.solo.map, layout));
+        // on a rally stage the record is the stage time, kept like a lap record
+        let (rmap, layout) = (self.solo.map_index(), self.solo.track_layout());
+        let record_key = self.my_record_key(rmap, layout);
+        let record = self.profile.record(&record_key);
         if kind == CHAMPIONSHIP {
             panel(w - pw - 40.0 * s, 110.0 * s, pw, 460.0 * s, 0.7);
             text("Championnat", w - pw - 20.0 * s, 150.0 * s, 30.0 * s, WHITE);
@@ -858,13 +856,8 @@ impl App {
             let f = DIFFICULTIES[self.solo.difficulty].3;
             let bonus: Vec<String> = CHAMP_BONUS.iter().map(|b| fmt_money((*b as f32 * f).round() as u32)).collect();
             text(&format!("Bonus final : {}", bonus.join(" / ")), w - pw - 20.0 * s, 430.0 * s, 18.0 * s, Color::new(1.0, 0.85, 0.3, 1.0));
-        } else if drift {
-            let (map, layout) = (self.solo.map_index(), self.solo.track_layout());
-            let best = self.profile.drift.get(&Profile::drift_key(&track_key(map, layout)));
-            let rec = best.map_or("aucun".into(), |r| format!("{} pts ({})", fmt_points(r.score), all_specs()[r.car.min(CAR_COUNT - 1)].name));
-            draw_map_preview(map, layout, w - pw - 40.0 * s, 110.0 * s, pw, 460.0 * s, rec);
         } else {
-            draw_map_preview(self.solo.map, layout, w - pw - 40.0 * s, 110.0 * s, pw, 460.0 * s, record.map_or("aucun".into(), fmt_time));
+            draw_map_preview(rmap, layout, w - pw - 40.0 * s, 110.0 * s, pw, 460.0 * s, record.map_or("aucun".into(), fmt_time));
         }
         let st = self.stats(car, self.profile.garage[car].equipped, self.profile.garage[car].tune());
         panel(w - pw - 40.0 * s, 590.0 * s, pw, 240.0 * s, 0.7);
@@ -875,13 +868,19 @@ impl App {
         match kind {
             TRAINING => text("Conduite libre : ni chrono, ni adversaires, ni gain.", 60.0 * s, ty, 20.0 * s, DIM),
             TIME_TRIAL => text(&format!("Récompense : {} + 500 $ si record", fmt_money(300 + 50 * self.solo.laps() as u32)), 60.0 * s, ty, 20.0 * s, gold),
-            DRIFT => {
-                let stage = crate::ui::preview_track(self.solo.map_index(), self.solo.track_layout()).stage();
-                let m = crate::drift::medals(stage);
-                text(&format!("Médailles : bronze {} · argent {} · or {} pts", fmt_points(m[0]), fmt_points(m[1]), fmt_points(m[2])), 60.0 * s, ty, 20.0 * s, gold);
-                text(&format!("Prime : {} sans médaille, {} / {} / {} avec, + 500 $ si record", fmt_money(DRIFT_PRIZES[0]), fmt_money(DRIFT_PRIZES[1]), fmt_money(DRIFT_PRIZES[2]), fmt_money(DRIFT_PRIZES[3])), 60.0 * s, ty + 26.0 * s, 17.0 * s, DIM);
-                text("Glissez : l'angle et la vitesse font les points, les glisses enchaînées font le multiplicateur.", 60.0 * s, ty + 52.0 * s, 17.0 * s, DIM);
-                text("Un choc ou une sortie de route fait perdre la chaîne en cours.", 60.0 * s, ty + 74.0 * s, 17.0 * s, DIM);
+            STAGE => {
+                let metres = crate::ui::preview_track(rmap, layout).stage();
+                let goal = match self.stage_refs.get(&format!("{record_key}|{}", self.solo.weather)) {
+                    Some(r) => {
+                        let t = targets(*r);
+                        format!("Temps cibles : bronze {} · argent {} · or {}", fmt_time(t[0]), fmt_time(t[1]), fmt_time(t[2]))
+                    }
+                    None => "Temps cibles : calculés au départ, selon la voiture et ses pièces".into(),
+                };
+                text(&goal, 60.0 * s, ty, 20.0 * s, gold);
+                text(&format!("Prime : {} sans médaille, {} / {} / {} avec, + 500 $ si record", fmt_money(STAGE_PRIZES[0]), fmt_money(STAGE_PRIZES[1]), fmt_money(STAGE_PRIZES[2]), fmt_money(STAGE_PRIZES[3])), 60.0 * s, ty + 26.0 * s, 17.0 * s, DIM);
+                text(&format!("{:.1} km, seul sur la route, départ arrêté : le chrono tourne de la ligne de départ à l'arrivée.", metres / 1000.0), 60.0 * s, ty + 52.0 * s, 17.0 * s, DIM);
+                text(&format!("Le copilote annonce les virages. Un replacement sur la route coûte {PENALTY:.0} s de pénalité."), 60.0 * s, ty + 74.0 * s, 17.0 * s, DIM);
             }
             _ => {
                 let prize = race_prize(1, DIFFICULTIES[self.solo.difficulty].3, self.solo.laps());
@@ -894,9 +893,9 @@ impl App {
             }
         }
         // records are kept per set of parts: the best of them all, if it is another one
-        if kind != TRAINING && !drift {
-            if let Some(b) = self.profile.best_record(&track_key(self.solo.map, layout), car).filter(|b| Some(*b) != record) {
-                text(&format!("Meilleur tour de cette voiture ici, toutes pièces confondues : {}", fmt_time(b)), 60.0 * s, ty + 100.0 * s, 17.0 * s, DIM);
+        if kind != TRAINING {
+            if let Some(b) = self.profile.best_record(&track_key(rmap, layout), car).filter(|b| Some(*b) != record) {
+                text(&format!("{} de cette voiture ici, toutes pièces confondues : {}", if stage { "Meilleur temps" } else { "Meilleur tour" }, fmt_time(b)), 60.0 * s, ty + 100.0 * s, 17.0 * s, DIM);
             }
         }
         let Some((i, a)) = action else { return };
@@ -959,7 +958,7 @@ impl App {
             Row::value("Collisions entre voitures", yes(o.collisions)),
             Row::value("Météo", WEATHERS[o.weather]),
             Row::value("Aides au pilotage", ASSISTS[o.assists]),
-            Row::value("Fantôme du record (contre-la-montre)", yes(o.ghost)),
+            Row::value("Fantôme du record (contre-la-montre, spéciale)", yes(o.ghost)),
             Row::button("Retour"),
         ];
         let action = self.menu.run(&rows, 60.0 * s, 180.0 * s, 760.0 * s, nav);
@@ -995,42 +994,27 @@ impl App {
         tracks.sort();
         tracks.dedup();
         let boards: Vec<String> = self.profile.leaderboards.keys().cloned().collect();
-        // the drift records come first, on a page of their own
-        let drift = usize::from(!self.profile.drift.is_empty());
-        let pages = drift + tracks.len() + boards.len();
-        title("Classements", "Records du tour, records de drift et meilleurs résultats, par circuit et par configuration");
+        let pages = tracks.len() + boards.len();
+        title("Classements", "Records du tour, temps des spéciales et meilleurs résultats, par circuit et par configuration");
         let x = 60.0 * s;
         let top = 200.0 * s;
         let w = (screen_width() - 120.0 * s).min(1100.0 * s);
         if pages == 0 {
-            text("Aucun résultat pour l'instant : terminez une course, un tour chronométré ou un drift.", x, top, 22.0 * s, DIM);
+            text("Aucun résultat pour l'instant : terminez une course, un tour chronométré ou une spéciale.", x, top, 22.0 * s, DIM);
         } else {
             self.board = self.board.min(pages - 1);
             let page = self.board;
-            if page < drift {
-                text(&format!("Records de drift   (1/{pages})"), x, top - 20.0 * s, 24.0 * s, WHITE);
-                panel(x, top, w, 50.0 * s + 34.0 * s * self.profile.drift.len() as f32, 0.75);
-                for (label, cx) in [("ROUTE", 20.0), ("SENS", 360.0), ("VOITURE", 520.0), ("DATE", 720.0), ("SCORE", 900.0)] {
-                    text(label, x + cx * s, top + 32.0 * s, 15.0 * s, ACCENT);
-                }
-                for (k, (key, r)) in self.profile.drift.iter().enumerate() {
-                    let y = top + 70.0 * s + k as f32 * 34.0 * s;
-                    let (map, layout) = parse_track_key(key.trim_start_matches("drift-"));
-                    text(all_maps()[map].name, x + 20.0 * s, y, 19.0 * s, WHITE);
-                    text(if layout.reverse { "B vers A" } else { "A vers B" }, x + 360.0 * s, y, 18.0 * s, DIM);
-                    text(all_specs()[r.car.min(CAR_COUNT - 1)].name, x + 520.0 * s, y, 18.0 * s, DIM);
-                    text(&short_date(r.date), x + 720.0 * s, y, 17.0 * s, DIM);
-                    text(&fmt_points(r.score), x + 900.0 * s, y, 19.0 * s, WHITE);
-                }
-            } else if page - drift < tracks.len() {
-                let page = page - drift;
+            if page < tracks.len() {
                 let tk = &tracks[page];
                 let (map, layout) = parse_track_key(tk);
-                text(&format!("Records du tour · {} · {}   ({}/{pages})", all_maps()[map].name, layout.label(), page + drift + 1), x, top - 20.0 * s, 24.0 * s, WHITE);
+                // an open road keeps the time of the whole stage
+                let road = map >= MAP_COUNT;
+                let what = if road { format!("Spéciale · {} · {}", all_maps()[map].name, if layout.reverse { "B vers A" } else { "A vers B" }) } else { format!("Records du tour · {} · {}", all_maps()[map].name, layout.label()) };
+                text(&format!("{what}   ({}/{pages})", page + 1), x, top - 20.0 * s, 24.0 * s, WHITE);
                 let mut list: Vec<(&String, &f32)> = self.profile.records.iter().filter(|(k, _)| k.split('-').next() == Some(tk.as_str())).collect();
                 list.sort_by(|a, b| a.1.total_cmp(b.1));
                 panel(x, top, w, 50.0 * s + 34.0 * s * list.len().min(12) as f32, 0.75);
-                for (label, cx) in [("#", 20.0), ("VOITURE", 70.0), ("PIÈCES (MOT TUR PNE FRE SUS)", 300.0), ("PRÉPARATION", 640.0), ("TOUR", 860.0)] {
+                for (label, cx) in [("#", 20.0), ("VOITURE", 70.0), ("PIÈCES (MOT TUR PNE FRE SUS)", 300.0), ("PRÉPARATION", 640.0), (if road { "TEMPS" } else { "TOUR" }, 860.0)] {
                     text(label, x + cx * s, top + 32.0 * s, 15.0 * s, ACCENT);
                 }
                 for (k, (key, t)) in list.iter().take(12).enumerate() {
@@ -1047,7 +1031,6 @@ impl App {
                     text(&fmt_time(**t), x + 860.0 * s, y, 19.0 * s, WHITE);
                 }
             } else {
-                let page = page - drift;
                 let key = &boards[page - tracks.len()];
                 let b = &self.profile.leaderboards[key];
                 let tk = key.split('|').next().unwrap_or("");
@@ -1057,7 +1040,7 @@ impl App {
                     let (map, layout) = parse_track_key(tk);
                     format!("{} · {}", all_maps()[map].name, layout.label())
                 };
-                text(&format!("{where_} · {}   ({}/{pages})", b.label, page + drift + 1), x, top - 20.0 * s, 24.0 * s, WHITE);
+                text(&format!("{where_} · {}   ({}/{pages})", b.label, page + 1), x, top - 20.0 * s, 24.0 * s, WHITE);
                 panel(x, top, w, 50.0 * s + 34.0 * s * b.scores.len() as f32, 0.75);
                 let cols = [("#", 20.0), ("PILOTE", 70.0), ("VOITURE", 290.0), ("PIÈCES", 450.0), ("PLACE", 620.0), ("TEMPS", 720.0), ("MEILLEUR TOUR", 860.0)];
                 for (label, cx) in cols {
@@ -2222,12 +2205,24 @@ impl App {
             return;
         }
         self.champ = None;
-        if self.solo.kind == DRIFT {
-            // alone on the road, from a standing start
+        if self.solo.kind == STAGE {
+            // alone on the road, from a standing start, against the record's ghost
             let map = self.solo.map_index();
-            let opts = RaceOptions { layout: self.solo.track_layout(), rolling: false, minutes: 0, ghost: false, ..self.solo.opts() };
-            let setup = RaceSetup { map, laps: 1, mode: Mode::Drift, entrants: vec![self.me(Driver::Player)], handling: self.profile.settings.handling(), quality: self.profile.settings.quality, opts, ghost: None };
-            self.begin(Race::new(&setup), Profile::drift_key(&track_key(map, opts.layout)));
+            let opts = RaceOptions { layout: self.solo.track_layout(), rolling: false, minutes: 0, ..self.solo.opts() };
+            let key = self.my_record_key(map, opts.layout);
+            let setup = RaceSetup { map, laps: 1, mode: Mode::Stage, entrants: vec![self.me(Driver::Player)], handling: self.profile.settings.handling(), quality: self.profile.settings.quality, opts, ghost: Ghost::load(&key) };
+            let mut race = Race::new(&setup);
+            // the medal times: the AI's run in this car, worked out once per car, parts and weather
+            let reference = format!("{key}|{}", opts.weather);
+            let time = match self.stage_refs.get(&reference) {
+                Some(t) => Some(*t),
+                None => race.stage_reference(),
+            };
+            if let Some(t) = time {
+                self.stage_refs.insert(reference, t);
+                race.targets = Some(targets(t));
+            }
+            self.begin(race, key);
             return;
         }
         let mut entrants = if self.solo.kind == RACE { self.opponents(self.solo.opponents, self.solo.difficulty) } else { Vec::new() };
@@ -2310,7 +2305,6 @@ impl App {
         self.record_key = record_key;
         self.finished = None;
         self.hud = Hud::new();
-        self.hud.drift_best = self.profile.drift.get(&self.record_key).map(|r| r.score);
         self.paused = false;
         self.in_settings = false;
         self.finish_wait = 0.0;
@@ -2352,11 +2346,7 @@ impl App {
         if let (Some(ai), Some(p)) = (self.autopilot.as_mut(), race.player) {
             let e = &race.entrants[p];
             let grip = road_grip(&e.car.params, race.world.map.road);
-            input = if race.mode == Mode::Drift {
-                self.drift_pilot.get_or_insert_with(DriftPilot::new).drive(&race.world.track, &e.car, &e.tp, grip, dt)
-            } else {
-                ai.drive(&race.world.track, &e.car, &e.tp, grip, &[], dt)
-            };
+            input = ai.drive(&race.world.track, &e.car, &e.tp, grip, &[], dt);
         }
         // offline races stop while paused; online the world keeps going
         if !self.paused || online {
@@ -2396,13 +2386,9 @@ impl App {
                     self.audio.play(Sfx::Hit(s));
                     self.knock = self.knock.max(s);
                 }
-                RaceEvent::Drift(d) => match d {
-                    DriftEvent::Banked(p) if p >= 150 => self.audio.play(Sfx::Chime((p as f32 / 4000.0).min(1.0))),
-                    DriftEvent::Lost(p) if p > 0 => self.audio.play(Sfx::Fail),
-                    DriftEvent::Link => self.audio.play(Sfx::Tick),
-                    _ => {}
-                },
-                RaceEvent::Lap { entrant, time, .. } if Some(entrant) == me && self.autopilot.is_none() && race.mode != Mode::Drift => {
+                RaceEvent::Penalty(_) => self.audio.play(Sfx::Fail),
+                RaceEvent::Split { .. } => self.audio.play(Sfx::Tick),
+                RaceEvent::Lap { entrant, time, .. } if Some(entrant) == me && self.autopilot.is_none() => {
                     if self.profile.offer_record(&self.record_key, time) {
                         record = true;
                         self.lap_record = true;
@@ -2417,6 +2403,11 @@ impl App {
                 }
                 RaceEvent::Finish { entrant, time } if Some(entrant) == me => {
                     self.audio.play(Sfx::Cash);
+                    // a medal on a rally stage rings, the brighter the better
+                    let won = race.targets.map_or(0, |t| medal(time, &t));
+                    if race.mode == Mode::Stage && won > 0 {
+                        self.audio.play(Sfx::Chime(won as f32 / 3.0));
+                    }
                     if let Some(net) = &self.net {
                         if let Some(id) = net.my_id() {
                             net.send(&Msg::Finish { id, time });
@@ -2465,8 +2456,8 @@ impl App {
             let everyone = race.all_finished();
             let timeout = self.finish_wait > if online { 30.0 } else { 45.0 };
             let skip = self.finish_wait > 1.0 && self.prompt.is_none() && !self.paused && (nav.ok || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter));
-            // alone on a drift road: time to see the film and the score card
-            let wait = if race.mode == Mode::Drift { 7.0 } else { 2.5 };
+            // alone on a rally stage: time to see the film and the time card
+            let wait = if race.mode == Mode::Stage { 7.0 } else { 2.5 };
             if (everyone && self.finish_wait > wait) || timeout || skip {
                 self.finish_race(map_index);
                 return;
@@ -2571,21 +2562,25 @@ impl App {
             }
             // training never ends by itself; nothing to pay
             Mode::Training => 0,
-            Mode::Drift => {
-                let total = race.drift.as_ref().map_or(0, |d| d.total);
-                let medal = crate::drift::medal(total, race.world.track.stage());
-                let mut p = DRIFT_PRIZES[medal];
-                lines.push(match medal {
-                    0 => format!("Score : {} pts, sans médaille : {}", fmt_points(total), fmt_money(p)),
-                    m => format!("Score : {} pts, médaille {} : {}", fmt_points(total), MEDALS[m - 1].to_lowercase(), fmt_money(p)),
+            Mode::Stage => {
+                let time = race.entrants[me].finish_time.filter(|t| *t < f32::MAX);
+                let won = match (time, race.targets) {
+                    (Some(t), Some(g)) => medal(t, &g),
+                    _ => 0,
+                };
+                let mut p = if time.is_some() { STAGE_PRIZES[won] } else { 0 };
+                lines.push(match (time, won) {
+                    (None, _) => "Spéciale non terminée : pas de prime".into(),
+                    (Some(t), 0) => format!("Temps : {}, sans médaille : {}", fmt_time(t), fmt_money(p)),
+                    (Some(t), m) => format!("Temps : {}, médaille {} : {}", fmt_time(t), MEDALS[m - 1].to_lowercase(), fmt_money(p)),
                 });
-                let done = race.entrants[me].finish_time.is_some_and(|t| t < f32::MAX);
-                if done && total > 0 && self.autopilot.is_none() {
-                    let date = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                    if self.profile.offer_drift(&self.record_key, DriftRecord { score: total, car: race.entrants[me].setup.car, date }) {
-                        p += 500;
-                        lines.push(format!("Nouveau record de drift : +{}", fmt_money(500)));
-                    }
+                if race.penalty > 0.0 {
+                    let n = (race.penalty / PENALTY).round() as usize;
+                    lines.push(format!("Dont {:.0} s de pénalité ({n} replacement{})", race.penalty, if n > 1 { "s" } else { "" }));
+                }
+                if self.lap_record {
+                    p += 500;
+                    lines.push(format!("Nouveau record de la spéciale : +{}", fmt_money(500)));
                 }
                 p
             }
@@ -2600,7 +2595,7 @@ impl App {
                 }
             }
         };
-        if self.lap_record && race.mode != Mode::TimeTrial {
+        if self.lap_record && !matches!(race.mode, Mode::TimeTrial | Mode::Stage) {
             lines.push("Nouveau record du tour !".into());
         }
 
@@ -2653,6 +2648,7 @@ impl App {
                     Some((format!("{tk}|course-{len_key}-{difficulty}-{opp}-{weather}"), format!("Course · {len_label} · {} · {opp} IA · {}", DIFFICULTIES[difficulty].0, WEATHERS[weather]), false))
                 }
                 Mode::TimeTrial => Some((format!("{tk}|chrono-{weather}"), format!("Contre-la-montre · {}", WEATHERS[weather]), true)),
+                Mode::Stage => Some((format!("{tk}|speciale-{weather}"), format!("Spéciale · {}", WEATHERS[weather]), true)),
                 _ => None,
             };
             if let Some((key, label, by_lap)) = board {
@@ -2672,12 +2668,16 @@ impl App {
                 ResultRow { name: e.setup.name.clone(), car: e.setup.car, paint: e.setup.paint, time: e.finish_time.filter(|t| *t < f32::MAX), best: e.best_lap, mine: i == me }
             })
             .collect();
-        self.lap_record = false;
-        let drift = race.drift.clone().map(|d| {
-            let stage = race.world.track.stage();
-            (crate::drift::medal(d.total, stage), d, stage)
+        let stage = (race.mode == Mode::Stage).then(|| {
+            let time = race.entrants[me].finish_time.filter(|t| *t < f32::MAX);
+            let won = match (time, race.targets) {
+                (Some(t), Some(g)) => medal(t, &g),
+                _ => 0,
+            };
+            StageResult { time, medal: won, targets: race.targets, penalty: race.penalty, record: self.lap_record, metres: race.world.track.stage() }
         });
-        self.outcome = Some(Outcome { rows, position, prize, lines, drift: drift.map(|(m, d, st)| (d, m, st)) });
+        self.lap_record = false;
+        self.outcome = Some(Outcome { rows, position, prize, lines, stage });
         if let Some(Net::Host(h)) = &mut self.net {
             h.end_race();
         }
@@ -2699,12 +2699,11 @@ impl App {
         let w = 860.0 * s;
         let x = 60.0 * s;
         let top = 180.0 * s;
-        if let Some((d, medal, stage)) = &o.drift {
+        if let Some(st) = &o.stage {
             let road = self.finished.as_ref().map_or("", |r| r.world.map.name);
-            title("Résultats", &format!("Drift · {road}"));
+            title("Résultats", &format!("Spéciale · {road}"));
             self.money_corner();
-            let time = o.rows.iter().find(|r| r.mine).and_then(|r| r.time);
-            draw_drift_card(d, *medal, *stage, time, x, top, w);
+            draw_stage_card(st, x, top, w);
             let ly = top + 300.0 * s;
             for (k, l) in o.lines.iter().enumerate() {
                 text(l, x, ly + k as f32 * 28.0 * s, 21.0 * s, WHITE);
@@ -2814,10 +2813,10 @@ impl App {
             Mode::TimeTrial => "Contre-la-montre",
             Mode::Training => "Entraînement",
             Mode::Online => "En ligne",
-            Mode::Drift => "Drift",
+            Mode::Stage => "Spéciale",
         };
         let place = match self.outcome.as_ref() {
-            Some(Outcome { drift: Some((d, _, _)), .. }) => format!(" · {} pts", fmt_points(d.total)),
+            Some(Outcome { stage: Some(st), .. }) => st.time.map_or(String::new(), |t| format!(" · {}", fmt_time(t))),
             Some(o) => format!(" · {} place", ordinal_place(o.position)),
             None => String::new(),
         };
@@ -3077,14 +3076,14 @@ impl App {
 
     // ================================================================ benchmark
 
-    /// TORQUE_BENCH: a race on circuit `map` with the AI driving, or a drift
-    /// run on a road (`map` past the circuits), chase camera; returns the size
+    /// TORQUE_BENCH: a race on circuit `map` with the AI driving, or a rally
+    /// stage on a road (`map` past the circuits), chase camera; returns the size
     /// of its scenery (vertices, triangles).
     pub fn bench_race(&mut self, map: usize) -> (usize, usize) {
         self.autopilot.get_or_insert_with(|| AiDriver::new(0.95, 0.0));
         self.solo = SoloSetup { kind: RACE, map, trace: 0, width: 0, rolling: false, opponents: 5, weather: 0, ..self.solo };
         if map >= MAP_COUNT {
-            self.solo = SoloSetup { kind: DRIFT, map: 0, road: map - MAP_COUNT, road_reverse: false, ..self.solo };
+            self.solo = SoloSetup { kind: STAGE, map: 0, road: map - MAP_COUNT, road_reverse: false, ..self.solo };
         }
         self.start_solo();
         if let Some(r) = self.race.as_mut() {
@@ -3368,28 +3367,27 @@ impl App {
             }
             8100 => Some("replay-library"),
             8110 => {
-                // the drift mode: the menu on the docks road
+                // the rally stages: the menu on the docks road
                 self.watching = None;
                 self.profile.car = 1;
-                self.solo = SoloSetup { kind: DRIFT, road: 1, road_reverse: false, ..self.solo };
+                self.solo = SoloSetup { kind: STAGE, road: 1, road_reverse: false, ..self.solo };
                 self.go(Screen::Solo);
                 self.menu.sel = 1;
                 None
             }
-            8140 => Some("solo-drift"),
+            8140 => Some("solo-stage"),
             8150 => {
-                // the mountain road at dusk, the drift pilot at the wheel
-                self.tour_caught = false;
+                // the mountain road at dusk, the AI at the wheel
+                self.tour_mark = None;
                 self.solo.road = 0;
                 self.start_solo();
                 None
             }
-            9000 => Some("drift-lacets"),
-            f if (9010..10800).contains(&f) && self.caught_slide(200) => Some("drift-slide"),
-            10800 if !self.tour_caught => Some("drift-slide"),
-            10810 => {
+            8600 => Some("stage-lacets"),
+            f if (8610..11500).contains(&f) && self.caught_split(f) => Some("stage-split"),
+            11500 if self.tour_mark.is_none() => Some("stage-split"),
+            11510 => {
                 // the docks at night, from the far chase camera
-                self.tour_caught = false;
                 self.solo.road = 1;
                 self.start_solo();
                 if let Some(r) = self.race.as_mut() {
@@ -3397,45 +3395,57 @@ impl App {
                 }
                 None
             }
-            11400 => Some("drift-docks"),
-            f if (11410..13200).contains(&f) && self.caught_slide(60) => Some("drift-slide-docks"),
-            13200 if !self.tour_caught => Some("drift-slide-docks"),
-            13210 => {
-                // the canyon road the other way round, in the rally car
+            12100 => {
+                // put back on the road: five seconds lost
+                if let Some(r) = self.race.as_mut() {
+                    if let Some(p) = r.player {
+                        r.respawn(p);
+                    }
+                }
+                None
+            }
+            12130 => Some("stage-penalty"),
+            12140 => {
+                // the canyon road the other way round, in the rally car, to the finish
+                self.tour_mark = None;
                 self.profile.car = 3;
                 self.solo.road = 2;
                 self.solo.road_reverse = true;
                 self.start_solo();
                 None
             }
-            14000 => Some("drift-canyon"),
-            14010 => {
-                if let Some(r) = self.race.as_mut() {
-                    r.warp_to_finish(70.0);
-                }
-                None
-            }
-            14230 => Some("drift-finish"),
-            14500 => Some("drift-film"),
-            14610 => {
+            12600 => Some("stage-canyon"),
+            f if (12610..20000).contains(&f) && self.tour_finished(f, 20) => Some("stage-finish"),
+            f if (12610..20000).contains(&f) && self.tour_finished(f, 290) => Some("stage-film"),
+            f if (12610..20000).contains(&f) && self.tour_finished(f, 400) => {
                 if let Some(idx) = self.race.as_ref().map(map_of) {
                     self.finish_race(idx);
                 }
                 None
             }
-            14660 => Some("drift-results"),
-            14670 => Some("end"),
+            f if (12610..20000).contains(&f) && self.tour_finished(f, 450) => Some("stage-results"),
+            f if (12610..20000).contains(&f) && self.tour_finished(f, 460) => Some("end"),
+            20000 => Some("end"),
             _ => None,
         }
     }
 
-    /// Screenshot tour: true once per run, the first frame the player holds a
-    /// slide worth `points`.
-    fn caught_slide(&mut self, points: u32) -> bool {
-        let sliding = self.race.as_ref().and_then(|r| r.drift.as_ref()).is_some_and(|d| d.sliding && d.pending() >= points);
-        let fresh = sliding && !self.tour_caught;
-        self.tour_caught |= sliding;
-        fresh
+    /// Screenshot tour: true `after` frames after the player crossed the
+    /// finish of the stage.
+    fn tour_finished(&mut self, frame: u32, after: u32) -> bool {
+        if self.tour_mark.is_none() && self.race.as_ref().is_some_and(|r| r.player_finished()) {
+            self.tour_mark = Some(frame);
+        }
+        self.tour_mark.is_some_and(|m| frame == m + after)
+    }
+
+    /// Screenshot tour: true half a second after the player's first split
+    /// time of the stage, while its message is on screen.
+    fn caught_split(&mut self, frame: u32) -> bool {
+        if self.tour_mark.is_none() && self.race.as_ref().is_some_and(|r| r.sectors[0].is_some()) {
+            self.tour_mark = Some(frame);
+        }
+        self.tour_mark == Some(frame.saturating_sub(30))
     }
 }
 

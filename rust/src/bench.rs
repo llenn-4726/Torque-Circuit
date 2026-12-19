@@ -1,4 +1,4 @@
-//! TORQUE_BENCH=seconds: a race on every circuit and a drift run on every
+//! TORQUE_BENCH=seconds: a race on every circuit and a rally stage on every
 //! road with the AI driving the player's car, then the garage turntable with
 //! every car; prints the frame times of each part (vsync off, to see how
 //! fast a frame really is).

@@ -26,11 +26,11 @@ pub enum Sfx {
     Grind,
     /// a bang in the exhaust, with its strength 0..1
     Pop(f32),
-    /// a drift chain banked: a rising arpeggio, longer for a bigger chain (0..1)
+    /// a medal won on a stage: a rising arpeggio, longer for a better medal (0..1)
     Chime(f32),
-    /// a drift chain lost
+    /// a penalty: the car put back on the road
     Fail,
-    /// a drift linked to the other side
+    /// a split time of a stage
     Tick,
 }
 

@@ -4,7 +4,7 @@
 
 use crate::ai::{road_grip, wrap_angle, AiDriver};
 use crate::cars::{all_specs, build_tuned, fit_parts, Handling, Levels, Livery};
-use crate::drift::{DriftEvent, DriftScore};
+use crate::stage::PENALTY;
 use crate::gfx::{to3, with_alpha, Batch, Billboards};
 use crate::maps::all_maps;
 use crate::physics::{Car, Gearbox, Input, Shift, Surface};
@@ -143,6 +143,8 @@ pub struct CornerHint {
     pub left: bool,
     /// metres before braking must start (<= 0: brake now)
     pub brake_in: f32,
+    /// radius of the corner (m), for the pace notes
+    pub radius: f32,
 }
 
 /// Prize for finishing at `position` (1 = winner): `PRIZES` times the
@@ -159,8 +161,8 @@ pub enum Mode {
     Online,
     /// free driving: no opponents, no countdown, no clock, no laps
     Training,
-    /// alone on an open road from the start to the finish, scored on the slides
-    Drift,
+    /// a rally stage: alone on an open road from the start to the finish, against the clock
+    Stage,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -344,8 +346,10 @@ pub enum RaceEvent {
     Shift(Shift),
     /// a bang in the player's exhaust, with its strength 0..1
     Backfire(f32),
-    /// the player's drift chain: banked, lost or linked
-    Drift(DriftEvent),
+    /// a stage: the player put back on the road, these seconds added
+    Penalty(f32),
+    /// the player through a split of a stage (0, 1): the gap to the reference, if any
+    Split { sector: usize, delta: Option<f32> },
 }
 
 pub struct Race {
@@ -360,8 +364,10 @@ pub struct Race {
     corners: Vec<(usize, f32, bool)>,
     /// timed race: the leader crossed the line after the time ran out
     pub flag: bool,
-    /// drift mode: the player's score
-    pub drift: Option<DriftScore>,
+    /// a stage: the seconds of penalty the player took
+    pub penalty: f32,
+    /// a stage: the medal times (bronze, silver, gold), worked out for the player's car
+    pub targets: Option<[f32; 3]>,
     /// every car, 20 times a second, for the replay
     pub recording: Recording,
     rec_next: f32,
@@ -384,6 +390,9 @@ pub struct Race {
     /// race clock: negative during the countdown
     pub clock: f32,
     pub events: Vec<RaceEvent>,
+    /// events of calls made between two updates (a respawn asked by the
+    /// player), handed out by the next update
+    queued: Vec<RaceEvent>,
     pub camera: Camera3D,
     pub cam_mode: usize,
     /// no end-of-race film (tests, the screenshot tour's own cameras)
@@ -413,7 +422,7 @@ impl Race {
         let world = World::new(map, setup.opts.layout, setup.quality);
         let n = world.track.len();
         let seg = world.track.length / n as f32;
-        let rolling = setup.opts.rolling && setup.mode != Mode::Drift;
+        let rolling = setup.opts.rolling && setup.mode != Mode::Stage;
         let rolling_back = if rolling { (ROLLING_BACK / seg).round() as isize } else { 0 };
         let mut entrants = Vec::new();
         for (slot, e) in setup.entrants.iter().enumerate() {
@@ -482,7 +491,8 @@ impl Race {
             line,
             corners,
             flag: false,
-            drift: (setup.mode == Mode::Drift).then(DriftScore::default),
+            penalty: 0.0,
+            targets: None,
             recording: Recording { start: clock, frames: Vec::new() },
             rec_next: clock,
             lap_rec: LapRecorder::default(),
@@ -498,6 +508,7 @@ impl Race {
             player,
             clock,
             events: Vec::new(),
+            queued: Vec::new(),
             camera: Camera3D::default(),
             cam_mode: 0,
             cinematic_off: false,
@@ -585,9 +596,13 @@ impl Race {
 
     /// Puts a car back on the road at its last checkpoint.
     pub fn respawn(&mut self, i: usize) {
-        if Some(i) == self.player {
-            if let Some(d) = self.drift.as_mut() {
-                d.drop_chain();
+        // on a stage the clock pays for it
+        if Some(i) == self.player && self.mode == Mode::Stage {
+            let e = &mut self.entrants[i];
+            if e.started && e.finish_time.is_none() {
+                e.lap_start -= PENALTY;
+                self.penalty += PENALTY;
+                self.queued.push(RaceEvent::Penalty(PENALTY));
             }
         }
         let e = &self.entrants[i];
@@ -610,29 +625,12 @@ impl Race {
         e.stuck = 0.0;
     }
 
-    /// Screenshot tour: the player put `back` metres before the finish of an
-    /// open road, under way, every checkpoint before it passed (the chain in
-    /// progress banked).
-    pub fn warp_to_finish(&mut self, back: f32) {
-        let (Some(p), true) = (self.player, self.world.track.open) else { return };
-        if let Some(d) = self.drift.as_mut() {
-            d.bank();
-        }
-        let track = &self.world.track;
-        let idx = track.step(track.finish, -((back / crate::track::ROAD_STEP).round() as isize));
-        let (dir, last) = (track.dir[idx], track.checkpoint_index(CHECKPOINTS - 1));
-        self.put_on_road(p, idx, 0.0);
-        let e = &mut self.entrants[p];
-        e.car.vel = dir * 22.0;
-        e.next_cp = CHECKPOINTS;
-        e.last_cp_index = last;
-    }
-
     // ---------------------------------------------------------------- update
 
     /// Advances the race by `dt`; `player_input` drives the local player.
     pub fn update(&mut self, dt: f32, player_input: Input) {
         self.events.clear();
+        self.events.append(&mut self.queued);
         let dt = dt.min(0.1);
         let was_running = self.started();
         self.clock += dt;
@@ -758,7 +756,6 @@ impl Race {
         }
         if self.started() {
             self.update_laps(n);
-            self.update_drift(dt);
         }
         self.update_stuck(dt);
         self.update_body(dt);
@@ -787,13 +784,17 @@ impl Race {
         if e.started && e.finish_time.is_none() && self.mode != Mode::Training {
             let t = self.clock - e.lap_start;
             self.lap_rec.push(t, e.tp.index, e.car.pos, e.car.heading, e.car.steer);
-            let n = self.n();
             for k in 0..SECTORS - 1 {
                 if self.sectors[k].is_none() {
-                    let at = self.lap_rec.splits.get((k + 1) * n / SECTORS).copied().unwrap_or(-1.0);
+                    let at = self.lap_rec.splits.get(self.sector_index(k + 1)).copied().unwrap_or(-1.0);
                     if at >= 0.0 {
-                        let before = if k == 0 { 0.0 } else { self.lap_rec.splits[k * n / SECTORS].max(0.0) };
+                        let before = if k == 0 { 0.0 } else { self.lap_rec.splits[self.sector_index(k)].max(0.0) };
                         self.sectors[k] = Some(at - before);
+                        if self.mode == Mode::Stage {
+                            // the split time against the reference's
+                            let delta = self.reference().and_then(|g| g.splits.get(self.sector_index(k + 1)).copied()).filter(|g| *g >= 0.0).map(|g| at - g);
+                            self.events.push(RaceEvent::Split { sector: k, delta });
+                        }
                     }
                 }
             }
@@ -808,13 +809,32 @@ impl Race {
         }
     }
 
+    /// Reference time of a rally stage: the AI at 0.95 in the player's car,
+    /// on a road as wet as the weather makes it on average (a shower of the
+    /// variable weather wets about half of it).
+    pub fn stage_reference(&self) -> Option<f32> {
+        let me = self.entrants.iter().find(|e| e.setup.driver == Driver::Player)?;
+        let map = self.world.map;
+        let wet = [0.0, 0.6, 0.9, 0.5][self.weather.kind];
+        let weather = Weather { wet, ..Weather::new(self.weather.kind) };
+        let road = scaled(map.road, weather.grip(true, map.road.loose > 0.5));
+        let off_road = scaled(map.off_road, weather.off_grip());
+        crate::ai::stage_time(&self.world.track, road, off_road, &me.car.params, 0.95)
+    }
+
+    /// Where sector `k` starts (0..=SECTORS): along the lap, or from the start
+    /// to the finish of an open road.
+    pub fn sector_index(&self, k: usize) -> usize {
+        let t = &self.world.track;
+        if t.open { t.start + k * (t.finish - t.start) / SECTORS } else { k * self.n() / SECTORS }
+    }
+
     /// Sector times of a ghost lap.
     pub fn ghost_sectors(&self, g: &Ghost) -> [Option<f32>; SECTORS] {
-        let n = self.n();
         let mut out = [None; SECTORS];
         let mut before = 0.0;
         for (k, slot) in out.iter_mut().enumerate() {
-            let at = if k == SECTORS - 1 { g.lap } else { g.splits.get((k + 1) * n / SECTORS).copied().unwrap_or(-1.0) };
+            let at = if k == SECTORS - 1 { g.lap } else { g.splits.get(self.sector_index(k + 1)).copied().unwrap_or(-1.0) };
             if at < 0.0 {
                 return out;
             }
@@ -836,7 +856,7 @@ impl Race {
 
     /// Where the time trial ghost is now.
     pub fn ghost_pose(&self) -> Option<(CarPose, usize, usize)> {
-        if self.mode != Mode::TimeTrial || !self.opts.ghost || self.replay.is_some() {
+        if !matches!(self.mode, Mode::TimeTrial | Mode::Stage) || !self.opts.ghost || self.replay.is_some() {
             return None;
         }
         let e = &self.entrants[self.player?];
@@ -874,7 +894,20 @@ impl Race {
         let need = ((v * v - vc * vc) / (2.0 * decel)).max(0.0);
         // braking ends a little before the apex, where the turn starts
         let entry = (dist - radius * 0.3).max(0.0);
-        Some(CornerHint { dist, kmh: vc * 3.6, left, brake_in: entry - need })
+        Some(CornerHint { dist, kmh: vc * 3.6, left, brake_in: entry - need, radius })
+    }
+
+    /// The player's next corners within `reach` metres, nearest first: (metres
+    /// to the apex, turns left, radius m), for the co-driver's pace notes.
+    pub fn corners_ahead(&self, reach: f32, count: usize) -> Vec<(f32, bool, f32)> {
+        let Some(p) = self.player else { return Vec::new() };
+        let e = &self.entrants[p];
+        let track = &self.world.track;
+        let seg = track.length / self.n() as f32;
+        let mut ahead: Vec<(f32, bool, f32)> = self.corners.iter().map(|c| (track.past(e.tp.index, c.0) as f32 * seg - e.tp.t * seg, c.2, c.1)).filter(|c| c.0 > 0.0 && c.0 < reach).collect();
+        ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ahead.truncate(count);
+        ahead
     }
 
     // ---------------------------------------------------------------- replay
@@ -1010,7 +1043,7 @@ impl Race {
             if mine {
                 let g = self.lap_rec.finish(car, paint, lap_time);
                 // the last sector, then the session's best sectors
-                let before = g.splits.get((SECTORS - 1) * n / SECTORS).copied().unwrap_or(-1.0);
+                let before = g.splits.get(self.sector_index(SECTORS - 1)).copied().unwrap_or(-1.0);
                 if before >= 0.0 {
                     self.sectors[SECTORS - 1] = Some(lap_time - before);
                 }
@@ -1039,38 +1072,15 @@ impl Race {
             };
             if done {
                 self.flag = true;
-                self.entrants[i].finish_time = Some(self.clock);
-                // the drift chain in progress at the line counts
-                if let (true, Some(d)) = (mine, self.drift.as_mut()) {
-                    if d.chain > 0.0 {
-                        let points = d.bank();
-                        self.events.push(RaceEvent::Drift(DriftEvent::Banked(points)));
-                    }
-                }
-                self.events.push(RaceEvent::Finish { entrant: i, time: self.clock });
+                // a stage is timed from the start, penalties included
+                let time = if self.mode == Mode::Stage { lap_time } else { self.clock };
+                self.entrants[i].finish_time = Some(time);
+                self.events.push(RaceEvent::Finish { entrant: i, time });
             }
         }
         if mine && self.entrants[i].finish_time.is_none() {
             self.lap_rec.start(n);
             self.sectors = [None; SECTORS];
-        }
-    }
-
-    /// The player's drift score, from the start line to the finish line.
-    fn update_drift(&mut self, dt: f32) {
-        let Some(p) = self.player else { return };
-        let e = &self.entrants[p];
-        if self.drift.is_none() || !e.started || e.finish_time.is_some() {
-            return;
-        }
-        let track = &self.world.track;
-        // room between the side of the car and the wall (or the edge of the road)
-        let wall = track.width * 0.5 + if self.world.map.barriers { RAIL_GAP } else { 0.0 };
-        let edge = wall - e.tp.offset.abs() - 1.0;
-        let hit = self.events.iter().fold(0.0f32, |m, ev| if let RaceEvent::Hit(s) = ev { m.max(*s) } else { m });
-        let (slip, speed, on_road) = (e.car.slip_angle(), e.car.speed(), !e.off_road);
-        if let Some(ev) = self.drift.as_mut().and_then(|d| d.update(dt, slip, speed, on_road, edge, hit)) {
-            self.events.push(RaceEvent::Drift(ev));
         }
     }
 
@@ -1678,17 +1688,21 @@ pub(crate) mod tests {
         EntrantSetup { name: name.into(), car, paint: car, livery: Livery::default(), levels: [0; PART_COUNT], driver: Driver::Ai, skill, net_id: 0, tune: 0, style: 0 }
     }
 
-    /// Drift mode on every open road, both ways: a player driven by the AI
-    /// goes from the start line to the finish line, then stops before the tyre wall.
+    /// A stage on every open road, both ways: a player driven by the AI gets
+    /// to the finish, its time is the clock from the start, it beats bronze,
+    /// and the car stops before the tyre wall at the end of the road.
     #[test]
-    fn a_drift_run_reaches_the_finish_of_every_road() {
+    fn a_stage_reaches_the_finish_of_every_road() {
         for road in 0..crate::maps::ROAD_COUNT {
             for reverse in [false, true] {
                 let map = crate::maps::MAP_COUNT + road;
                 let me = EntrantSetup { driver: Driver::Player, ..ai("Moi", 0, 0.95) };
                 let opts = RaceOptions { layout: Layout { reverse, ..Layout::default() }, ..RaceOptions::default() };
-                let setup = RaceSetup { map, laps: 1, mode: Mode::Drift, entrants: vec![me], handling: Handling::default(), quality: 0, opts, ghost: None };
+                let setup = RaceSetup { map, laps: 1, mode: Mode::Stage, entrants: vec![me], handling: Handling::default(), quality: 0, opts, ghost: None };
                 let mut race = Race::new(&setup);
+                let m = &all_maps()[map];
+                let reference = crate::ai::stage_time(&race.world.track, m.road, m.off_road, &race.entrants[0].car.params, 0.95).expect("the reference run gets to the finish");
+                let targets = crate::stage::targets(reference);
                 let mut pilot = AiDriver::new(0.95, 0.0);
                 let mut t = 0.0;
                 while !race.all_finished() && t < 400.0 {
@@ -1698,54 +1712,55 @@ pub(crate) mod tests {
                     race.update(1.0 / 60.0, input);
                     t += 1.0 / 60.0;
                 }
-                let name = all_maps()[map].name;
+                let name = m.name;
                 assert!(race.all_finished(), "{name} (reverse {reverse}): not at the finish in {t:.0} s, at {} of {}", race.entrants[0].tp.index, race.world.track.finish);
+                let time = race.entrants[0].finish_time.unwrap();
                 for _ in 0..60 * 12 {
                     race.update(1.0 / 60.0, Input::default());
                 }
                 let e = &race.entrants[0];
-                println!("{name} (reverse {reverse}): {:.1} s, {} pts, stopped {:.0} m before the end", e.finish_time.unwrap(), race.drift.as_ref().unwrap().total, (race.world.track.len() - 1 - e.tp.index) as f32 * race.world.track.length / race.world.track.len() as f32);
+                println!("{name} (reverse {reverse}): {time:.1} s (reference {reference:.1} s, medals {targets:?}), stopped {:.0} m before the end", (race.world.track.len() - 1 - e.tp.index) as f32 * race.world.track.length / race.world.track.len() as f32);
+                assert!((time - race.clock).abs() > 1.0 && time > 30.0, "{name}: the stage time is the time from the start");
+                assert!(crate::stage::medal(time, &targets) >= 1, "{name}: an AI driver at 0.95 earns a medal ({time:.1} s against {targets:?})");
                 assert!(e.car.speed() < 1.0 && e.tp.index + 4 < race.world.track.len(), "{name}: the car stops before the tyre wall");
             }
         }
     }
 
-    /// A slide in drift mode scores, and the chain is banked once the car straightens up.
+    /// On a stage, "R" costs five seconds and the splits are announced.
     #[test]
-    fn a_slide_on_the_road_is_scored_and_banked() {
+    fn a_respawn_on_a_stage_costs_five_seconds() {
         let me = EntrantSetup { driver: Driver::Player, ..ai("Moi", 1, 0.95) };
-        let setup = RaceSetup { map: crate::maps::MAP_COUNT + 2, laps: 1, mode: Mode::Drift, entrants: vec![me], handling: Handling::default(), quality: 0, opts: RaceOptions::default(), ghost: None };
+        let setup = RaceSetup { map: crate::maps::MAP_COUNT + 1, laps: 1, mode: Mode::Stage, entrants: vec![me], handling: Handling::default(), quality: 0, opts: RaceOptions::default(), ghost: None };
         let mut race = Race::new(&setup);
         let dt = 1.0 / 60.0;
         let mut pilot = AiDriver::new(0.95, 0.0);
-        let drive = |race: &mut Race, pilot: &mut AiDriver| {
+        let (mut penalties, mut splits, mut t) = (0, 0, 0.0f32);
+        let mut respawned = false;
+        while !race.all_finished() && t < 300.0 {
+            let e = &race.entrants[0];
+            if e.started && !respawned && t > 20.0 {
+                race.respawn(0);
+                respawned = true;
+            }
             let e = &race.entrants[0];
             let grip = road_grip(&e.car.params, race.world.map.road);
             let input = pilot.drive(&race.world.track, &e.car, &e.tp, grip, &[], dt);
             race.update(dt, input);
-        };
-        while !race.entrants[0].started {
-            drive(&mut race, &mut pilot);
-        }
-        // the car pointing 35° away from where it goes, at 80 km/h
-        let e = &mut race.entrants[0];
-        let along = e.car.forward();
-        e.car.heading += 0.6;
-        e.car.vel = along * 22.0;
-        let (mut peak, mut banked) = (0.0f32, 0);
-        for _ in 0..(5.0 / dt) as usize {
-            drive(&mut race, &mut pilot);
-            peak = peak.max(race.drift.as_ref().unwrap().chain);
+            t += dt;
             for ev in &race.events {
-                if let RaceEvent::Drift(DriftEvent::Banked(p)) = ev {
-                    banked += p;
+                match ev {
+                    RaceEvent::Penalty(s) => penalties += *s as i32,
+                    RaceEvent::Split { .. } => splits += 1,
+                    _ => {}
                 }
             }
         }
-        let d = race.drift.as_ref().unwrap();
-        println!("peak chain {peak:.0}, banked {banked}, max angle {:.0}°", d.max_angle);
-        assert!(peak > 10.0, "the slide scored");
-        assert!(banked > 0 && d.total == banked, "the chain was banked");
+        let time = race.entrants[0].finish_time.expect("finished");
+        assert_eq!(penalties, 5);
+        assert_eq!(race.penalty, 5.0);
+        assert_eq!(splits, SECTORS - 1, "a split at each sector");
+        assert!((time - (race.clock + 5.0)).abs() < 0.05, "the penalty is in the time: {time:.2} s at clock {:.2} s", race.clock);
     }
 
     /// A full 2-lap race with 6 AI cars on every map: everybody finishes, in a sane time.
