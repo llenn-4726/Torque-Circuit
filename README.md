@@ -75,7 +75,7 @@ cd rust && cargo run --release
 - **Multiplayer**: one player hosts, the others pick the game in the LAN list or type the host's IP (up to 6 players,
   TCP port 47820, LAN discovery on UDP 47821). The host chooses circuit, layout, width, weather and collisions. A player
   who leaves or stops answering is announced: carry on, kick (host), wait for the host, or go back to the lobby.
-- **Garage**: 6 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions). Every part is a trade-off (weight, grip on asphalt against grip on dirt). Three **saved setups** per car
+- **Garage**: 9 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions). Every part is a trade-off (weight, grip on asphalt against grip on dirt). Three **saved setups** per car
   (Polyvalent, Route, Terre by default), each with its fitted parts and a chassis preparation (Polyvalent, Asphalte:
   lower and stiffer, Terre: higher and softer). A test circuit shows the estimated lap time, braking distance and speed
   in the tightest corner, and how the selected change moves them.
@@ -109,7 +109,9 @@ cd rust && cargo run --release
   fire in their order and each pulse rings in that car's exhaust pipe and silencer. Lynx: high-revving four with a
   second cam profile at the top; Bison: cross-plane V8 with its uneven burble and a lumpy idle; Ridge: six-cylinder
   turbo-diesel that knocks at idle; Vortex: rally turbo four with anti-lag bangs and straight-cut gear whine; Aster:
-  raspy mid-mounted turbo V6; Kestrel: twin-carburettor four with a loud intake. Turbos whistle as they spool (a turbo
+  raspy mid-mounted turbo V6; Kestrel: twin-carburettor four with a loud intake; Sabre: V12 firing every 60 degrees,
+  a smooth wail up to 8 200 rpm; Comet: twin-rotor rotary, raspy and loping, up to 9 000 rpm; Mesa: supercharged V8
+  with the blower's whine rising over its burble. Turbos whistle as they spool (a turbo
   fitted in the garage too), the limiter cuts the firings, lifting off at high revs crackles. The nearest opponent is
   heard with its own engine, fading with distance and higher in pitch as it closes in.
 - **Smoke and sound**: exhaust haze from each tailpipe, bangs and flames on lift-off at high revs, thick tyre smoke
@@ -138,18 +140,26 @@ cd rust && cargo run --release
 | Vortex R4 | rally hatchback, 4WD turbo | 230.7 km/h | 3.84 s | 41.6 m | 1.04 g |
 | Aster B | mid-engined rally coupé, RWD | 228.1 km/h | 4.52 s | 39.8 m | 1.08 g |
 | Kestrel 1600 | classic rally saloon, RWD | 197.1 km/h | 5.78 s | 41.3 m | 0.99 g |
+| Sabre V12 | front-engined V12 grand tourer, RWD | 265.2 km/h | 4.80 s | 48.5 m | 1.14 g |
+| Comet RX | rotary-engined coupé, RWD | 233.1 km/h | 4.84 s | 43.7 m | 1.11 g |
+| Mesa TT | desert trophy truck, supercharged V8, RWD | 236.7 km/h | 5.33 s | 57.9 m | 0.98 g |
 
 The models follow the proportions of real vehicle classes, with invented names (no real make is copied): a low
 two-seat coupé, a long front-engined muscle car, a tall SUV on big tyres, a short turbo hatchback with a big wing and
-mud flaps, a wedge-shaped mid-engined coupé with engine louvres and a pod of spot lamps, and a boxy two-door saloon
-with round lamps and chrome bumpers. Each body is lofted through cross-sections (wheelbase, overhangs,
+mud flaps, a wedge-shaped mid-engined coupé with engine louvres and a pod of spot lamps, a boxy two-door saloon
+with round lamps and chrome bumpers, a long-bonnet grand tourer with swept headlights, side gills, four round tail
+lamps and four tailpipes, a wedge coupé with raised pop-up headlamps and a glass hatch, and a desert trophy truck with
+long-travel arch flares, lug tyres, a bar of lamps on the roof, a cage over the bed and its spare wheel. Each body is lofted through cross-sections (wheelbase, overhangs,
 ground clearance, tumblehome of the cabin), with smooth shading along the car, wheel arches, spoked rims and brake
 callipers, headlights and tail lights, grille, mirrors, door seams, a spoiler or roof rails and a spare wheel.
 
 Among the first three cars, each has a circuit where it is the fastest: the Bison (with the Lynx) at night, the Lynx in
-the mountains, the Ridge on the dirt. The rally cars are a class of their own: the Vortex R4 is the fastest on gravel
-and dirt, the Ridge on snow; the Aster B is quick everywhere but never first; the Kestrel 1600 is the slowest and the
-most playful. All parts at level 3 save over 8 % per lap everywhere.
+the mountains, the Ridge on the dirt. The rally cars are a class of their own: the Vortex R4 is the fastest on gravel,
+dirt and snow, the Ridge next on snow; the Aster B is quick everywhere but never first; the Kestrel 1600 is the slowest
+and the most playful. The Sabre V12 has the highest top speed and is about as quick as the Bison at night, but its
+weight costs it in the mountains and under braking; the Comet RX is light and quick on tarmac without leading; the
+Mesa TT is slow on tarmac, beats the Ridge on the open dirt of the canyon and the Combes, and loses to it on snow. All
+parts at level 3 save over 8 % per lap everywhere.
 
 | Part | Level 1 / 2 / 3 | Gain | Cost |
 |---|---|---|---|
@@ -260,7 +270,7 @@ A save is never lost in silence:
 | Module | Role |
 |---|---|
 | `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve (and a softer one on gravel), weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, engine braking, locked wheels without ABS, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres, gravity on slopes, six-speed gearbox (automatic or manual), downforce of the wings |
-| `cars.rs` | the 6 cars (physics, model sections), upgrade effects and prices, wings, kits, engine swaps, paints and liveries, stats measured by a virtual test drive |
+| `cars.rs` | the 9 cars (physics, model sections), upgrade effects and prices, wings, kits, engine swaps, paints and liveries, stats measured by a virtual test drive |
 | `models.rs`, `carmesh.rs` | the car models: cross-sections lofted into a smooth body, stickers laid on it (windows, lamps, livery, number), 3D parts (bonnets, roof parts, tailpipes, wings) and detailed wheels; the meshes leave the paint out, so one mesh serves every colour and finish |
 | `maps.rs`, `track.rs` | the 5 circuits (polar curves) and the 3 roads (straights and bends), surfaces, relief, lighting, scenery placed by a seeded RNG |
 | `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking; the reference run of a rally stage |
@@ -269,14 +279,14 @@ A save is never lost in silence:
 | `replay.rs` | ghost laps (recording, playback, live gap, JSON files), the replay of the whole race, replay files (save, list, export, import) |
 | `world.rs`, `gfx.rs`, `gpu.rs` | 3D: ground, road and scenery baked into meshes by chunk and kept on the graphics card, drawn when in view; sky dome, car models lit per pixel with the sky reflected in paint and glass (paint colours and finish given at draw time: metallic, pearl, colour-shift, matt, chrome; a carbon weave), the cockpit interior, sky/ground ambient, distance fog shader, billboards, text |
 | `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer, rev counter and gear), stage HUD, menu widgets, screens |
-| `audio.rs` | procedural sound: each engine's firings through its exhaust (pipe echoes, resonances, silencer), intake, turbo, diesel knock, crackle, gear whine, the nearest opponent's engine; gear clunk, blow-off, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes |
+| `audio.rs` | procedural sound: each engine's firings through its exhaust (pipe echoes, resonances, silencer), intake, turbo, supercharger, diesel knock, crackle, gear whine, the nearest opponent's engine; gear clunk, blow-off, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes |
 | `bench.rs` | `TORQUE_BENCH`: frame times on every circuit and road, then the garage |
 | `net.rs`, `referee.rs` | online play and the host's checks, see below |
 | `profile.rs`, `input.rs` | save file, keyboard and gamepad |
 
 ### Online protocol
 
-WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 8. The host is player 0 and relays the
+WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 9. The host is player 0 and relays the
 messages; it overwrites the sender id, so a client can only speak for itself. Each computer simulates its own car and
 sends its state 20 times a second.
 

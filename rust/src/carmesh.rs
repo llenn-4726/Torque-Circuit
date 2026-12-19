@@ -1242,8 +1242,10 @@ pub fn wheel_holes(spec: &CarSpec, arch: &Arch) -> Vec<Hole> {
 
 /// Behind each opening a dark well (a liner round the wheel and a wall on
 /// its inner side), and round its edge a lip or a plastic flare, on both
-/// sides. `rc` sees the body before it was cut.
-fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, holes: &[Hole], x_in: f32, arch: &Arch, pal: &Palette) {
+/// sides. `rc` sees the body before it was cut; `round` and `crown` shape
+/// its sections.
+#[allow(clippy::too_many_arguments)]
+fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, round: [f32; 3], crown: f32, holes: &[Hole], x_in: f32, arch: &Arch, pal: &Palette) {
     let under = pal.mat(Role::Under);
     let lip_m = pal.mat(arch.role);
     let steps = 40;
@@ -1252,9 +1254,14 @@ fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, holes: &[Hole
         let a0 = ((floor + 0.004 - h.y) / h.r).clamp(-1.0, 1.0).asin();
         let angles: Vec<f32> = (0..=steps).map(|i| a0 + (PI - 2.0 * a0) * i as f32 / steps as f32).collect();
         let at = |r: f32, a: f32| vec2(h.z + a.cos() * r, h.y + a.sin() * r);
-        let side_w = |z: f32| {
-            let s = body.at(z);
-            s.w[0].max(s.w[1])
+        // where no side is seen (the opening rises above a low bonnet): the
+        // body's own width at that height, nothing above its top
+        let side_w = |q: Vec2| {
+            let ring = section_ring(&body.at(q.x), round, crown);
+            ring.windows(2)
+                .filter(|w| (w[0].y - q.y) * (w[1].y - q.y) <= 0.0 && (w[1].y - w[0].y).abs() > 1e-6)
+                .map(|w| w[0].x + (w[1].x - w[0].x) * (q.y - w[0].y) / (w[1].y - w[0].y))
+                .fold(x_in, f32::max)
         };
         let surface = |q: Vec2| rc.cast(Proj::Left, q).filter(|(_, n)| n.x > 0.05);
         // the edge of the opening, the outer edge of the lip, the foot of a flare
@@ -1274,7 +1281,7 @@ fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, holes: &[Hole
             let mut prev: Option<(u32, u32)> = None;
             for &a in &angles {
                 let q = at(h.r, a);
-                let x_out = surface(q).map_or(side_w(q.x), |(p, _)| p.x) - 0.004;
+                let x_out = surface(q).map_or_else(|| side_w(q), |(p, _)| p.x) - 0.004;
                 let n = s(vec3(0.0, -a.sin(), -a.cos()));
                 let i0 = mb.vert(s(vec3(x_in, q.y, q.x)), n, under);
                 let i1 = mb.vert(s(vec3(x_out.max(x_in), q.y, q.x)), n, under);
@@ -1597,7 +1604,7 @@ pub fn build_car(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: 
     // a scoop or a bulge on the bonnet: before the stickers, so they follow it
     bonnet_shell(&mut mb, &whole, &body_loft, &cabin_loft, &livery, &pal);
     let rc = Raycaster::new(&mb);
-    wheel_arches(&mut mb, &whole, &body_loft, &holes, x_in, &arch, &pal);
+    wheel_arches(&mut mb, &whole, &body_loft, model.round, model.crown, &holes, x_in, &arch, &pal);
     let roof_line = model.cabin.iter().map(|s| s.y[0]).fold(f32::MAX, f32::min) + 0.25;
     let mut kit = Kit { spec, model, livery, interior, coarse, body: &body_loft, cabin: &cabin_loft, mb: &mut mb, rc: &rc, pal: &pal, heads: Vec::new(), tails: Vec::new(), roof_line, open };
     (model.dress)(&mut kit);

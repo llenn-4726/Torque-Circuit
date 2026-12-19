@@ -73,6 +73,8 @@ pub struct EngineSound {
     pub crackle: f32,
     /// straight-cut gears whining
     pub whine: f32,
+    /// a supercharger's whine, driven by the crank
+    pub blower: f32,
     pub gain: f32,
 }
 
@@ -85,21 +87,28 @@ const V6: &[(f32, f32)] = &[(0.0, 1.0), (120.0, 0.8), (240.0, 1.0), (360.0, 0.8)
 /// a cross-plane V8 (firing order 1-8-4-3-6-5-7-2): heard from one side,
 /// its bank fires unevenly, the burble at half the firing rate
 const V8_CROSS: &[(f32, f32)] = &[(0.0, 1.0), (90.0, 0.55), (180.0, 0.55), (270.0, 1.0), (360.0, 0.55), (450.0, 1.0), (540.0, 1.0), (630.0, 0.55)];
+/// a V12: a firing every 60 degrees, a smooth wail
+const V12: &[(f32, f32)] = &[(0.0, 1.0), (60.0, 0.95), (120.0, 1.0), (180.0, 0.95), (240.0, 1.0), (300.0, 0.95), (360.0, 1.0), (420.0, 0.95), (480.0, 1.0), (540.0, 0.95), (600.0, 1.0), (660.0, 0.95)];
+/// two rotors, each firing once a turn of the shaft, with long exhaust pulses
+const ROTARY: &[(f32, f32)] = &[(0.0, 1.0), (180.0, 0.9), (360.0, 1.0), (540.0, 0.9)];
 /// a flat-plane V8: each bank fires evenly, a shriek
 const V8_FLAT: &[(f32, f32)] = &[(0.0, 1.0), (90.0, 0.9), (180.0, 1.0), (270.0, 0.9), (360.0, 1.0), (450.0, 0.9), (540.0, 1.0), (630.0, 0.9)];
 
 /// The engines: one for each car (`CarModel::voice`), then the swaps
-/// (`cars::ENGINES` 1, 2, 3 are voices 6, 7, 8).
-pub const ENGINE_SOUNDS: [EngineSound; 9] = [
-    EngineSound { label: "4 cylindres 2.0 atmosphérique, 8 500 tr/min", firing: INLINE4, idle: 900.0, redline: 8500.0, tube: (7.0, -0.45), pipes: [(330.0, 0.9, 3.0), (1200.0, 0.45, 4.0)], muffler: (1600.0, 5200.0), rasp: 0.22, ring: 0.35, intake: (950.0, 0.25), lope: 0.05, cam: 0.62, clatter: 0.0, turbo: 0.0, crackle: 0.15, whine: 0.0, gain: 1.0 },
-    EngineSound { label: "V8 6.4 atmosphérique, vilebrequin en croix", firing: V8_CROSS, idle: 650.0, redline: 6600.0, tube: (11.0, -0.55), pipes: [(95.0, 1.0, 2.0), (260.0, 0.75, 2.6)], muffler: (900.0, 2600.0), rasp: 0.16, ring: 0.55, intake: (380.0, 0.15), lope: 0.4, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.35, whine: 0.0, gain: 1.0 },
-    EngineSound { label: "6 cylindres en ligne turbo-diesel", firing: INLINE6, idle: 750.0, redline: 4600.0, tube: (9.0, -0.4), pipes: [(130.0, 0.8, 2.0), (480.0, 0.4, 3.0)], muffler: (550.0, 1500.0), rasp: 0.12, ring: 0.45, intake: (300.0, 0.1), lope: 0.08, cam: 0.0, clatter: 0.55, turbo: 0.6, crackle: 0.0, whine: 0.0, gain: 1.0 },
-    EngineSound { label: "4 cylindres 2.0 turbo, anti-lag", firing: INLINE4, idle: 1000.0, redline: 7800.0, tube: (6.0, -0.5), pipes: [(240.0, 0.9, 2.5), (850.0, 0.5, 3.5)], muffler: (1300.0, 4500.0), rasp: 0.3, ring: 0.32, intake: (700.0, 0.12), lope: 0.1, cam: 0.0, clatter: 0.0, turbo: 1.0, crackle: 1.0, whine: 0.5, gain: 1.0 },
-    EngineSound { label: "V6 2.5 turbo en position centrale", firing: V6, idle: 950.0, redline: 8200.0, tube: (4.5, -0.5), pipes: [(280.0, 0.85, 3.0), (1500.0, 0.5, 5.0)], muffler: (1900.0, 6200.0), rasp: 0.4, ring: 0.3, intake: (1100.0, 0.22), lope: 0.08, cam: 0.0, clatter: 0.0, turbo: 0.4, crackle: 0.5, whine: 0.35, gain: 1.0 },
-    EngineSound { label: "4 cylindres 1.6 à double carburateur", firing: INLINE4_CARBS, idle: 850.0, redline: 7400.0, tube: (8.0, -0.45), pipes: [(190.0, 0.85, 2.2), (640.0, 0.45, 3.0)], muffler: (1000.0, 3200.0), rasp: 0.24, ring: 0.4, intake: (720.0, 0.55), lope: 0.18, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.3, whine: 0.0, gain: 0.93 },
-    EngineSound { label: "4 cylindres à papillons, 9 800 tr/min", firing: INLINE4, idle: 1100.0, redline: 9800.0, tube: (5.5, -0.5), pipes: [(380.0, 0.9, 3.2), (1400.0, 0.55, 4.5)], muffler: (2200.0, 7000.0), rasp: 0.28, ring: 0.3, intake: (1300.0, 0.5), lope: 0.1, cam: 0.55, clatter: 0.0, turbo: 0.0, crackle: 0.25, whine: 0.0, gain: 1.0 },
-    EngineSound { label: "6 cylindres en ligne biturbo", firing: INLINE6, idle: 800.0, redline: 7200.0, tube: (8.5, -0.45), pipes: [(200.0, 0.9, 2.5), (700.0, 0.5, 3.5)], muffler: (1200.0, 4000.0), rasp: 0.18, ring: 0.38, intake: (600.0, 0.15), lope: 0.05, cam: 0.0, clatter: 0.0, turbo: 1.2, crackle: 0.4, whine: 0.0, gain: 0.9 },
-    EngineSound { label: "V8 de course à vilebrequin plat", firing: V8_FLAT, idle: 1200.0, redline: 9000.0, tube: (3.8, -0.55), pipes: [(420.0, 0.85, 3.0), (1700.0, 0.6, 4.5)], muffler: (2600.0, 8000.0), rasp: 0.36, ring: 0.28, intake: (1200.0, 0.3), lope: 0.15, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.6, whine: 0.3, gain: 1.0 },
+/// (`cars::ENGINES` 1, 2, 3 are the last three).
+pub const ENGINE_SOUNDS: [EngineSound; 12] = [
+    EngineSound { label: "4 cylindres 2.0 atmosphérique, 8 500 tr/min", firing: INLINE4, idle: 900.0, redline: 8500.0, tube: (7.0, -0.45), pipes: [(330.0, 0.9, 3.0), (1200.0, 0.45, 4.0)], muffler: (1600.0, 5200.0), rasp: 0.22, ring: 0.35, intake: (950.0, 0.25), lope: 0.05, cam: 0.62, clatter: 0.0, turbo: 0.0, crackle: 0.15, whine: 0.0, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "V8 6.4 atmosphérique, vilebrequin en croix", firing: V8_CROSS, idle: 650.0, redline: 6600.0, tube: (11.0, -0.55), pipes: [(95.0, 1.0, 2.0), (260.0, 0.75, 2.6)], muffler: (900.0, 2600.0), rasp: 0.16, ring: 0.55, intake: (380.0, 0.15), lope: 0.4, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.35, whine: 0.0, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "6 cylindres en ligne turbo-diesel", firing: INLINE6, idle: 750.0, redline: 4600.0, tube: (9.0, -0.4), pipes: [(130.0, 0.8, 2.0), (480.0, 0.4, 3.0)], muffler: (550.0, 1500.0), rasp: 0.12, ring: 0.45, intake: (300.0, 0.1), lope: 0.08, cam: 0.0, clatter: 0.55, turbo: 0.6, crackle: 0.0, whine: 0.0, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "4 cylindres 2.0 turbo, anti-lag", firing: INLINE4, idle: 1000.0, redline: 7800.0, tube: (6.0, -0.5), pipes: [(240.0, 0.9, 2.5), (850.0, 0.5, 3.5)], muffler: (1300.0, 4500.0), rasp: 0.3, ring: 0.32, intake: (700.0, 0.12), lope: 0.1, cam: 0.0, clatter: 0.0, turbo: 1.0, crackle: 1.0, whine: 0.5, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "V6 2.5 turbo en position centrale", firing: V6, idle: 950.0, redline: 8200.0, tube: (4.5, -0.5), pipes: [(280.0, 0.85, 3.0), (1500.0, 0.5, 5.0)], muffler: (1900.0, 6200.0), rasp: 0.4, ring: 0.3, intake: (1100.0, 0.22), lope: 0.08, cam: 0.0, clatter: 0.0, turbo: 0.4, crackle: 0.5, whine: 0.35, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "4 cylindres 1.6 à double carburateur", firing: INLINE4_CARBS, idle: 850.0, redline: 7400.0, tube: (8.0, -0.45), pipes: [(190.0, 0.85, 2.2), (640.0, 0.45, 3.0)], muffler: (1000.0, 3200.0), rasp: 0.24, ring: 0.4, intake: (720.0, 0.55), lope: 0.18, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.3, whine: 0.0, blower: 0.0, gain: 0.93 },
+    EngineSound { label: "V12 6.0 atmosphérique", firing: V12, idle: 800.0, redline: 8200.0, tube: (6.5, -0.45), pipes: [(520.0, 0.9, 2.4), (1500.0, 0.5, 4.0)], muffler: (1200.0, 6000.0), rasp: 0.18, ring: 0.2, intake: (1000.0, 0.3), lope: 0.03, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.35, whine: 0.0, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "Moteur rotatif à deux rotors", firing: ROTARY, idle: 950.0, redline: 9000.0, tube: (5.5, -0.5), pipes: [(270.0, 0.85, 2.2), (950.0, 0.55, 3.0)], muffler: (1500.0, 5500.0), rasp: 0.55, ring: 0.5, intake: (800.0, 0.3), lope: 0.45, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.7, whine: 0.0, blower: 0.0, gain: 0.95 },
+    EngineSound { label: "V8 7.0 à compresseur", firing: V8_CROSS, idle: 750.0, redline: 6800.0, tube: (9.5, -0.5), pipes: [(110.0, 1.0, 2.0), (300.0, 0.7, 2.6)], muffler: (1100.0, 3200.0), rasp: 0.3, ring: 0.5, intake: (500.0, 0.2), lope: 0.25, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.45, whine: 0.0, blower: 1.0, gain: 1.0 },
+    EngineSound { label: "4 cylindres à papillons, 9 800 tr/min", firing: INLINE4, idle: 1100.0, redline: 9800.0, tube: (5.5, -0.5), pipes: [(380.0, 0.9, 3.2), (1400.0, 0.55, 4.5)], muffler: (2200.0, 7000.0), rasp: 0.28, ring: 0.3, intake: (1300.0, 0.5), lope: 0.1, cam: 0.55, clatter: 0.0, turbo: 0.0, crackle: 0.25, whine: 0.0, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "6 cylindres en ligne biturbo", firing: INLINE6, idle: 800.0, redline: 7200.0, tube: (8.5, -0.45), pipes: [(200.0, 0.9, 2.5), (700.0, 0.5, 3.5)], muffler: (1200.0, 4000.0), rasp: 0.18, ring: 0.38, intake: (600.0, 0.15), lope: 0.05, cam: 0.0, clatter: 0.0, turbo: 1.2, crackle: 0.4, whine: 0.0, blower: 0.0, gain: 0.9 },
+    EngineSound { label: "V8 de course à vilebrequin plat", firing: V8_FLAT, idle: 1200.0, redline: 9000.0, tube: (3.8, -0.55), pipes: [(420.0, 0.85, 3.0), (1700.0, 0.6, 4.5)], muffler: (2600.0, 8000.0), rasp: 0.36, ring: 0.28, intake: (1200.0, 0.3), lope: 0.15, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.6, whine: 0.3, blower: 0.0, gain: 1.0 },
 ];
 
 /// A second-order filter (direct form I).
@@ -184,10 +193,12 @@ struct Motor {
     /// the DC blocker and its pole
     dc: (f32, f32),
     dc_pole: f32,
-    /// the turbo's boost and its whistle's phase, the gears' phase, the idle's slow hunting
+    /// the turbo's boost and its whistle's phase, the gears' and the
+    /// supercharger's phases, the idle's slow hunting
     boost: f32,
     whistle: f32,
     whine: f32,
+    blower: f32,
     hunt: f32,
 }
 
@@ -219,6 +230,7 @@ impl Motor {
             boost: 0.0,
             whistle: 0.0,
             whine: 0.0,
+            blower: 0.0,
             hunt: 0.0,
         }
     }
@@ -317,6 +329,12 @@ impl Motor {
         if e.whine > 0.0 {
             self.whine = (self.whine + heard / 60.0 * 9.0 * dt) % 1.0;
             sound += (self.whine * tau).sin() * e.whine * 0.025 * (0.3 + 0.7 * load);
+        }
+        // a supercharger, driven by the crank: its whine rises with the revs and the throttle
+        if e.blower > 0.0 {
+            self.blower = (self.blower + heard / 60.0 * 22.0 * dt) % 1.0;
+            let w = (self.blower * tau).sin() + 0.4 * (self.blower * 2.0 * tau).sin();
+            sound += w * e.blower * 0.045 * (0.2 + 0.8 * load) * (0.3 + 0.7 * share.min(1.0));
         }
         // low revs louder than they are, so the idle is heard on small speakers
         let lift = 1.0 + (1.0 - share).max(0.0).powi(2);
@@ -818,9 +836,14 @@ mod tests {
             out.iter().map(|x| x - mean).collect()
         };
         let spectra: Vec<Vec<f32>> = (0..ENGINE_SOUNDS.len()).map(|i| bands(&hold(i as u8, 0.6, 1.0, 0.3))).collect();
+        let apart = |i: usize, j: usize| spectra[i].iter().zip(&spectra[j]).map(|(a, b)| (a - b).abs()).sum::<f32>() / spectra[i].len() as f32;
+        for i in 0..spectra.len() {
+            let (j, d) = (0..spectra.len()).filter(|j| *j != i).map(|j| (j, apart(i, j))).fold((0, f32::MAX), |m, (j, d)| if d < m.1 { (j, d) } else { m });
+            println!("{:48} closest: {:48} {d:.3}", ENGINE_SOUNDS[i].label, ENGINE_SOUNDS[j].label);
+        }
         for i in 0..spectra.len() {
             for j in 0..i {
-                let d: f32 = spectra[i].iter().zip(&spectra[j]).map(|(a, b)| (a - b).abs()).sum::<f32>() / spectra[i].len() as f32;
+                let d = apart(i, j);
                 assert!(d > 0.08, "{} and {} sound alike: {d:.3}", ENGINE_SOUNDS[i].label, ENGINE_SOUNDS[j].label);
             }
         }

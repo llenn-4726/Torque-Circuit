@@ -2140,7 +2140,7 @@ impl App {
     }
 
     fn edit_text(&mut self) {
-        let field = self.editing.unwrap();
+        let Some(field) = self.editing else { return };
         let target = match field {
             Field::Name => &mut self.profile.name,
             Field::Host => &mut self.profile.last_host,

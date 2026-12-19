@@ -465,9 +465,9 @@ pub const VORTEX: CarModel = CarModel {
 
 const ASTER_BODY: &[Station] = &[
     st(1.95, [0.2, 0.38, 0.46], [0.76, 0.82, 0.7]),
-    st(1.8, [0.16, 0.56, 0.64], [0.88, 0.92, 0.78]),
-    st(1.0, [0.16, 0.68, 0.76], [0.92, 0.95, 0.8]),
-    st(0.3, [0.16, 0.68, 0.76], [0.92, 0.94, 0.8]),
+    st(1.8, [0.16, 0.6, 0.68], [0.88, 0.92, 0.78]),
+    st(1.0, [0.16, 0.72, 0.8], [0.92, 0.95, 0.8]),
+    st(0.3, [0.16, 0.71, 0.79], [0.92, 0.94, 0.8]),
     st(-1.2, [0.16, 0.74, 0.84], [0.94, 0.97, 0.82]),
     st(-1.8, [0.18, 0.76, 0.86], [0.92, 0.94, 0.8]),
     st(-1.95, [0.24, 0.74, 0.84], [0.86, 0.88, 0.76]),
@@ -487,9 +487,10 @@ fn aster_dress(k: &mut Kit) {
     k.laid(Proj::Front, &rrect(0.55, 0.47, 0.17, 0.035, 0.015), Role::Head, 4, true);
     k.laid(Proj::Front, &rrect(0.0, 0.28, 0.5, 0.06, 0.02), Role::Dark, 3, false);
     k.laid(Proj::Front, &rrect(0.66, 0.37, 0.06, 0.018, 0.01), Role::Amber, 3, true);
-    k.part([0.0, 0.73, 1.52], [0.98, 0.05, 0.1], 0.02, Role::Dark, false);
+    let nose = k.body_at(1.52).y[2];
+    k.part([0.0, nose + 0.05, 1.52], [0.98, 0.05, 0.1], 0.02, Role::Dark, false);
     for x in [0.13f32, 0.37] {
-        k.spot([x, 0.81, 1.6], 0.08, 0.08, true);
+        k.spot([x, nose + 0.13, 1.6], 0.08, 0.08, true);
     }
     // louvres over the engine, a ducktail, side intakes
     for i in 0..4 {
@@ -624,4 +625,280 @@ pub const KESTREL: CarModel = CarModel {
     arch: Arch { gap: 0.045, lip: 0.05, out: 0.02, role: Role::Paint, flare: true },
     exhaust: &[[-0.45, 0.24, -2.15]],
     voice: 5,
+};
+
+// ================================================================== Sabre V12: front-engined grand tourer
+
+const SABRE_BODY: &[Station] = &[
+    st(2.4, [0.24, 0.4, 0.47], [0.7, 0.74, 0.58]),
+    st(2.26, [0.17, 0.54, 0.62], [0.86, 0.9, 0.72]),
+    st(1.45, [0.17, 0.68, 0.76], [0.9, 0.93, 0.76]),
+    st(0.5, [0.17, 0.7, 0.79], [0.9, 0.92, 0.77]),
+    st(-0.8, [0.17, 0.72, 0.81], [0.92, 0.96, 0.78]),
+    st(-1.55, [0.18, 0.76, 0.85], [0.95, 0.99, 0.78]),
+    st(-2.15, [0.22, 0.75, 0.84], [0.9, 0.93, 0.74]),
+    st(-2.4, [0.3, 0.7, 0.8], [0.82, 0.84, 0.68]),
+];
+
+const SABRE_CABIN: &[Station] = &[
+    st(0.42, [0.77, 0.77, 0.77], [0.78, 0.76, 0.72]),
+    st(-0.42, [0.79, 1.15, 1.21], [0.82, 0.72, 0.62]),
+    st(-1.05, [0.81, 1.12, 1.18], [0.82, 0.72, 0.62]),
+    st(-2.05, [0.84, 0.85, 0.86], [0.76, 0.74, 0.7]),
+];
+
+fn sabre_dress(k: &mut Kit) {
+    k.top_glass(0.38, -0.38, 0.07);
+    k.top_glass(-1.12, -1.95, 0.1);
+    k.side_window((0.34, -0.34), (-0.92, -0.86), 0.03, 0.05, Role::Glass);
+    // long swept headlights, an oval grille with chrome bars, brake ducts
+    k.laid(Proj::Front, &poly(&[(0.42, 0.44), (0.8, 0.5), (0.76, 0.58), (0.46, 0.53)]), Role::Black, 3, true);
+    k.laid(Proj::Front, &poly(&[(0.45, 0.455), (0.77, 0.505), (0.74, 0.565), (0.48, 0.52)]), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.0, 0.34, 0.36, 0.09, 0.08), Role::Black, 3, false);
+    for i in 0..4 {
+        k.laid(Proj::Front, &rect(0.0, 0.285 + i as f32 * 0.035, 0.33, 0.005), Role::Chrome, 4, false);
+    }
+    k.laid(Proj::Front, &rrect(0.66, 0.3, 0.09, 0.03, 0.012), Role::Dark, 3, true);
+    k.laid(Proj::Front, &rrect(0.72, 0.41, 0.06, 0.016, 0.008), Role::Amber, 3, true);
+    // vents on the long bonnet, gills behind the front wheels
+    if k.own_bonnet() {
+        for x in [0.3f32, -0.3] {
+            k.decal(Proj::Top, &rrect(x, 1.3, 0.09, 0.24, 0.03), Role::Black, 3);
+        }
+    }
+    for i in 0..3 {
+        let z = 0.84 - i as f32 * 0.1;
+        k.sides(&poly(&[(z, 0.42), (z - 0.035, 0.42), (z - 0.075, 0.6), (z - 0.04, 0.6)]), Role::Black, 3);
+    }
+    // four round tail lamps, a diffuser, four tailpipes
+    for x in [0.5f32, 0.72] {
+        k.laid(Proj::Back, &circle(x, 0.62, 0.068), Role::Black, 3, true);
+        k.laid(Proj::Back, &circle(x, 0.62, 0.055), Role::Tail, 4, true);
+    }
+    k.laid(Proj::Back, &rect(0.0, 0.5, 0.2, 0.055), Role::Plate, 3, false);
+    k.laid(Proj::Back, &rect(0.0, 0.33, 0.7, 0.07), Role::Dark, 3, false);
+    if k.own_exhaust() {
+        for x in [0.34f32, 0.5] {
+            k.rod([x, 0.27, -2.3], [x, 0.27, -2.46], 0.04, 0.042, 14, Role::Chrome, true, true);
+        }
+    }
+    // a lip on the boot, a splitter, mirrors
+    if k.own_wing() {
+        let lip = Mat4::from_translation(vec3(0.0, 0.85, -2.26)) * Mat4::from_rotation_x(-0.12);
+        k.part_at(&lip, [0.0, 0.0, 0.0], [1.3, 0.02, 0.16], 0.008, Role::Paint, false);
+    }
+    k.part([0.0, 0.18, 2.32], [1.4, 0.03, 0.18], 0.01, Role::Dark, false);
+    k.mirrors(0.3, 0.9, 0.88, Role::Paint);
+    sills(k, 0.0, 0.08, Role::Dark);
+    seams(k, &[0.36, -0.88]);
+    handles(k, &[-0.66], 0.66);
+}
+
+fn sabre_livery(k: &mut Kit) {
+    // the lower body in the second colour, a pinstripe along the shoulder
+    k.side_strip(2.3, -2.3, 0.0, 0.2, Role::Second, 0);
+    k.side_strip(2.2, -2.2, 0.82, 0.86, Role::Second, 0);
+}
+
+pub const SABRE: CarModel = CarModel {
+    body: SABRE_BODY,
+    cabin: SABRE_CABIN,
+    round: [0.04, 0.09, 0.13],
+    cabin_round: [0.02, 0.06, 0.11],
+    crown: 0.035,
+    roof_crown: 0.03,
+    dress: sabre_dress,
+    livery: sabre_livery,
+    stripes: (0.1, 0.22),
+    door: (-0.3, 0.46, 0.34),
+    spokes: 10,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: Some(RED_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.04, lip: 0.02, out: 0.008, role: Role::Paint, flare: false },
+    exhaust: &[[0.42, 0.27, -2.47], [-0.42, 0.27, -2.47]],
+    voice: 6,
+};
+
+// ================================================================== Comet RX: rotary-engined coupé
+
+const COMET_BODY: &[Station] = &[
+    st(2.18, [0.22, 0.34, 0.4], [0.68, 0.72, 0.58]),
+    st(2.04, [0.17, 0.48, 0.56], [0.84, 0.86, 0.7]),
+    st(1.25, [0.17, 0.63, 0.71], [0.86, 0.88, 0.72]),
+    st(0.45, [0.17, 0.66, 0.74], [0.86, 0.87, 0.74]),
+    st(-0.9, [0.17, 0.71, 0.79], [0.88, 0.91, 0.75]),
+    st(-1.75, [0.19, 0.73, 0.81], [0.87, 0.88, 0.72]),
+    st(-2.18, [0.26, 0.7, 0.79], [0.8, 0.8, 0.66]),
+];
+
+const COMET_CABIN: &[Station] = &[
+    st(0.5, [0.74, 0.74, 0.74], [0.76, 0.74, 0.7]),
+    st(-0.28, [0.76, 1.13, 1.19], [0.8, 0.7, 0.6]),
+    st(-0.85, [0.78, 1.11, 1.17], [0.8, 0.7, 0.6]),
+    st(-1.95, [0.8, 0.81, 0.82], [0.74, 0.72, 0.68]),
+];
+
+fn comet_dress(k: &mut Kit) {
+    k.top_glass(0.47, -0.24, 0.07);
+    // a big curved glass hatch
+    k.top_glass(-0.9, -1.85, 0.1);
+    k.side_window((0.42, -0.24), (-0.78, -0.7), 0.03, 0.05, Role::Glass);
+    // pop-up headlamps, raised: pods standing on the bonnet, tilted with
+    // it, a dark bezel round each lens
+    let (a, b) = (k.body_at(1.6), k.body_at(1.9));
+    let slope = ((a.y[2] - b.y[2]) / 0.3).atan();
+    let pod = Mat4::from_translation(vec3(0.0, (a.y[2] + b.y[2]) * 0.5 - 0.015, 1.75)) * Mat4::from_rotation_x(slope);
+    k.part_at(&pod, [0.5, 0.075, 0.0], [0.38, 0.15, 0.22], 0.03, Role::Paint, true);
+    k.part_at(&pod, [0.5, 0.08, 0.11], [0.33, 0.1, 0.012], 0.02, Role::Black, true);
+    k.part_at(&pod, [0.5, 0.08, 0.116], [0.29, 0.07, 0.01], 0.016, Role::Head, true);
+    // a low intake, driving lamps and indicators in the nose
+    k.laid(Proj::Front, &rrect(0.0, 0.3, 0.5, 0.06, 0.03), Role::Black, 3, false);
+    k.laid(Proj::Front, &rrect(0.6, 0.36, 0.14, 0.03, 0.012), Role::Black, 3, true);
+    k.laid(Proj::Front, &rrect(0.6, 0.36, 0.125, 0.02, 0.01), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.6, 0.305, 0.12, 0.016, 0.008), Role::Amber, 3, true);
+    // a band of tail lights across the back
+    k.laid(Proj::Back, &rect(0.0, 0.64, 0.82, 0.065), Role::Black, 3, false);
+    k.laid(Proj::Back, &rect(0.56, 0.64, 0.24, 0.048), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.64, 0.3, 0.04), Role::Tail, 4, false);
+    k.laid(Proj::Back, &rect(0.0, 0.47, 0.2, 0.055), Role::Plate, 3, false);
+    k.laid(Proj::Back, &rect(0.0, 0.31, 0.68, 0.07), Role::Dark, 3, false);
+    // a wing on the hatch, one big tailpipe, a splitter, mirrors
+    if k.own_wing() {
+        let wing = Mat4::from_translation(vec3(0.0, 0.93, -1.98)) * Mat4::from_rotation_x(-0.06);
+        k.part_at(&wing, [0.0, 0.0, 0.0], [1.4, 0.03, 0.2], 0.012, Role::Paint, false);
+        k.part_at(&wing, [0.55, -0.05, 0.02], [0.05, 0.09, 0.1], 0.01, Role::Paint, true);
+    }
+    if k.own_exhaust() {
+        k.rod([-0.45, 0.27, -2.05], [-0.45, 0.27, -2.24], 0.055, 0.06, 14, Role::Metal, true, false);
+    }
+    k.part([0.0, 0.16, 2.1], [1.4, 0.03, 0.16], 0.01, Role::Dark, false);
+    k.mirrors(0.4, 0.86, 0.86, Role::Paint);
+    sills(k, 0.0, 0.09, Role::Dark);
+    // a vent behind the front wheel
+    k.sides(&poly(&[(0.86, 0.4), (0.62, 0.4), (0.62, 0.48)]), Role::Black, 3);
+    seams(k, &[0.42, -0.78]);
+    handles(k, &[-0.6], 0.64);
+}
+
+fn comet_livery(k: &mut Kit) {
+    // two tones: the lower body in the second colour, a thin line above it
+    k.side_strip(2.1, -2.1, 0.0, 0.34, Role::Second, 0);
+    k.side_strip(2.0, -2.0, 0.42, 0.46, Role::Second, 0);
+}
+
+pub const COMET: CarModel = CarModel {
+    body: COMET_BODY,
+    cabin: COMET_CABIN,
+    round: [0.04, 0.08, 0.12],
+    cabin_round: [0.02, 0.05, 0.1],
+    crown: 0.03,
+    roof_crown: 0.03,
+    dress: comet_dress,
+    livery: comet_livery,
+    stripes: (0.1, 0.26),
+    door: (-0.15, 0.44, 0.34),
+    spokes: 5,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: Some(RED_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.04, lip: 0.03, out: 0.012, role: Role::Paint, flare: false },
+    exhaust: &[[-0.45, 0.27, -2.25]],
+    voice: 7,
+};
+
+// ================================================================== Mesa TT: desert trophy truck
+
+const MESA_BODY: &[Station] = &[
+    st(2.7, [0.72, 0.98, 1.08], [0.82, 0.86, 0.76]),
+    st(2.55, [0.6, 1.1, 1.18], [0.96, 1.0, 0.88]),
+    st(1.7, [0.58, 1.16, 1.24], [1.0, 1.02, 0.9]),
+    st(0.75, [0.58, 1.18, 1.26], [0.98, 1.0, 0.9]),
+    st(-0.6, [0.6, 1.22, 1.3], [0.98, 1.0, 0.92]),
+    st(-2.45, [0.62, 1.24, 1.32], [1.0, 1.02, 0.92]),
+    st(-2.7, [0.72, 1.2, 1.3], [0.94, 0.96, 0.88]),
+];
+
+const MESA_CABIN: &[Station] = &[
+    st(0.75, [1.26, 1.26, 1.26], [0.92, 0.9, 0.86]),
+    st(0.1, [1.27, 1.84, 1.9], [0.94, 0.86, 0.8]),
+    st(-0.45, [1.29, 1.84, 1.9], [0.94, 0.86, 0.8]),
+    st(-0.62, [1.3, 1.82, 1.88], [0.94, 0.86, 0.8]),
+];
+
+fn mesa_dress(k: &mut Kit) {
+    k.top_glass(0.72, 0.14, 0.07);
+    k.side_window((0.66, 0.12), (-0.5, -0.5), 0.04, 0.06, Role::Glass);
+    // the cab's back window, laid on its back wall over the bed
+    if !k.interior {
+        k.laid(Proj::Back, &rrect(0.0, 1.6, 0.58, 0.12, 0.03), Role::Glass, 3, false);
+    }
+    // a wide black grille, square lamps, a skid plate under the nose
+    k.laid(Proj::Front, &rect(0.0, 1.0, 0.66, 0.13), Role::Black, 3, false);
+    k.laid(Proj::Front, &rect(0.0, 1.0, 0.6, 0.012), Role::Chrome, 4, false);
+    k.laid(Proj::Front, &rrect(0.74, 1.02, 0.12, 0.075, 0.02), Role::Chrome, 4, true);
+    k.laid(Proj::Front, &rrect(0.74, 1.02, 0.1, 0.06, 0.02), Role::Head, 5, true);
+    k.laid(Proj::Front, &rrect(0.74, 0.9, 0.08, 0.02, 0.01), Role::Amber, 4, true);
+    k.part([0.0, 0.62, 2.66], [1.5, 0.1, 0.3], 0.03, Role::Dark, false);
+    // the supercharger's scoop through the bonnet
+    if k.own_bonnet() {
+        k.part([0.0, 1.32, 1.45], [0.5, 0.14, 0.62], 0.04, Role::Dark, false);
+        k.part([0.0, 1.35, 1.77], [0.42, 0.08, 0.02], 0.01, Role::Black, false);
+    }
+    // a bar of lamps on the roof
+    if k.own_roof() && !k.interior {
+        k.part([0.0, 1.96, 0.24], [1.5, 0.05, 0.06], 0.012, Role::Dark, false);
+        for x in [0.14f32, 0.42, 0.7] {
+            k.spot([x, 2.02, 0.3], 0.06, 0.1, true);
+        }
+    }
+    // the bed: a cover, its rails, a cage over it from the cab
+    k.decal(Proj::Top, &rect(0.0, -1.64, 0.86, 0.98), Role::Dark, 2);
+    k.part([0.97, 1.35, -1.64], [0.06, 0.07, 2.0], 0.015, Role::Dark, true);
+    k.rod([0.82, 1.84, -0.66], [0.9, 1.36, -2.55], 0.035, 0.035, 8, Role::Dark, false, true);
+    k.rod([0.82, 1.84, -0.66], [-0.82, 1.84, -0.66], 0.035, 0.035, 8, Role::Dark, false, false);
+    // vertical tail lights, a bumper with a step, twin pipes
+    k.laid(Proj::Back, &rect(0.84, 1.05, 0.07, 0.16), Role::Black, 3, true);
+    k.laid(Proj::Back, &rect(0.84, 1.05, 0.055, 0.145), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.92, 0.2, 0.06), Role::Plate, 3, false);
+    k.part([0.0, 0.66, -2.72], [1.7, 0.14, 0.12], 0.03, Role::Dark, false);
+    if k.own_exhaust() {
+        k.rod([0.7, 0.6, -2.55], [0.7, 0.6, -2.8], 0.06, 0.065, 14, Role::Metal, true, true);
+    }
+    k.mirrors(0.62, 1.44, 1.0, Role::Dark);
+    sills(k, 0.0, 0.12, Role::Dark);
+    seams(k, &[0.68, -0.45]);
+    handles(k, &[-0.32], 1.12);
+}
+
+fn mesa_livery(k: &mut Kit) {
+    // a desert racer's colours: a wide band along the sides, a stripe over the bonnet and the cab
+    k.side_strip(2.6, -2.6, 0.12, 0.42, Role::Second, 0);
+    k.decal(Proj::Top, &rect(0.0, 1.0, 0.2, 1.7), Role::Second, 0);
+}
+
+pub const MESA: CarModel = CarModel {
+    body: MESA_BODY,
+    cabin: MESA_CABIN,
+    round: [0.04, 0.06, 0.08],
+    cabin_round: [0.02, 0.05, 0.08],
+    crown: 0.02,
+    roof_crown: 0.02,
+    dress: mesa_dress,
+    livery: mesa_livery,
+    stripes: (0.15, 0.32),
+    door: (0.2, 0.9, 0.42),
+    spokes: 8,
+    dish: true,
+    rim: Role::Dark,
+    caliper: None,
+    lugs: true,
+    spare: Some(([0.0, 1.42, -1.25], 0.48)),
+    arch: Arch { gap: 0.08, lip: 0.12, out: 0.07, role: Role::Dark, flare: true },
+    exhaust: &[[0.7, 0.6, -2.81], [-0.7, 0.6, -2.81]],
+    voice: 8,
 };
