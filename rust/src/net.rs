@@ -39,7 +39,8 @@ pub const PORT: u16 = 47820;
 /// 4: race options (layout, weather, collisions) in the lobby and start messages.
 /// 8: liveries with colours of one's own, finishes and the workshop's parts.
 /// 9: three more cars (Sabre V12, Comet RX, Mesa TT).
-pub const VERSION: u32 = 9;
+/// 10: two more cars (Orca 20V, Vela Spider).
+pub const VERSION: u32 = 10;
 /// UDP port where hosts answer "who is there?" on the local network.
 pub const DISCOVERY_PORT: u16 = 47821;
 /// A player silent this long (seconds) is shown to the host as not answering.

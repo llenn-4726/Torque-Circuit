@@ -337,6 +337,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// Upgrades pay for every car on every circuit: all parts at level 3
+    /// save over 5 % a lap, and no part alone costs more than 2 % (a
+    /// front-drive estate once lost 15 s on the snow with stiff springs).
+    #[test]
+    fn upgrades_pay_for_every_car_everywhere() {
+        let mut failures = Vec::new();
+        for (mi, m) in maps().iter().enumerate() {
+            for (ci, spec) in specs().iter().enumerate() {
+                let stock = lap_with(mi, ci, 0.95, 0.0, [0; PART_COUNT]).0;
+                let maxed = lap_with(mi, ci, 0.95, 0.0, [3; PART_COUNT]).0;
+                if maxed > stock * 0.95 {
+                    failures.push(format!("{} / {}: stock {stock:.1} s, all parts {maxed:.1} s", m.name, spec.name));
+                }
+                for part in 0..PART_COUNT {
+                    let mut levels = [0; PART_COUNT];
+                    levels[part] = 3;
+                    let t = lap_with(mi, ci, 0.95, 0.0, levels).0;
+                    if t > stock * 1.02 {
+                        failures.push(format!("{} / {}: part {part} at level 3 {t:.1} s against {stock:.1} s", m.name, spec.name));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "upgrades that do not pay: {failures:#?}");
+    }
+
     /// Balance numbers (not a check): lap times by car, map, upgrades and AI level.
     /// `cargo test --release balance_report -- --ignored --nocapture`
     #[test]

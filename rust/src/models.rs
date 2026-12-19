@@ -902,3 +902,181 @@ pub const MESA: CarModel = CarModel {
     exhaust: &[[0.7, 0.6, -2.81], [-0.7, 0.6, -2.81]],
     voice: 8,
 };
+
+// ================================================================== Orca 20V: front-drive sports estate
+
+const ORCA_BODY: &[Station] = &[
+    st(2.35, [0.24, 0.46, 0.56], [0.74, 0.78, 0.66]),
+    st(2.22, [0.18, 0.6, 0.7], [0.84, 0.87, 0.74]),
+    st(1.4, [0.18, 0.7, 0.8], [0.87, 0.89, 0.76]),
+    st(0.7, [0.18, 0.74, 0.84], [0.88, 0.89, 0.77]),
+    st(-0.6, [0.18, 0.76, 0.86], [0.88, 0.9, 0.78]),
+    st(-1.6, [0.19, 0.77, 0.87], [0.88, 0.9, 0.78]),
+    st(-2.25, [0.22, 0.76, 0.86], [0.86, 0.87, 0.76]),
+    st(-2.36, [0.3, 0.72, 0.82], [0.8, 0.8, 0.7]),
+];
+
+const ORCA_CABIN: &[Station] = &[
+    st(0.75, [0.84, 0.84, 0.84], [0.8, 0.78, 0.74]),
+    st(-0.05, [0.86, 1.33, 1.38], [0.84, 0.76, 0.68]),
+    st(-2.0, [0.87, 1.32, 1.37], [0.84, 0.76, 0.68]),
+    st(-2.3, [0.87, 1.24, 1.29], [0.82, 0.74, 0.66]),
+];
+
+fn orca_dress(k: &mut Kit) {
+    k.top_glass(0.72, -0.02, 0.07);
+    // three windows a side: the doors and the long quarter of an estate
+    k.side_window((0.62, -0.03), (-0.74, -0.74), 0.03, 0.05, Role::Glass);
+    k.side_window((-0.82, -0.82), (-1.52, -1.52), 0.03, 0.05, Role::Glass);
+    k.side_window((-1.6, -1.6), (-2.16, -2.06), 0.03, 0.05, Role::Glass);
+    if !k.interior {
+        // the tailgate's window
+        k.laid(Proj::Back, &rrect(0.0, 1.07, 0.52, 0.16, 0.03), Role::Glass, 3, false);
+    }
+    // square lamps either side of a slim grille, fog lamps low in the bumper
+    k.laid(Proj::Front, &rect(0.56, 0.6, 0.19, 0.06), Role::Black, 3, true);
+    k.laid(Proj::Front, &rect(0.56, 0.6, 0.175, 0.048), Role::Head, 4, true);
+    k.laid(Proj::Front, &rect(0.0, 0.6, 0.32, 0.055), Role::Black, 3, false);
+    for i in 0..3 {
+        k.laid(Proj::Front, &rect(0.0, 0.57 + i as f32 * 0.03, 0.3, 0.004), Role::Chrome, 4, false);
+    }
+    k.laid(Proj::Front, &rect(0.0, 0.33, 0.5, 0.05), Role::Black, 3, false);
+    k.laid(Proj::Front, &circle(0.6, 0.33, 0.042), Role::Black, 3, true);
+    k.laid(Proj::Front, &circle(0.6, 0.33, 0.032), Role::Head, 4, true);
+    k.laid(Proj::Front, &rect(0.76, 0.6, 0.03, 0.05), Role::Amber, 4, true);
+    // tall tail lamps up the sides of the tailgate, wide ones under them, a
+    // plate, a black bumper
+    k.laid(Proj::Back, &rect(0.65, 1.05, 0.055, 0.15), Role::Black, 3, true);
+    k.laid(Proj::Back, &rect(0.65, 1.05, 0.043, 0.138), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.62, 0.7, 0.13, 0.05), Role::Black, 3, true);
+    k.laid(Proj::Back, &rect(0.62, 0.7, 0.118, 0.038), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.6, 0.2, 0.055), Role::Plate, 3, false);
+    k.laid(Proj::Back, &rect(0.0, 0.36, 0.78, 0.07), Role::Dark, 3, false);
+    // rails on the roof, a spoiler over the tailgate
+    if k.own_roof() && !k.interior {
+        k.part([0.6, 1.425, -1.0], [0.045, 0.04, 1.9], 0.012, Role::Dark, true);
+        for z in [-0.1f32, -1.9] {
+            k.part([0.6, 1.4, z], [0.06, 0.05, 0.08], 0.012, Role::Dark, true);
+        }
+    }
+    if k.own_wing() {
+        k.part([0.0, 1.3, -2.24], [1.24, 0.03, 0.16], 0.012, Role::Paint, false);
+    }
+    if k.own_exhaust() {
+        k.rod([0.45, 0.28, -2.28], [0.45, 0.28, -2.44], 0.045, 0.048, 14, Role::Metal, true, false);
+    }
+    k.part([0.0, 0.17, 2.26], [1.5, 0.03, 0.18], 0.01, Role::Dark, false);
+    k.mirrors(0.58, 0.97, 0.88, Role::Black);
+    sills(k, 0.0, 0.14, Role::Dark);
+    seams(k, &[0.6, -0.78, -1.56]);
+    handles(k, &[-0.6, -1.36], 0.7);
+}
+
+fn orca_livery(k: &mut Kit) {
+    // touring colours: a wide band low on the sides, a pinstripe above it
+    k.side_strip(2.3, -2.3, 0.14, 0.34, Role::Second, 0);
+    k.side_strip(2.3, -2.3, 0.4, 0.43, Role::Second, 0);
+}
+
+pub const ORCA: CarModel = CarModel {
+    body: ORCA_BODY,
+    cabin: ORCA_CABIN,
+    round: [0.04, 0.06, 0.09],
+    cabin_round: [0.02, 0.05, 0.08],
+    crown: 0.025,
+    roof_crown: 0.025,
+    dress: orca_dress,
+    livery: orca_livery,
+    stripes: (0.12, 0.3),
+    door: (-0.05, 0.5, 0.36),
+    spokes: 7,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: Some(RED_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.04, lip: 0.03, out: 0.012, role: Role::Paint, flare: false },
+    exhaust: &[[0.45, 0.28, -2.45]],
+    voice: 9,
+};
+
+// ================================================================== Vela Spider: light roadster
+
+const VELA_BODY: &[Station] = &[
+    st(1.95, [0.22, 0.4, 0.48], [0.66, 0.7, 0.56]),
+    st(1.82, [0.16, 0.52, 0.6], [0.8, 0.83, 0.68]),
+    st(1.15, [0.16, 0.65, 0.72], [0.84, 0.86, 0.7]),
+    st(0.45, [0.16, 0.68, 0.75], [0.84, 0.85, 0.72]),
+    st(-0.75, [0.16, 0.7, 0.77], [0.84, 0.85, 0.72]),
+    st(-1.15, [0.17, 0.71, 0.78], [0.85, 0.86, 0.72]),
+    st(-1.75, [0.2, 0.7, 0.77], [0.8, 0.82, 0.68]),
+    st(-1.95, [0.26, 0.65, 0.73], [0.72, 0.74, 0.6]),
+];
+
+const VELA_CABIN: &[Station] = &[
+    st(0.48, [0.75, 0.75, 0.75], [0.74, 0.72, 0.68]),
+    st(0.0, [0.77, 1.1, 1.14], [0.76, 0.68, 0.6]),
+    st(-0.55, [0.78, 1.1, 1.14], [0.76, 0.68, 0.6]),
+    st(-1.08, [0.78, 0.81, 0.81], [0.74, 0.72, 0.68]),
+];
+
+fn vela_dress(k: &mut Kit) {
+    k.top_glass(0.46, 0.0, 0.06);
+    if !k.interior {
+        // the hood up: black cloth over the cabin, a small window at the back
+        k.decal(Proj::Top, &rect(0.0, -0.53, 0.66, 0.5), Role::Dark, 2);
+        k.sides(&poly(&[(-0.01, 0.84), (-1.07, 0.8), (-0.56, 1.13), (-0.01, 1.13)]), Role::Dark, 2);
+        k.decal(Proj::Top, &rrect(0.0, -0.86, 0.34, 0.09, 0.03), Role::Glass, 3);
+    }
+    k.side_window((0.42, -0.02), (-0.46, -0.46), 0.03, 0.04, Role::Glass);
+    // oval lamps, a small smiling mouth, indicators in the corners
+    k.laid(Proj::Front, &rrect(0.5, 0.43, 0.13, 0.05, 0.045), Role::Black, 3, true);
+    k.laid(Proj::Front, &rrect(0.5, 0.43, 0.115, 0.038, 0.035), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.0, 0.3, 0.24, 0.055, 0.05), Role::Black, 3, false);
+    k.laid(Proj::Front, &rrect(0.62, 0.3, 0.05, 0.018, 0.01), Role::Amber, 3, true);
+    // round-cornered tail lamps, a plate, a diffuser
+    k.laid(Proj::Back, &rrect(0.52, 0.6, 0.15, 0.045, 0.03), Role::Black, 3, true);
+    k.laid(Proj::Back, &rrect(0.52, 0.6, 0.135, 0.034, 0.025), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.45, 0.18, 0.05), Role::Plate, 3, false);
+    k.laid(Proj::Back, &rect(0.0, 0.3, 0.56, 0.06), Role::Dark, 3, false);
+    if k.own_wing() {
+        let lip = Mat4::from_translation(vec3(0.0, 0.79, -1.8)) * Mat4::from_rotation_x(-0.12);
+        k.part_at(&lip, [0.0, 0.0, 0.0], [1.0, 0.02, 0.14], 0.008, Role::Paint, false);
+    }
+    if k.own_exhaust() {
+        k.rod([0.32, 0.26, -1.86], [0.32, 0.26, -2.0], 0.04, 0.042, 14, Role::Chrome, true, false);
+    }
+    k.part([0.0, 0.16, 1.9], [1.2, 0.025, 0.14], 0.01, Role::Dark, false);
+    k.mirrors(0.3, 0.84, 0.82, Role::Paint);
+    sills(k, 0.0, 0.08, Role::Dark);
+    // a vent behind each front wheel
+    k.sides(&poly(&[(0.76, 0.46), (0.6, 0.46), (0.6, 0.55)]), Role::Black, 3);
+    seams(k, &[0.42, -0.56]);
+    handles(k, &[-0.44], 0.62);
+}
+
+fn vela_livery(k: &mut Kit) {
+    k.top_stripes(0.05, 0.12, Role::Second);
+}
+
+pub const VELA: CarModel = CarModel {
+    body: VELA_BODY,
+    cabin: VELA_CABIN,
+    round: [0.04, 0.08, 0.12],
+    cabin_round: [0.02, 0.05, 0.1],
+    crown: 0.03,
+    roof_crown: 0.03,
+    dress: vela_dress,
+    livery: vela_livery,
+    stripes: (0.08, 0.2),
+    door: (-0.1, 0.42, 0.3),
+    spokes: 8,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: Some(YELLOW_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.035, lip: 0.025, out: 0.008, role: Role::Paint, flare: false },
+    exhaust: &[[0.32, 0.26, -2.01]],
+    voice: 10,
+};

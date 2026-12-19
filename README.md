@@ -75,7 +75,7 @@ cd rust && cargo run --release
 - **Multiplayer**: one player hosts, the others pick the game in the LAN list or type the host's IP (up to 6 players,
   TCP port 47820, LAN discovery on UDP 47821). The host chooses circuit, layout, width, weather and collisions. A player
   who leaves or stops answering is announced: carry on, kick (host), wait for the host, or go back to the lobby.
-- **Garage**: 9 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions). Every part is a trade-off (weight, grip on asphalt against grip on dirt). Three **saved setups** per car
+- **Garage**: 11 cars, 5 parts with 3 levels each (Moteur, Turbo / Transmission, Pneus, Freins, Suspensions). Every part is a trade-off (weight, grip on asphalt against grip on dirt). Three **saved setups** per car
   (Polyvalent, Route, Terre by default), each with its fitted parts and a chassis preparation (Polyvalent, Asphalte:
   lower and stiffer, Terre: higher and softer). A test circuit shows the estimated lap time, braking distance and speed
   in the tightest corner, and how the selected change moves them.
@@ -111,7 +111,8 @@ cd rust && cargo run --release
   turbo-diesel that knocks at idle; Vortex: rally turbo four with anti-lag bangs and straight-cut gear whine; Aster:
   raspy mid-mounted turbo V6; Kestrel: twin-carburettor four with a loud intake; Sabre: V12 firing every 60 degrees,
   a smooth wail up to 8 200 rpm; Comet: twin-rotor rotary, raspy and loping, up to 9 000 rpm; Mesa: supercharged V8
-  with the blower's whine rising over its burble. Turbos whistle as they spool (a turbo
+  with the blower's whine rising over its burble; Orca: turbo five-cylinder and its off-beat warble; Vela: flat-four
+  with unequal headers, a rumble. Turbos whistle as they spool (a turbo
   fitted in the garage too), the limiter cuts the firings, lifting off at high revs crackles. The nearest opponent is
   heard with its own engine, fading with distance and higher in pitch as it closes in.
 - **Smoke and sound**: exhaust haze from each tailpipe, bangs and flames on lift-off at high revs, thick tyre smoke
@@ -143,13 +144,17 @@ cd rust && cargo run --release
 | Sabre V12 | front-engined V12 grand tourer, RWD | 265.2 km/h | 4.80 s | 48.5 m | 1.14 g |
 | Comet RX | rotary-engined coupé, RWD | 233.1 km/h | 4.84 s | 43.7 m | 1.11 g |
 | Mesa TT | desert trophy truck, supercharged V8, RWD | 236.7 km/h | 5.33 s | 57.9 m | 0.98 g |
+| Orca 20V | sports estate, turbo five, FWD | 236.9 km/h | 5.55 s | 46.6 m | 1.08 g |
+| Vela Spider | light roadster, flat-four, RWD | 195.2 km/h | 5.33 s | 39.3 m | 1.14 g |
 
 The models follow the proportions of real vehicle classes, with invented names (no real make is copied): a low
 two-seat coupé, a long front-engined muscle car, a tall SUV on big tyres, a short turbo hatchback with a big wing and
 mud flaps, a wedge-shaped mid-engined coupé with engine louvres and a pod of spot lamps, a boxy two-door saloon
 with round lamps and chrome bumpers, a long-bonnet grand tourer with swept headlights, side gills, four round tail
 lamps and four tailpipes, a wedge coupé with raised pop-up headlamps and a glass hatch, and a desert trophy truck with
-long-travel arch flares, lug tyres, a bar of lamps on the roof, a cage over the bed and its spare wheel. Each body is lofted through cross-sections (wheelbase, overhangs,
+long-travel arch flares, lug tyres, a bar of lamps on the roof, a cage over the bed and its spare wheel, a long
+estate with three windows a side, roof rails and tall tail lamps up its tailgate, and a small roadster with its cloth
+hood up, oval lamps and a little mouth of a grille. Each body is lofted through cross-sections (wheelbase, overhangs,
 ground clearance, tumblehome of the cabin), with smooth shading along the car, wheel arches, spoked rims and brake
 callipers, headlights and tail lights, grille, mirrors, door seams, a spoiler or roof rails and a spare wheel.
 
@@ -158,8 +163,10 @@ the mountains, the Ridge on the dirt. The rally cars are a class of their own: t
 dirt and snow, the Ridge next on snow; the Aster B is quick everywhere but never first; the Kestrel 1600 is the slowest
 and the most playful. The Sabre V12 has the highest top speed and is about as quick as the Bison at night, but its
 weight costs it in the mountains and under braking; the Comet RX is light and quick on tarmac without leading; the
-Mesa TT is slow on tarmac, beats the Ridge on the open dirt of the canyon and the Combes, and loses to it on snow. All
-parts at level 3 save over 8 % per lap everywhere.
+Mesa TT is slow on tarmac, beats the Ridge on the open dirt of the canyon and the Combes, and loses to it on snow; the
+Orca 20V, front-driven, is quick in a straight line and pushes wide when hurried; the Vela Spider is the shortest
+on top speed, brakes the best and is a hair behind the Lynx in the mountains. All parts at level 3 save over 8 % per
+lap everywhere with the first cars, over 5 % with every car on every circuit, and no part alone costs more than 2 %.
 
 | Part | Level 1 / 2 / 3 | Gain | Cost |
 |---|---|---|---|
@@ -270,7 +277,7 @@ A save is never lost in silence:
 | Module | Role |
 |---|---|
 | `physics.rs` | two-axle car model at 240 Hz: Pacejka tyre curve (and a softer one on gravel), weight transfer (with body roll and pitch for the view), friction circle per axle, brake bias, engine braking, locked wheels without ABS, 4WD split, handbrake, progressive steering, counter-steer assist, off-road tyres, gravity on slopes, six-speed gearbox (automatic or manual), downforce of the wings |
-| `cars.rs` | the 9 cars (physics, model sections), upgrade effects and prices, wings, kits, engine swaps, paints and liveries, stats measured by a virtual test drive |
+| `cars.rs` | the 11 cars (physics, model sections), upgrade effects and prices, wings, kits, engine swaps, paints and liveries, stats measured by a virtual test drive |
 | `models.rs`, `carmesh.rs` | the car models: cross-sections lofted into a smooth body, stickers laid on it (windows, lamps, livery, number), 3D parts (bonnets, roof parts, tailpipes, wings) and detailed wheels; the meshes leave the paint out, so one mesh serves every colour and finish |
 | `maps.rs`, `track.rs` | the 5 circuits (polar curves) and the 3 roads (straights and bends), surfaces, relief, lighting, scenery placed by a seeded RNG |
 | `ai.rs` | AI driver: corner speeds from the curvature ahead, braking distance, aim point that never cuts across the grass, traction control, overtaking; the reference run of a rally stage |
@@ -286,7 +293,7 @@ A save is never lost in silence:
 
 ### Online protocol
 
-WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 9. The host is player 0 and relays the
+WebSocket on TCP 47820, JSON text frames tagged by `"t"`, protocol version 10. The host is player 0 and relays the
 messages; it overwrites the sender id, so a client can only speak for itself. Each computer simulates its own car and
 sends its state 20 times a second.
 
@@ -337,7 +344,8 @@ ping    {ms} / pong {ms}                  both ways, once a second
 cd rust && cargo test --release -- --nocapture
 ```
 
-Checks: the balance (each of the first three cars fastest on its circuit, level 3 saves over 8 % everywhere), the physics of the reference car (92.2 km/h after 5 s, top speed 209.1 km/h, 24.0° handbrake slip), steering direction, ABS against locked wheels,
+Checks: the balance (each of the first three cars fastest on its circuit, level 3 saves over 8 % everywhere, upgrades
+pay for every car on every circuit), the physics of the reference car (92.2 km/h after 5 s, top speed 209.1 km/h, 24.0° handbrake slip), steering direction, ABS against locked wheels,
 car stats and upgrades, an AI lap with every car on every map at two skills and three lanes, an AI lap on every layout,
 the chassis preparations (Asphalte wins at night, Terre in the canyon), a 6-car race on every map, a race with every
 option (reversed narrow variant, changing weather, rolling start, no contact), a timed race, the player's sectors,
@@ -346,10 +354,10 @@ refused), the save file (round trip, liveries, cars added since the save, repair
 version 1 migration, leaderboards, broken file kept and backup restored), wheel and pedal mapping, the referee
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, every
 engine (in range, louder on the throttle, its note at its firing rate, the V8's beat every two turns, gaps on the
-limiter, no two alike, an opponent heard fading and pitched by its speed), the JSON shape,
+limiter, no two alike, an opponent heard fading and pitched by its speed), an engine of its own for every car, the JSON shape,
 a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
 search finds the host), the gearbox (shifts, limiter, refused downshifts), every car model in every livery (stickers on
-the surface, the lighter far look), every rim style at every size, the tailpipes of each exhaust, the gradient,
+the surface, the lighter far look), wheel wells that never stick out of the body, every rim style at every size, the tailpipes of each exhaust, the gradient,
 colours kept out of the meshes, a livery from a bad save brought back into its tables, colours to HSV and back, ride
 height in the handling, the roads (open, smooth, never crossing themselves, no wrap-around), the medal
 times and pace-note grades, a rally stage to the finish of every road in both directions (the time from the start,
