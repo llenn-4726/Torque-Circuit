@@ -118,6 +118,38 @@ pub const ENGINE_SOUNDS: [EngineSound; 14] = [
     EngineSound { label: "V8 de course à vilebrequin plat", firing: V8_FLAT, idle: 1200.0, redline: 9000.0, tube: (3.8, -0.55), pipes: [(420.0, 0.85, 3.0), (1700.0, 0.6, 4.5)], muffler: (2600.0, 8000.0), rasp: 0.36, ring: 0.28, intake: (1200.0, 0.3), lope: 0.15, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.6, whine: 0.3, blower: 0.0, gain: 1.0 },
 ];
 
+/// What an exhaust fitted in the workshop does to an engine's sound.
+pub struct ExhaustTone {
+    /// louder, after the silencer
+    pub loud: f32,
+    /// the silencer let open: its cutoff, times this
+    pub open: f32,
+    /// the pipes' notes, times this: short pipes ring higher, a big bore lower
+    pub pitch: f32,
+    /// more rasp in each pulse
+    pub rasp: f32,
+    /// more bangs off the throttle: the engine's own crackle, times this
+    pub pops: f32,
+    /// what comes out, coloured: the rumble below 350 Hz and the rasp above
+    /// 2 kHz, times these
+    pub bass: f32,
+    pub treble: f32,
+}
+
+/// The exhausts of the workshop, in the order of `cars::EXHAUSTS`.
+pub const EXHAUST_TONES: [ExhaustTone; crate::cars::EXHAUSTS.len()] = [
+    // as the engine came
+    ExhaustTone { loud: 1.0, open: 1.0, pitch: 1.0, rasp: 0.0, pops: 1.0, bass: 1.0, treble: 1.0 },
+    // two freer silencers: a little louder and fuller
+    ExhaustTone { loud: 1.12, open: 1.05, pitch: 0.94, rasp: 0.0, pops: 1.25, bass: 1.5, treble: 0.92 },
+    // four tips, barely silenced: loud, a little higher
+    ExhaustTone { loud: 1.2, open: 1.4, pitch: 1.06, rasp: 0.06, pops: 1.5, bass: 1.1, treble: 1.3 },
+    // a big bore: deeper and louder
+    ExhaustTone { loud: 1.05, open: 1.0, pitch: 0.8, rasp: 0.0, pops: 1.6, bass: 1.9, treble: 0.8 },
+    // short pipes out of the sill, next to no silencer: raw and raspy, it bangs
+    ExhaustTone { loud: 1.3, open: 1.8, pitch: 1.15, rasp: 0.14, pops: 2.0, bass: 0.9, treble: 1.7 },
+];
+
 /// A second-order filter (direct form I).
 #[derive(Clone, Copy, Default)]
 struct Biquad {
@@ -171,8 +203,9 @@ struct Drive {
 
 /// The running engine: where the crank is, what rings and what spins.
 struct Motor {
-    /// the engine (`ENGINE_SOUNDS`)
+    /// the engine (`ENGINE_SOUNDS`) and its exhaust (`EXHAUST_TONES`)
     voice: usize,
+    exhaust: usize,
     rate: f32,
     /// its own noise, so two engines do not hiss as one
     noise: u32,
@@ -200,6 +233,9 @@ struct Motor {
     /// the DC blocker and its pole
     dc: (f32, f32),
     dc_pole: f32,
+    /// the exhaust's colour: what is below 350 Hz and below 2 kHz, and how fast each follows
+    tone: (f32, f32),
+    tone_k: (f32, f32),
     /// the turbo's boost and its whistle's phase, the gears' and the
     /// supercharger's phases, the idle's slow hunting
     boost: f32,
@@ -210,10 +246,12 @@ struct Motor {
 }
 
 impl Motor {
-    fn new(rate: f32, voice: usize, seed: u32) -> Motor {
+    fn new(rate: f32, voice: usize, exhaust: usize, seed: u32) -> Motor {
         let e = &ENGINE_SOUNDS[voice.min(ENGINE_SOUNDS.len() - 1)];
+        let pitch = EXHAUST_TONES[exhaust.min(EXHAUST_TONES.len() - 1)].pitch;
         Motor {
             voice,
+            exhaust,
             rate,
             noise: seed | 1,
             limiter: 0.0,
@@ -227,13 +265,15 @@ impl Motor {
             tube_at: 0,
             tube_len: ((e.tube.0 * 0.001 * rate) as usize).clamp(1, TUBE - 1),
             tube_low: 0.0,
-            pipes: [Biquad::band(rate, e.pipes[0].0, e.pipes[0].2), Biquad::band(rate, e.pipes[1].0, e.pipes[1].2)],
+            pipes: [Biquad::band(rate, e.pipes[0].0 * pitch, e.pipes[0].2), Biquad::band(rate, e.pipes[1].0 * pitch, e.pipes[1].2)],
             intake: Biquad::band(rate, e.intake.0, 1.4),
             clatter: Biquad::band(rate, 3300.0, 2.5),
             muffled: [0.0; 2],
             dc: (0.0, 0.0),
             // 35 Hz: below, speakers only shake and squash the rest
             dc_pole: (-std::f32::consts::TAU * 35.0 / rate).exp(),
+            tone: (0.0, 0.0),
+            tone_k: (1.0 - (-std::f32::consts::TAU * 350.0 / rate).exp(), 1.0 - (-std::f32::consts::TAU * 2000.0 / rate).exp()),
             boost: 0.0,
             whistle: 0.0,
             whine: 0.0,
@@ -256,6 +296,7 @@ impl Motor {
         let dt = 1.0 / self.rate;
         let n = self.white();
         let e = &ENGINE_SOUNDS[self.voice.min(ENGINE_SOUNDS.len() - 1)];
+        let ex = &EXHAUST_TONES[self.exhaust.min(EXHAUST_TONES.len() - 1)];
         let tau = std::f32::consts::TAU;
         // the game's revs go from 0.1 at idle to 1 at the red line
         let share = ((d.rpm - 0.1) / 0.9).clamp(0.0, 1.15);
@@ -288,9 +329,10 @@ impl Motor {
             // no two firings alike; an uneven idle, steadier up the revs
             let lope = 1.0 + (0.06 + e.lope * calm) * r1;
             self.pulse = self.pulse * 0.3 + strength * lope * (0.55 + 0.45 * load);
-            // off the throttle at high revs, unburnt fuel goes bang in the pipes
-            if load < 0.12 && share > 0.3 && r2 < e.crackle * 0.06 * share && self.bang < 0.15 {
-                self.bang = (0.7 + 0.5 * r1.abs()) * (0.6 + 0.4 * e.crackle);
+            // off the throttle at high revs, unburnt fuel goes bang in the pipes; more of it in a freer exhaust
+            let crackle = (e.crackle * ex.pops).min(1.2);
+            if load < 0.12 && share > 0.3 && r2 < crackle * 0.06 * share && self.bang < 0.15 {
+                self.bang = (0.7 + 0.5 * r1.abs()) * (0.6 + 0.4 * crackle.min(1.0));
             }
             self.knock = e.clatter * (0.5 + 0.5 * (1.0 - load)) * (0.8 + 0.4 * r2);
         }
@@ -298,7 +340,7 @@ impl Motor {
         let gap = 720.0 / events.len() as f32 / (heard * 6.0);
         self.pulse *= (-dt / (gap * e.ring).clamp(0.0006, 0.0035)).exp();
         self.push += (self.pulse - self.push) * (1.0 - (-dt / 0.00025).exp());
-        let rasp = (e.rasp * (1.0 + cam * 0.6) * (0.6 + 0.4 * load)).min(0.9);
+        let rasp = ((e.rasp + ex.rasp) * (1.0 + cam * 0.6) * (0.6 + 0.4 * load)).min(0.9);
         self.bang *= (-dt / 0.018).exp();
         let x = self.push * (1.0 - rasp + rasp * n * 1.7) + self.bang * (n * 1.4 + 0.6);
         // the pipe sends back an echo of each pulse, duller each time
@@ -308,7 +350,7 @@ impl Motor {
         self.tube[self.tube_at] = x;
         self.tube_at = (self.tube_at + 1) % TUBE;
         // the exhaust: its pipes ring, the silencer softens the rest
-        let cutoff = e.muffler.0 + (e.muffler.1 - e.muffler.0) * load + 3000.0 * self.bang;
+        let cutoff = (e.muffler.0 + (e.muffler.1 - e.muffler.0) * load) * ex.open + 3000.0 * self.bang;
         let k = 1.0 - (-tau * cutoff * dt).exp();
         self.muffled[0] += (x - self.muffled[0]) * k;
         self.muffled[1] += (self.muffled[0] - self.muffled[1]) * k;
@@ -345,7 +387,12 @@ impl Motor {
         }
         // low revs louder than they are, so the idle is heard on small speakers
         let lift = 1.0 + (1.0 - share).max(0.0).powi(2);
-        (sound * lift * (1.8 + load * 1.4)).tanh() * (0.4 + 0.1 * load) * e.gain * d.on
+        let y = (sound * lift * (1.8 + load * 1.4)).tanh();
+        // the exhaust fitted colours it: more rumble below, more rasp above
+        self.tone.0 += (y - self.tone.0) * self.tone_k.0;
+        self.tone.1 += (y - self.tone.1) * self.tone_k.1;
+        let y = y + (ex.bass - 1.0) * self.tone.0 + (ex.treble - 1.0) * (y - self.tone.1);
+        y * (0.4 + 0.1 * load) * e.gain * ex.loud * d.on
     }
 }
 
@@ -368,8 +415,10 @@ impl AtomicF32 {
 struct Shared {
     voice: AtomicF32,
     turbo: AtomicF32,
-    /// the other car heard: its engine, revs, throttle, loudness and pitch
+    exhaust: AtomicF32,
+    /// the other car heard: its engine and exhaust, revs, throttle, loudness and pitch
     other_voice: AtomicF32,
+    other_exhaust: AtomicF32,
     other: [AtomicF32; 4],
     rpm: AtomicF32,
     load: AtomicF32,
@@ -392,7 +441,9 @@ impl Audio {
         let shared = Arc::new(Shared {
             voice: AtomicF32::new(0.0),
             turbo: AtomicF32::new(0.0),
+            exhaust: AtomicF32::new(0.0),
             other_voice: AtomicF32::new(0.0),
+            other_exhaust: AtomicF32::new(0.0),
             other: [AtomicF32::new(0.1), AtomicF32::new(0.0), AtomicF32::new(0.0), AtomicF32::new(1.0)],
             rpm: AtomicF32::new(0.0),
             load: AtomicF32::new(0.0),
@@ -421,18 +472,21 @@ impl Audio {
         self.shared.skid.set(skid);
     }
 
-    /// The engine heard (`ENGINE_SOUNDS`), and the whistle of a turbo fitted
-    /// in the parts shop (0..1) on top of its own.
-    pub fn set_voice(&self, voice: u8, turbo: f32) {
+    /// The engine heard (`ENGINE_SOUNDS`), the whistle of a turbo fitted in
+    /// the parts shop (0..1) on top of its own, and the exhaust fitted in the
+    /// workshop (`EXHAUST_TONES`).
+    pub fn set_voice(&self, voice: u8, turbo: f32, exhaust: usize) {
         self.shared.voice.set(voice as f32);
         self.shared.turbo.set(turbo);
+        self.shared.exhaust.set(exhaust as f32);
     }
 
-    /// The nearest other car: its engine, revs and throttle as for `set_car`,
-    /// how loud it is heard (0..1, 0 for none) and its pitch against what it
-    /// makes (above 1 coming closer).
-    pub fn set_other(&self, voice: u8, rpm: f32, load: f32, gain: f32, pitch: f32) {
+    /// The nearest other car: its engine and exhaust, revs and throttle as
+    /// for `set_car`, how loud it is heard (0..1, 0 for none) and its pitch
+    /// against what it makes (above 1 coming closer).
+    pub fn set_other(&self, voice: u8, exhaust: usize, rpm: f32, load: f32, gain: f32, pitch: f32) {
         self.shared.other_voice.set(voice as f32);
+        self.shared.other_exhaust.set(exhaust as f32);
         for (a, v) in self.shared.other.iter().zip([rpm, load, gain, pitch]) {
             a.set(v);
         }
@@ -497,11 +551,13 @@ struct Voice {
 pub struct Synth {
     rate: f32,
     voice: u8,
+    exhaust: u8,
     motor: Motor,
-    /// the other car heard: its engine, its revs, throttle, loudness and pitch
-    /// (wanted and smoothed), and the air dulling it far away
+    /// the other car heard: its engine and exhaust, its revs, throttle,
+    /// loudness and pitch (wanted and smoothed), and the air dulling it far away
     other: Motor,
     other_voice: u8,
+    other_exhaust: u8,
     other_target: [f32; 4],
     other_now: [f32; 4],
     other_low: f32,
@@ -532,9 +588,11 @@ impl Synth {
         Synth {
             rate,
             voice: 0,
-            motor: Motor::new(rate, 0, 0x1234_5678),
-            other: Motor::new(rate, 0, 0x9e37_79b9),
+            exhaust: 0,
+            motor: Motor::new(rate, 0, 0, 0x1234_5678),
+            other: Motor::new(rate, 0, 0, 0x9e37_79b9),
             other_voice: 0,
+            other_exhaust: 0,
             other_target: [0.1, 0.0, 0.0, 1.0],
             other_now: [0.1, 0.0, 0.0, 1.0],
             other_low: 0.0,
@@ -561,7 +619,9 @@ impl Synth {
     fn read_params(&mut self, s: &Shared) {
         self.voice = s.voice.get() as u8;
         self.turbo = s.turbo.get();
+        self.exhaust = s.exhaust.get() as u8;
         self.other_voice = s.other_voice.get() as u8;
+        self.other_exhaust = s.other_exhaust.get() as u8;
         for (t, a) in self.other_target.iter_mut().zip(&s.other) {
             *t = a.get();
         }
@@ -577,6 +637,11 @@ impl Synth {
     #[cfg(test)]
     pub fn set_voice(&mut self, voice: u8) {
         self.voice = voice;
+    }
+
+    #[cfg(test)]
+    pub fn set_exhaust(&mut self, exhaust: u8) {
+        self.exhaust = exhaust;
     }
 
     #[cfg(test)]
@@ -620,20 +685,20 @@ impl Synth {
         self.skid += (self.target_skid - self.skid) * k;
 
         let n = self.white();
-        if self.motor.voice != self.voice as usize {
-            self.motor = Motor::new(self.rate, self.voice as usize, 0x1234_5678);
+        if (self.motor.voice, self.motor.exhaust) != (self.voice as usize, self.exhaust as usize) {
+            self.motor = Motor::new(self.rate, self.voice as usize, self.exhaust as usize, 0x1234_5678);
         }
         let held = self.target_rpm >= 0.985 && self.target_load > 0.5;
         let mut engine = self.motor.run(Drive { rpm: self.rpm, load: self.load, on: self.on, held, turbo: self.turbo, pitch: 1.0 });
         // the nearest other car, fading out before another engine takes its place
-        let want = self.other_voice as usize;
-        let swap = self.other.voice != want;
+        let want = (self.other_voice as usize, self.other_exhaust as usize);
+        let swap = (self.other.voice, self.other.exhaust) != want;
         for (i, (now, target)) in self.other_now.iter_mut().zip(self.other_target).enumerate() {
             let target = if i == 2 && swap { 0.0 } else { target };
             *now += (target - *now) * k;
         }
         if swap && self.other_now[2] < 0.01 {
-            self.other = Motor::new(self.rate, want, 0x9e37_79b9);
+            self.other = Motor::new(self.rate, want.0, want.1, 0x9e37_79b9);
         }
         let [rpm, load, gain, pitch] = self.other_now;
         if gain > 0.002 {
@@ -752,8 +817,14 @@ mod tests {
     /// `secs` seconds of engine `voice` held at revs `rpm` and throttle `load`
     /// (after a second to settle).
     fn hold(voice: u8, rpm: f32, load: f32, secs: f32) -> Vec<f32> {
+        hold_with(voice, 0, rpm, load, secs)
+    }
+
+    /// The same through exhaust `exhaust` of the workshop.
+    fn hold_with(voice: u8, exhaust: u8, rpm: f32, load: f32, secs: f32) -> Vec<f32> {
         let mut s = Synth::new(48_000.0);
         s.set_voice(voice);
+        s.set_exhaust(exhaust);
         s.set(true, rpm, load, 0.0);
         for _ in 0..48_000 {
             s.sample();
@@ -826,22 +897,47 @@ mod tests {
         assert_eq!(levels.iter().filter(|l| **l < top * 0.25).count(), 0);
     }
 
+    /// How loud `v` is heard (dB, as LUFS): its mean square through the ear's
+    /// K-weighting of ITU-R BS.1770 (at 48 kHz), which counts the bass less.
+    fn loudness(v: &[f32]) -> f32 {
+        let mut shelf = Biquad { b0: 1.535_124_9, b1: -2.691_696_2, b2: 1.198_392_8, a1: -1.690_659_3, a2: 0.732_480_8, ..Default::default() };
+        let mut high = Biquad { b0: 1.0, b1: -2.0, b2: 1.0, a1: -1.990_047_5, a2: 0.990_072_25, ..Default::default() };
+        let ms = v.iter().map(|x| high.run(shelf.run(*x)).powi(2)).sum::<f32>() / v.len() as f32;
+        -0.691 + 10.0 * ms.max(1e-12).log10()
+    }
+
+    /// The energy of `v` in octave bands from 31 Hz to 8 kHz: (band's centre in Hz, energy).
+    fn octaves(v: &[f32]) -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
+        let mut f = 31.25f32;
+        while f < 8000.0 {
+            let mut b = Biquad::band(48_000.0, f * 1.414, 1.4);
+            out.push((f * 1.414, v.iter().map(|x| b.run(*x).powi(2)).sum::<f32>()));
+            f *= 2.0;
+        }
+        out
+    }
+
+    /// The shape of a spectrum: its octave bands in log10, less their mean.
+    fn bands(v: &[f32]) -> Vec<f32> {
+        let out: Vec<f32> = octaves(v).iter().map(|(_, e)| e.max(1e-12).log10()).collect();
+        let mean = out.iter().sum::<f32>() / out.len() as f32;
+        out.iter().map(|x| x - mean).collect()
+    }
+
+    /// How bright a sound is: its mean frequency (Hz), from the energy of its
+    /// slope against its own (a sine of f Hz gives f).
+    fn brightness(v: &[f32]) -> f32 {
+        let slope: f32 = v.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        let level: f32 = v.iter().map(|x| x * x).sum();
+        let s = (slope / level.max(1e-12)).sqrt();
+        2.0 * (s / 2.0).min(1.0).asin() * 48_000.0 / std::f32::consts::TAU
+    }
+
     /// The engines are not one sound in different pitches: their spectra differ.
     #[test]
     fn engines_sound_different() {
         // energy in octave bands from 31 Hz to 8 kHz, at the same revs share and full throttle
-        let bands = |v: &[f32]| -> Vec<f32> {
-            let mut out = Vec::new();
-            let mut f = 31.25f32;
-            while f < 8000.0 {
-                let mut b = Biquad::band(48_000.0, f * 1.414, 1.4);
-                let e: f32 = v.iter().map(|x| b.run(*x).powi(2)).sum::<f32>();
-                out.push(e.max(1e-12).log10());
-                f *= 2.0;
-            }
-            let mean = out.iter().sum::<f32>() / out.len() as f32;
-            out.iter().map(|x| x - mean).collect()
-        };
         let spectra: Vec<Vec<f32>> = (0..ENGINE_SOUNDS.len()).map(|i| bands(&hold(i as u8, 0.6, 1.0, 0.3))).collect();
         let apart = |i: usize, j: usize| spectra[i].iter().zip(&spectra[j]).map(|(a, b)| (a - b).abs()).sum::<f32>() / spectra[i].len() as f32;
         for i in 0..spectra.len() {
@@ -854,6 +950,35 @@ mod tests {
                 assert!(d > 0.08, "{} and {} sound alike: {d:.3}", ENGINE_SOUNDS[i].label, ENGINE_SOUNDS[j].label);
             }
         }
+    }
+
+    /// The exhausts of the workshop are heard, on every engine: each one
+    /// louder than the stock silencer (to the ear), the double fuller, the
+    /// quadruple brighter, the big bore deeper and the side pipes raw.
+    #[test]
+    fn the_exhaust_changes_the_sound() {
+        // brighter (+1) or deeper (-1) than the stock silencer, by at least 4 %
+        let sense = [0.0, -1.0, 1.0, -1.0, 1.0];
+        let mut wrong = Vec::new();
+        for (i, e) in ENGINE_SOUNDS.iter().enumerate() {
+            let stock = hold(i as u8, 0.6, 1.0, 0.3);
+            let (loud, bright) = (loudness(&stock), brightness(&stock));
+            let mut line = format!("{:44} {loud:5.1} dB {bright:4.0} Hz", e.label);
+            for k in 1..EXHAUST_TONES.len() {
+                let v = hold_with(i as u8, k as u8, 0.6, 1.0, 0.3);
+                assert!(v.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{} with exhaust {k}", e.label);
+                let (l, b) = (loudness(&v) - loud, brightness(&v) / bright - 1.0);
+                line += &format!(" | {l:+.1} dB {:+3.0} %", b * 100.0);
+                if l < 0.5 || rms(&v) > 0.45 {
+                    wrong.push(format!("{} with exhaust {k}: {l:+.1} dB, rms {:.3}", e.label, rms(&v)));
+                }
+                if b * sense[k] < 0.04 {
+                    wrong.push(format!("{} with exhaust {k}: {:+.0} % brighter", e.label, b * 100.0));
+                }
+            }
+            println!("{line}");
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A car going past is heard: louder close by, higher coming closer, and
@@ -880,15 +1005,19 @@ mod tests {
 
     /// Writes each engine through a run (idle, blip, pull to the limiter,
     /// lift off) to TORQUE_WAVS/<n>.wav, to listen to them:
-    /// `TORQUE_WAVS=dir cargo test --release write_engine_sounds -- --ignored`.
+    /// `TORQUE_WAVS=dir cargo test --release write_engine_sounds -- --ignored`
+    /// (`TORQUE_WAVS_EXHAUST=k` for exhaust `k` of the workshop).
     #[test]
     #[ignore]
     fn write_engine_sounds() {
         let Ok(dir) = std::env::var("TORQUE_WAVS") else { return };
+        // through an exhaust of the workshop: TORQUE_WAVS_EXHAUST=1..4
+        let exhaust = std::env::var("TORQUE_WAVS_EXHAUST").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
         let rate = 48_000u32;
         for i in 0..ENGINE_SOUNDS.len() {
             let mut s = Synth::new(rate as f32);
             s.set_voice(i as u8);
+            s.set_exhaust(exhaust);
             let mut out: Vec<i16> = Vec::new();
             let len = 9.0;
             for k in 0..(len * rate as f32) as usize {

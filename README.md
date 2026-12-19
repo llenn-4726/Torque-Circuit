@@ -89,9 +89,8 @@ cd rust && cargo run --release
     gradient (body colour to second colour, front to back), racing colours (band, chevrons, roof number); race number.
   - *Carrosserie*: bonnet (air scoop, louvres, power bulge, bare carbon), roof (scoop, roof bars, a bar of four lamps,
     bare carbon), wing (none, lip spoiler, GT wing, rally wing: the wings press the rear down at speed and add drag),
-    body kit (sport: skirts, splitter and diffuser; wide: arch flares), exhaust (twin, quad, big bore, side exit: the
-    smoke and the flames come out of the new tips) and ride height (lowered, slammed, raised: a little more grip on
-    tarmac, or more ease on dirt).
+    body kit (sport: skirts, splitter and diffuser; wide: arch flares) and ride height (lowered, slammed, raised: a
+    little more grip on tarmac, or more ease on dirt).
   - *Roues*: rims (the car's own, 5 spokes, multi-spoke, solid gravel wheel, turbine, split spokes, deep dish with a
     riveted polished lip), rim size (+1 and +2 inches: thinner sidewalls), rim colour (chart or one's own), camber,
     tyre sidewalls (white letters, white wall, red line), brake calliper colour.
@@ -100,7 +99,10 @@ cd rust && cargo run --release
   - *Intérieur*: steering wheel (sport, dished rally, yoke) and interior (race cage, road, tan leather, carbon).
   - *Moteur*: engine swap bought once per car (screaming four with individual throttles, big twin-turbo six,
     flat-plane race V8: each changes power, pull and weight, and has its own sound), with *Écouter le moteur* to hear
-    it idle, blip, pull to the limiter and crackle on lift-off before buying.
+    it idle, blip, pull to the limiter and crackle on lift-off before buying; and the exhaust, heard as soon as it is
+    changed: twin (fuller, a little louder), quad (louder and brighter, more pops), big bore (deeper and louder), side
+    exit (next to no silencer: raw, raspy, the loudest, bangs on lift-off). The smoke and the flames come out of the
+    new tips, and opponents are heard through their own exhausts.
 
   Each tab has a day / night preview and *Remettre d'origine*. Records set with a swap or a wing are kept apart.
 - **Gearbox**: six gears with real revs (weak low down, the drive cut while a gear goes in, a limiter, a downshift past
@@ -286,7 +288,7 @@ A save is never lost in silence:
 | `replay.rs` | ghost laps (recording, playback, live gap, JSON files), the replay of the whole race, replay files (save, list, export, import) |
 | `world.rs`, `gfx.rs`, `gpu.rs` | 3D: ground, road and scenery baked into meshes by chunk and kept on the graphics card, drawn when in view; sky dome, car models lit per pixel with the sky reflected in paint and glass (paint colours and finish given at draw time: metallic, pearl, colour-shift, matt, chrome; a carbon weave), the cockpit interior, sky/ground ambient, distance fog shader, billboards, text |
 | `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer, rev counter and gear), stage HUD, menu widgets, screens |
-| `audio.rs` | procedural sound: each engine's firings through its exhaust (pipe echoes, resonances, silencer), intake, turbo, supercharger, diesel knock, crackle, gear whine, the nearest opponent's engine; gear clunk, blow-off, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes |
+| `audio.rs` | procedural sound: each engine's firings through its exhaust (pipe echoes, resonances, silencer, the workshop's exhaust colouring it), intake, turbo, supercharger, diesel knock, crackle, gear whine, the nearest opponent's engine; gear clunk, blow-off, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes |
 | `bench.rs` | `TORQUE_BENCH`: frame times on every circuit and road, then the garage |
 | `net.rs`, `referee.rs` | online play and the host's checks, see below |
 | `profile.rs`, `input.rs` | save file, keyboard and gamepad |
@@ -354,7 +356,8 @@ refused), the save file (round trip, liveries, cars added since the save, repair
 version 1 migration, leaderboards, broken file kept and backup restored), wheel and pedal mapping, the referee
 (an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, every
 engine (in range, louder on the throttle, its note at its firing rate, the V8's beat every two turns, gaps on the
-limiter, no two alike, an opponent heard fading and pitched by its speed), an engine of its own for every car, the JSON shape,
+limiter, no two alike, an opponent heard fading and pitched by its speed), an engine of its own for every car, every
+exhaust on every engine (louder to the ear, as K-weighted loudness, and deeper or brighter as it should), the JSON shape,
 a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
 search finds the host), the gearbox (shifts, limiter, refused downshifts), every car model in every livery (stickers on
 the surface, the lighter far look), wheel wells that never stick out of the body, every rim style at every size, the tailpipes of each exhaust, the gradient,
@@ -386,7 +389,8 @@ one car, `TORQUE_MODELS_DESIGN=<n>` for a livery design, `TORQUE_MODELS_PARTS=wi
 `TORQUE_MODELS_LIVERY='{"bonnet":1,"finish":3,"neon":2}'` for any livery as JSON).
 
 Engine sounds: `TORQUE_WAVS=/tmp/w cargo test --release write_engine_sounds -- --ignored` writes each engine through
-a run (idle, a blip, a pull to the limiter, lift-off) to `/tmp/w/<n>.wav`, in the order of `audio::ENGINE_SOUNDS`.
+a run (idle, a blip, a pull to the limiter, lift-off) to `/tmp/w/<n>.wav`, in the order of `audio::ENGINE_SOUNDS`
+(`TORQUE_WAVS_EXHAUST=<1..4>` for an exhaust of the workshop, in the order of `cars::EXHAUSTS`).
 
 Benchmark: `vblank_mode=0 TORQUE_BENCH=3` drives every circuit and road for 3 s after a 4 s warm-up (the AI at the
 wheel, five AI cars on the circuits), then turns every car on the garage turntable, and prints the frames per second, the frame

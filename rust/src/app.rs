@@ -74,11 +74,11 @@ const ATELIER_TABS: [&str; 7] = ["Peinture", "Décoration", "Carrosserie", "Roue
 const ATELIER_LINES: [&str; 7] = [
     "Couleurs du nuancier ou les vôtres, et la finition de la peinture",
     "Motifs dans la couleur secondaire, et le numéro de course",
-    "Capot, toit, aileron, kit, échappement et hauteur de caisse",
+    "Capot, toit, aileron, kit et hauteur de caisse",
     "Jantes, taille, couleur, carrossage, pneus et étriers",
     "Phares, feux arrière, vitres et néons sous la caisse",
     "Le volant et l'habitacle, vus du siège du pilote",
-    "Changer de moteur, et l'écouter avant d'acheter",
+    "Moteur et échappement : les changer, et les écouter avant d'acheter",
 ];
 /// How long the engine plays in the workshop (s).
 const LISTEN: f32 = 5.4;
@@ -642,7 +642,7 @@ impl App {
                 self.listen = 0.0;
                 self.audio.set_car(false, 0.0, 0.0, 0.0);
             }
-            self.audio.set_other(0, 0.1, 0.0, 0.0, 1.0);
+            self.audio.set_other(0, 0, 0.1, 0.0, 0.0, 1.0);
             self.heard = None;
             self.controls.set_rumble(0.0, 0.0);
         }
@@ -1468,7 +1468,6 @@ impl App {
                 rows.push((R::Roof, Row::value("Toit", ROOFS[l.roof])));
                 rows.push((R::Wing, Row::value("Aileron", WINGS[l.wing])));
                 rows.push((R::Kit, Row::value("Kit carrosserie", KITS[l.kit])));
-                rows.push((R::Exhaust, Row::value("Échappement", EXHAUSTS[l.exhaust])));
                 rows.push((R::Height, Row::value("Hauteur de caisse", HEIGHTS[l.height].0)));
             }
             3 => {
@@ -1501,6 +1500,7 @@ impl App {
                     format!("{} : {}", ENGINES[engine].0, fmt_money(ENGINES[engine].1))
                 };
                 rows.push((R::Engine, Row::value("Moteur", state)));
+                rows.push((R::Exhaust, Row::value("Échappement", EXHAUSTS[l.exhaust])));
                 rows.push((R::Listen, Row::button(if self.listen > 0.0 { "Écoute en cours…" } else { "Écouter le moteur" })));
             }
         }
@@ -1619,7 +1619,14 @@ impl App {
             }
             .into(),
             R::Kit => "Jupes, lame et diffuseur, ou extensions d'ailes boulonnées : pour le style".into(),
-            R::Exhaust => "Change aussi d'où sortent la fumée et les flammes".into(),
+            R::Exhaust => match l.exhaust {
+                1 => "Deux silencieux plus libres : un son plus plein, un peu plus fort",
+                2 => "Quatre sorties presque libres : plus fort, plus aigu, plus de pétarades",
+                3 => "Un gros tube : plus grave et plus fort, ça pétarade au lever de pied",
+                4 => "Presque sans silencieux : rauque, très fort, ça claque",
+                _ => "Le silencieux de série : le son d'origine du moteur",
+            }
+            .into(),
             R::Height => HEIGHT_EFFECTS[l.height].into(),
             R::Bonnet | R::Roof | R::Camber | R::RimSize | R::Tyres | R::Calipers | R::Rims => "Pour le style : aucun effet sur la conduite".into(),
             R::Neon => "Une lueur sous la caisse, bien plus visible de nuit".into(),
@@ -1721,8 +1728,19 @@ impl App {
                 return;
             }
             (R::Listen, Action::Activate) => {
-                self.audio.set_voice(voice_of(car, &Livery { engine, ..l }), self.profile.garage[car].levels[1] as f32 * 0.2);
+                self.audio.set_voice(voice_of(car, &Livery { engine, ..l }), self.profile.garage[car].levels[1] as f32 * 0.2, l.exhaust);
                 self.listen = LISTEN;
+                return;
+            }
+            (R::Exhaust, Action::Adjust(_) | Action::Activate) => {
+                // heard at once: the engine shown above, through the new exhaust; a run already playing carries on
+                let g = &mut self.profile.garage[car];
+                g.livery.exhaust = step(l.exhaust, EXHAUSTS.len());
+                self.audio.set_voice(voice_of(car, &Livery { engine, ..g.livery }), g.levels[1] as f32 * 0.2, g.livery.exhaust);
+                if self.listen <= 0.0 || a == Action::Activate {
+                    self.listen = LISTEN;
+                }
+                self.save();
                 return;
             }
             (R::Preview, _) => {
@@ -1778,7 +1796,6 @@ impl App {
             (R::Roof, _) => g.livery.roof = step(l.roof, ROOFS.len()),
             (R::Wing, _) => g.livery.wing = step(l.wing, WINGS.len()),
             (R::Kit, _) => g.livery.kit = step(l.kit, KITS.len()),
-            (R::Exhaust, _) => g.livery.exhaust = step(l.exhaust, EXHAUSTS.len()),
             (R::Height, _) => g.livery.height = step(l.height, HEIGHTS.len()),
             (R::Rims, _) => g.livery.rims = step(l.rims, RIM_STYLES.len()),
             (R::RimSize, _) => g.livery.rim_size = step(l.rim_size, RIM_SIZES.len()),
@@ -1799,12 +1816,12 @@ impl App {
                         g.color = spec.default_paint;
                     }
                     1 => (o.design, o.paint2, o.second_rgb) = (0, 0, 0),
-                    2 => (o.bonnet, o.roof, o.wing, o.kit, o.exhaust, o.height) = (0, 0, 0, 0, 0, 0),
+                    2 => (o.bonnet, o.roof, o.wing, o.kit, o.height) = (0, 0, 0, 0, 0),
                     3 => (o.rims, o.rim_size, o.rim_color, o.rim_rgb, o.camber, o.tyres, o.calipers) = (0, 0, 0, 0, 0, 0, 0),
                     4 => (o.lights, o.tails, o.tint, o.neon) = (0, 0, 0, 0),
                     5 => (o.wheel, o.interior) = (0, 0),
                     _ => {
-                        o.engine = 0;
+                        (o.engine, o.exhaust) = (0, 0);
                         self.parts_engine = 0;
                     }
                 }
@@ -2781,7 +2798,7 @@ impl App {
             let skid = if e.off_road || race.world.map.road.loose > 0.5 { skid * 0.3 } else { skid };
             let idle = if race.started() { rpm } else { 0.15 + e.input.throttle * 0.3 };
             self.audio.set_car(!self.paused || online, idle, if race.started() { e.input.throttle } else { 0.2 }, skid);
-            self.audio.set_voice(voice_of(e.setup.car, &e.setup.livery), e.setup.levels[1] as f32 * 0.2);
+            self.audio.set_voice(voice_of(e.setup.car, &e.setup.livery), e.setup.levels[1] as f32 * 0.2, e.setup.livery.exhaust);
             // the nearest other car is heard too, its own engine, higher coming closer
             let near = |i: usize| race.entrants[i].car.pos.distance(e.car.pos);
             let closest = (0..race.entrants.len()).filter(|&i| i != p).min_by(|&a, &b| near(a).total_cmp(&near(b)));
@@ -2798,9 +2815,9 @@ impl App {
                     let pitch = (343.0 / (343.0 + (o.car.vel - e.car.vel).dot(toward))).clamp(0.85, 1.2);
                     let rpm = o.car.gear_and_rpm().map_or_else(|| gear_and_rpm(o.car.speed() * 3.6, o.top_kmh, o.car.wheelspin).1, |(_, r)| r);
                     let rpm = if race.started() { rpm } else { 0.12 };
-                    self.audio.set_other(voice_of(o.setup.car, &o.setup.livery), rpm, if race.started() { o.input.throttle } else { 0.0 }, gain, pitch);
+                    self.audio.set_other(voice_of(o.setup.car, &o.setup.livery), o.setup.livery.exhaust, rpm, if race.started() { o.input.throttle } else { 0.0 }, gain, pitch);
                 }
-                _ => self.audio.set_other(0, 0.1, 0.0, 0.0, 1.0),
+                _ => self.audio.set_other(0, 0, 0.1, 0.0, 0.0, 1.0),
             }
             self.knock = (self.knock - dt * 2.5).max(0.0);
             let k = self.profile.settings.rumble;
@@ -2812,7 +2829,7 @@ impl App {
                 self.controls.set_rumble(((self.knock + rough) * k).min(1.0), ((slide + rough * 0.5) * k).min(1.0));
             }
         } else {
-            self.audio.set_other(0, 0.1, 0.0, 0.0, 1.0);
+            self.audio.set_other(0, 0, 0.1, 0.0, 0.0, 1.0);
         }
 
         race.draw(&mut self.batch, &mut self.glows, &self.sprite);
@@ -3555,7 +3572,7 @@ impl App {
                 self.atelier_tab = 6;
                 self.open_atelier(Screen::Garage);
                 self.parts_engine = 3;
-                self.menu.sel = 2;
+                self.menu.sel = 3;
                 None
             }
             181 => Some("atelier-moteur"),
