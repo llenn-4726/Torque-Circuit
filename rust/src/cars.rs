@@ -122,7 +122,7 @@ pub const ENGINES: [(&str, u32, &str); 4] = [
     ("D'origine", 0, "Le moteur de série"),
     ("Atmosphérique pointu", 1500, "+ puissance en haut, monte vite dans les tours   ·   - moins de couple en bas"),
     ("Turbo gros débit", 2500, "+ couple et puissance, sifflement du turbo   ·   - plus lourd (+25 kg)"),
-    ("V8 de course", 4000, "+ beaucoup de puissance, son grave   ·   - lourd sur l'avant (+90 kg)"),
+    ("V8 de course", 4000, "+ beaucoup de puissance, hurle jusqu'à 9 000 tr/min   ·   - lourd sur l'avant (+90 kg)"),
 ];
 /// Brake calliper colours (`None`: the car's own; a car without callipers gets some).
 pub const CALIPERS: [(&str, Option<(u8, u8, u8)>); 6] =

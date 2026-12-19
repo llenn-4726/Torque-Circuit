@@ -98,15 +98,23 @@ cd rust && cargo run --release
   - *Éclairage et vitres*: headlights (halogen, xenon, yellow, blue-white), tail lights (red, smoked, crystal), window
     tint (clear, tinted, dark, mirror, blue) and an underbody neon in six colours (faint by day, bright at night).
   - *Intérieur*: steering wheel (sport, dished rally, yoke) and interior (race cage, road, tan leather, carbon).
-  - *Moteur*: engine swap bought once per car (high-revving, big turbo, race V8: each changes power, pull and weight,
-    and has its own voice), with *Écouter le moteur* to hear it rev before buying.
+  - *Moteur*: engine swap bought once per car (screaming four with individual throttles, big twin-turbo six,
+    flat-plane race V8: each changes power, pull and weight, and has its own sound), with *Écouter le moteur* to hear
+    it idle, blip, pull to the limiter and crackle on lift-off before buying.
 
   Each tab has a day / night preview and *Remettre d'origine*. Records set with a swap or a wing are kept apart.
 - **Gearbox**: six gears with real revs (weak low down, the drive cut while a gear goes in, a limiter, a downshift past
   the red line refused). Automatic by default, manual in *Paramètres → Conduite et manette*.
+- **Engine sounds**: every car has its own engine, built like a real one rather than from recordings: its cylinders
+  fire in their order and each pulse rings in that car's exhaust pipe and silencer. Lynx: high-revving four with a
+  second cam profile at the top; Bison: cross-plane V8 with its uneven burble and a lumpy idle; Ridge: six-cylinder
+  turbo-diesel that knocks at idle; Vortex: rally turbo four with anti-lag bangs and straight-cut gear whine; Aster:
+  raspy mid-mounted turbo V6; Kestrel: twin-carburettor four with a loud intake. Turbos whistle as they spool (a turbo
+  fitted in the garage too), the limiter cuts the firings, lifting off at high revs crackles. The nearest opponent is
+  heard with its own engine, fading with distance and higher in pitch as it closes in.
 - **Smoke and sound**: exhaust haze from each tailpipe, bangs and flames on lift-off at high revs, thick tyre smoke
-  in slides; gear clunk, turbo blow-off, grinding gears, exhaust pops, limiter stutter, crumpling metal and breaking
-  glass on big hits, a tick at each split of a stage, a buzz for a penalty, a chime for a medal.
+  in slides; gear clunk, turbo blow-off, grinding gears, exhaust pops, crumpling metal and breaking glass on big hits,
+  a tick at each split of a stage, a buzz for a penalty, a chime for a medal.
 - **Pause**: Reprendre, Recommencer, *Paramètres* (the settings over the paused race), Quitter.
 - **Settings**, in seven pages:
   - *Graphismes*: quality (scenery density, particles), resolution (1280×720 to 3840×2160), fullscreen, field of view,
@@ -257,7 +265,7 @@ A save is never lost in silence:
 | `replay.rs` | ghost laps (recording, playback, live gap, JSON files), the replay of the whole race, replay files (save, list, export, import) |
 | `world.rs`, `gfx.rs`, `gpu.rs` | 3D: ground, road and scenery baked into meshes by chunk and kept on the graphics card, drawn when in view; sky dome, car models lit per pixel with the sky reflected in paint and glass (paint colours and finish given at draw time: metallic, pearl, colour-shift, matt, chrome; a carbon weave), the cockpit interior, sky/ground ambient, distance fog shader, billboards, text |
 | `hud.rs`, `ui.rs`, `app.rs` | race HUD (position, times, standings, minimap, speedometer, rev counter and gear), stage HUD, menu widgets, screens |
-| `audio.rs` | procedural sound (engine harmonics with each engine's voice, gear clunk, turbo, limiter, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes) |
+| `audio.rs` | procedural sound: each engine's firings through its exhaust (pipe echoes, resonances, silencer), intake, turbo, diesel knock, crackle, gear whine, the nearest opponent's engine; gear clunk, blow-off, exhaust pops, tyre screech, hits and breaking glass, beeps, chimes |
 | `bench.rs` | `TORQUE_BENCH`: frame times on every circuit and road, then the garage |
 | `net.rs`, `referee.rs` | online play and the host's checks, see below |
 | `profile.rs`, `input.rs` | save file, keyboard and gamepad |
@@ -322,7 +330,9 @@ option (reversed narrow variant, changing weather, rolling start, no contact), a
 session ghost, live gap and replay, the ghost files, the replay files (round trip, export and import, broken files
 refused), the save file (round trip, liveries, cars added since the save, repair,
 version 1 migration, leaderboards, broken file kept and backup restored), wheel and pedal mapping, the referee
-(an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, the JSON shape,
+(an honest AI lap timed like the car's own clock, teleports and skipped checkpoints refused, kick), the synth, every
+engine (in range, louder on the throttle, its note at its firing rate, the V8's beat every two turns, gaps on the
+limiter, no two alike, an opponent heard fading and pitched by its speed), the JSON shape,
 a host with two clients over loopback (liveries reach the others, implausible states and client finish messages are not relayed, the LAN
 search finds the host), the gearbox (shifts, limiter, refused downshifts), every car model in every livery (stickers on
 the surface, the lighter far look), every rim style at every size, the tailpipes of each exhaust, the gradient,
@@ -352,6 +362,9 @@ the same moment. It earns no money, but it saves the profile: set `XDG_DATA_HOME
 Car pictures: `TORQUE_MODELS=/tmp/m` saves every car from several angles, then quits (`TORQUE_MODELS_CAR=<index>` for
 one car, `TORQUE_MODELS_DESIGN=<n>` for a livery design, `TORQUE_MODELS_PARTS=wing,kit,tyres,calipers` for parts,
 `TORQUE_MODELS_LIVERY='{"bonnet":1,"finish":3,"neon":2}'` for any livery as JSON).
+
+Engine sounds: `TORQUE_WAVS=/tmp/w cargo test --release write_engine_sounds -- --ignored` writes each engine through
+a run (idle, a blip, a pull to the limiter, lift-off) to `/tmp/w/<n>.wav`, in the order of `audio::ENGINE_SOUNDS`.
 
 Benchmark: `vblank_mode=0 TORQUE_BENCH=3` drives every circuit and road for 3 s after a 4 s warm-up (the AI at the
 wheel, five AI cars on the circuits), then turns every car on the garage turntable, and prints the frames per second, the frame

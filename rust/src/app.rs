@@ -25,11 +25,12 @@ use std::collections::{HashMap, HashSet};
 /// (name, AI skill, AI parts level, prize factor). Normal is about as fast as a
 /// good player in a stock car; Difficile needs upgrades (see balance_report in ai.rs).
 pub const DIFFICULTIES: [(&str, f32, usize, f32); 3] = [("Facile", 0.86, 0, 0.7), ("Normal", 0.93, 0, 1.0), ("Difficile", 0.985, 2, 1.4)];
-/// The engine's voice of car `car` (`audio::Audio::set_voice`): its own, or the swap's.
+/// The engine heard in car `car` (`audio::ENGINE_SOUNDS`): its own, or the swap's,
+/// which come after the cars' own.
 fn voice_of(car: usize, livery: &Livery) -> u8 {
     match livery.engine.min(ENGINES.len() - 1) {
         0 => all_specs()[car].model.voice,
-        swap => swap as u8,
+        swap => (crate::audio::ENGINE_SOUNDS.len() - ENGINES.len() + swap) as u8,
     }
 }
 
@@ -80,7 +81,7 @@ const ATELIER_LINES: [&str; 7] = [
     "Changer de moteur, et l'écouter avant d'acheter",
 ];
 /// How long the engine plays in the workshop (s).
-const LISTEN: f32 = 4.2;
+const LISTEN: f32 = 5.4;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Screen {
@@ -361,6 +362,8 @@ pub struct App {
     atelier_tab: usize,
     atelier_back: Screen,
     listen: f32,
+    /// the other car whose engine is heard in a race (the nearest)
+    heard: Option<usize>,
     /// colours of one's own being edited, as hue, saturation, value (body,
     /// second, rims): a grey keeps its hue
     hsv: [(f32, f32, f32); 3],
@@ -476,6 +479,7 @@ impl App {
             atelier_tab: 0,
             atelier_back: Screen::Main,
             listen: 0.0,
+            heard: None,
             hsv: [(0.0, 0.0, 0.0); 3],
             hold: 0.0,
             lan_ip: lan_ip(),
@@ -638,6 +642,8 @@ impl App {
                 self.listen = 0.0;
                 self.audio.set_car(false, 0.0, 0.0, 0.0);
             }
+            self.audio.set_other(0, 0.1, 0.0, 0.0, 1.0);
+            self.heard = None;
             self.controls.set_rumble(0.0, 0.0);
         }
         // fade from black after a change of screen (not in the screenshot tour)
@@ -1334,17 +1340,20 @@ impl App {
     fn engine_preview(&mut self, dt: f32) {
         let t = LISTEN - self.listen;
         self.listen = (self.listen - dt).max(0.0);
-        let (rpm, load) = if t < 0.7 {
-            (0.1, 0.05)
-        } else if t < 1.15 {
-            let u = (t - 0.7) / 0.45;
-            (0.1 + 0.5 * (u * std::f32::consts::PI).sin(), if u < 0.5 { 0.8 } else { 0.0 })
-        } else if t < 1.7 {
-            (0.1, 0.05)
-        } else if t < 3.4 {
-            (0.12 + 0.88 * ((t - 1.7) / 1.7).powf(1.25), 1.0)
+        // idle, a blip, a pull to the limiter, held there a moment, then lift off
+        let (rpm, load) = if t < 0.8 {
+            (0.1, 0.0)
+        } else if t < 1.3 {
+            let u = (t - 0.8) / 0.5;
+            (0.1 + 0.5 * (u * std::f32::consts::PI).sin(), if u < 0.45 { 0.9 } else { 0.0 })
+        } else if t < 1.9 {
+            (0.1, 0.0)
+        } else if t < 3.9 {
+            (0.12 + 0.88 * ((t - 1.9) / 2.0).powf(1.25), 1.0)
+        } else if t < 4.3 {
+            (1.0, 1.0)
         } else {
-            (1.0 - 0.9 * ((t - 3.4) / 0.8).min(1.0).sqrt(), 0.0)
+            (1.0 - 0.9 * ((t - 4.3) / 1.0).min(1.0).sqrt(), 0.0)
         };
         self.audio.set_car(self.listen > 0.0, rpm, load, 0.0);
     }
@@ -1615,7 +1624,7 @@ impl App {
             R::Bonnet | R::Roof | R::Camber | R::RimSize | R::Tyres | R::Calipers | R::Rims => "Pour le style : aucun effet sur la conduite".into(),
             R::Neon => "Une lueur sous la caisse, bien plus visible de nuit".into(),
             R::Wheel | R::Interior => "Vu du siège du pilote, comme en vue cockpit".into(),
-            R::Engine | R::Listen => ENGINES[engine].2.into(),
+            R::Engine | R::Listen => format!("{}   ·   {}", crate::audio::ENGINE_SOUNDS[voice_of(car, &Livery { engine, ..l }) as usize].label, ENGINES[engine].2),
             R::Preview => "La voiture de jour, ou de nuit phares allumés".into(),
             R::Reset => format!("Remet d'origine ce qui se règle dans « {} »", ATELIER_TABS[tab]),
             _ => "Gauche / droite pour changer".into(),
@@ -1712,7 +1721,7 @@ impl App {
                 return;
             }
             (R::Listen, Action::Activate) => {
-                self.audio.set_voice(voice_of(car, &Livery { engine, ..l }));
+                self.audio.set_voice(voice_of(car, &Livery { engine, ..l }), self.profile.garage[car].levels[1] as f32 * 0.2);
                 self.listen = LISTEN;
                 return;
             }
@@ -2711,7 +2720,7 @@ impl App {
                 RaceEvent::Shift(s) => {
                     let turbo = me.is_some_and(|p| {
                         let e = &race.entrants[p];
-                        e.setup.levels[1] > 0 || all_specs()[e.setup.car].class.to_lowercase().contains("turbo")
+                        e.setup.levels[1] > 0 || crate::audio::ENGINE_SOUNDS[voice_of(e.setup.car, &e.setup.livery) as usize].turbo > 0.0
                     });
                     let high = me.and_then(|p| race.entrants[p].car.gear_and_rpm()).is_some_and(|(_, r)| r > 0.55);
                     match s {
@@ -2772,7 +2781,27 @@ impl App {
             let skid = if e.off_road || race.world.map.road.loose > 0.5 { skid * 0.3 } else { skid };
             let idle = if race.started() { rpm } else { 0.15 + e.input.throttle * 0.3 };
             self.audio.set_car(!self.paused || online, idle, if race.started() { e.input.throttle } else { 0.2 }, skid);
-            self.audio.set_voice(voice_of(e.setup.car, &e.setup.livery));
+            self.audio.set_voice(voice_of(e.setup.car, &e.setup.livery), e.setup.levels[1] as f32 * 0.2);
+            // the nearest other car is heard too, its own engine, higher coming closer
+            let near = |i: usize| race.entrants[i].car.pos.distance(e.car.pos);
+            let closest = (0..race.entrants.len()).filter(|&i| i != p).min_by(|&a, &b| near(a).total_cmp(&near(b)));
+            self.heard = match (self.heard.filter(|&h| h != p && h < race.entrants.len()), closest) {
+                (Some(h), Some(c)) if near(c) > near(h) * 0.8 => Some(h),
+                (_, c) => c,
+            };
+            match self.heard {
+                Some(h) if !self.paused || online => {
+                    let o = &race.entrants[h];
+                    let d = near(h);
+                    let gain = (1.0 - d / 70.0).max(0.0).powi(2) * 0.85;
+                    let toward = (o.car.pos - e.car.pos) / d.max(0.5);
+                    let pitch = (343.0 / (343.0 + (o.car.vel - e.car.vel).dot(toward))).clamp(0.85, 1.2);
+                    let rpm = o.car.gear_and_rpm().map_or_else(|| gear_and_rpm(o.car.speed() * 3.6, o.top_kmh, o.car.wheelspin).1, |(_, r)| r);
+                    let rpm = if race.started() { rpm } else { 0.12 };
+                    self.audio.set_other(voice_of(o.setup.car, &o.setup.livery), rpm, if race.started() { o.input.throttle } else { 0.0 }, gain, pitch);
+                }
+                _ => self.audio.set_other(0, 0.1, 0.0, 0.0, 1.0),
+            }
             self.knock = (self.knock - dt * 2.5).max(0.0);
             let k = self.profile.settings.rumble;
             if self.paused || self.autopilot.is_some() || k <= 0.0 {
@@ -2782,6 +2811,8 @@ impl App {
                 let slide = ((e.car.rear_slide - 2.0) / 8.0).clamp(0.0, 1.0) * 0.35 + e.car.wheelspin.min(1.0) * 0.2;
                 self.controls.set_rumble(((self.knock + rough) * k).min(1.0), ((slide + rough * 0.5) * k).min(1.0));
             }
+        } else {
+            self.audio.set_other(0, 0.1, 0.0, 0.0, 1.0);
         }
 
         race.draw(&mut self.batch, &mut self.glows, &self.sprite);
