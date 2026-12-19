@@ -317,7 +317,17 @@ impl Entrant {
             wheel_spin: self.wheel_spin,
             braking: self.input.brake > 0.1 || self.input.handbrake,
             interior: false,
+            dials: self.dials(),
         }
+    }
+
+    /// Revs (1 at the red line) and speed (1 at the end of the dial) for the
+    /// dials in the cockpit, as on the speedometer.
+    pub fn dials(&self) -> (f32, f32) {
+        let kmh = self.car.speed() * 3.6;
+        let rpm = self.car.gear_and_rpm().map_or_else(|| gear_and_rpm(kmh, self.top_kmh, self.car.wheelspin).1, |(_, r)| r);
+        let max = ((self.top_kmh * 1.1) / 20.0).ceil() * 20.0;
+        (rpm, kmh / max.max(20.0))
     }
 
     pub fn is_local(&self) -> bool {

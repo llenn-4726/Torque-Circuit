@@ -1234,6 +1234,25 @@ impl Kit<'_> {
 
 // ------------------------------------------------------------------ wheel arches
 
+/// How far out (x) the section `ring` reaches at height `y`; `floor` where
+/// it does not reach that height at all.
+fn reach(ring: &[Vec2], y: f32, floor: f32) -> f32 {
+    ring.windows(2)
+        .filter(|w| (w[0].y - y) * (w[1].y - y) <= 0.0 && (w[1].y - w[0].y).abs() > 1e-6)
+        .map(|w| w[0].x + (w[1].x - w[0].x) * (y - w[0].y) / (w[1].y - w[0].y))
+        .fold(floor, f32::max)
+}
+
+/// The arches as fitted: the wide kit bolts plastic extensions on them.
+fn fitted_arch(model: &CarModel, livery: &Livery) -> Arch {
+    let a = model.arch;
+    if livery.kit == 2 {
+        Arch { gap: a.gap, lip: a.lip.max(0.1), out: a.out.max(0.05), role: Role::Dark, flare: true }
+    } else {
+        a
+    }
+}
+
 /// The openings round the wheels.
 pub fn wheel_holes(spec: &CarSpec, arch: &Arch) -> Vec<Hole> {
     let r = spec.wheel_radius;
@@ -1256,13 +1275,7 @@ fn wheel_arches(mb: &mut MeshBuilder, rc: &Raycaster, body: &Loft, round: [f32; 
         let at = |r: f32, a: f32| vec2(h.z + a.cos() * r, h.y + a.sin() * r);
         // where no side is seen (the opening rises above a low bonnet): the
         // body's own width at that height, nothing above its top
-        let side_w = |q: Vec2| {
-            let ring = section_ring(&body.at(q.x), round, crown);
-            ring.windows(2)
-                .filter(|w| (w[0].y - q.y) * (w[1].y - q.y) <= 0.0 && (w[1].y - w[0].y).abs() > 1e-6)
-                .map(|w| w[0].x + (w[1].x - w[0].x) * (q.y - w[0].y) / (w[1].y - w[0].y))
-                .fold(x_in, f32::max)
-        };
+        let side_w = |q: Vec2| reach(&section_ring(&body.at(q.x), round, crown), q.y, x_in);
         let surface = |q: Vec2| rc.cast(Proj::Left, q).filter(|(_, n)| n.x > 0.05);
         // the edge of the opening, the outer edge of the lip, the foot of a flare
         let (r_in, r_out) = (h.r - 0.012, h.r + arch.lip);
@@ -1580,13 +1593,7 @@ pub fn build_car(spec: &CarSpec, paint_index: usize, livery: &Livery, interior: 
     let mut mb = MeshBuilder::default();
     let open = interior.then(|| (cabin_loft.front + 0.05, cabin_loft.back));
     let paint_m = pal.mat(Role::Paint);
-    // the wide kit bolts plastic extensions on the arches
-    let arch = if livery.kit == 2 {
-        let a = model.arch;
-        Arch { gap: a.gap, lip: a.lip.max(0.1), out: a.out.max(0.05), role: Role::Dark, flare: true }
-    } else {
-        model.arch
-    };
+    let arch = fitted_arch(model, &livery);
     let holes = wheel_holes(spec, &arch);
     // the well's inner wall, just inside the tyre
     let x_in = spec.half_track - spec.wheel_width * 0.5 - 0.04;
@@ -2094,6 +2101,38 @@ fn dedup(points: Vec<Vec3>) -> Vec<Vec3> {
 mod tests {
     use super::*;
     use crate::cars::{specs, BONNETS, DESIGNS, RIM_STYLES, ROOFS, TAILS, TINTS};
+
+    #[test]
+    fn wheel_wells_stay_inside_the_body() {
+        // where an opening rose above a low bonnet, the well's liner used to
+        // reach out to the shoulder, floating in the air beside the bonnet
+        for spec in specs().iter() {
+            let model = spec.model;
+            for kit in 0..3 {
+                let livery = Livery { kit, ..Livery::default() };
+                let pal = Palette::new(model, 0, &livery);
+                let body = Loft::new(model.body);
+                let arch = fitted_arch(model, &livery);
+                let holes = wheel_holes(spec, &arch);
+                let x_in = spec.half_track - spec.wheel_width * 0.5 - 0.04;
+                let paint = pal.mat(Role::Paint);
+                let mut whole = MeshBuilder::default();
+                loft_mesh(&mut whole, &body, model.round, model.crown, &LoftLook { side: paint, top: paint, under: paint, open: None, caps: true, holes: Vec::new(), cut_x: 0.0, cell: 0.01 });
+                let rc = Raycaster::new(&whole);
+                let mut mb = MeshBuilder::default();
+                wheel_arches(&mut mb, &rc, &body, model.round, model.crown, &holes, x_in, &arch, &pal);
+                // the liner (the lips and flares sit on the body, a flare
+                // overhanging its rounded sill a little)
+                let under = pal.mat(Role::Under);
+                let liner: Vec<Vec3> = mb.v.iter().filter(|v| v.color == under.color && v.mat == [under.gloss, under.metal, under.lamp, under.coat]).map(|v| Vec3::from(v.pos)).collect();
+                assert!(liner.len() > 100, "{}: no wells", spec.name);
+                for p in liner {
+                    let out = reach(&section_ring(&body.at(p.z), model.round, model.crown), p.y, x_in);
+                    assert!(p.x.abs() <= out + 0.012, "{} kit {kit}: the wheel well at {p} sticks out of the body (it reaches {out:.3})", spec.name);
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_car_builds_in_every_livery() {

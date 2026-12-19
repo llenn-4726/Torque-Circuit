@@ -3352,14 +3352,18 @@ impl App {
         let points = CHAMP_POINTS.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("-");
         let bonus = CHAMP_BONUS.iter().map(|b| fmt_money((*b as f32 * DIFFICULTIES[c.difficulty].3).round() as u32)).collect::<Vec<_>>().join(" / ");
         let info_y = top + 80.0 * s + 40.0 * s * table.len() as f32;
-        text(&format!("Points par manche : {points}   ·   Primes finales (1er / 2e / 3e) : {bonus}"), x, info_y, 18.0 * s, DIM);
+        // on two lines, under the table: one line ran into the rounds beside it
+        text(&format!("Points par manche : {points}"), x, info_y, 18.0 * s, DIM);
+        text(&format!("Primes finales (1er / 2e / 3e) : {bonus}"), x, info_y + 26.0 * s, 18.0 * s, DIM);
         let next = if done { None } else { c.rounds.get(c.round).copied() };
         let rows = match next {
             Some((map, layout)) => vec![Row::button(format!("Manche suivante : {} · {}", all_maps()[map].name, layout.label())), Row::button("Garage (pièces et préparation)"), Row::button("Abandonner le championnat")],
             None => vec![Row::button("Terminer")],
         };
         let my = screen_height() - 60.0 * s - rows.len() as f32 * 46.0 * s;
-        let Some((i, a)) = self.menu.run(&rows, x, my, 560.0 * s, nav) else { return };
+        // as wide as the table, or the next round's name if longer
+        let mw = rows.iter().map(|r| text_width(&r.label, 22.0 * s) + 70.0 * s).fold(w, f32::max);
+        let Some((i, a)) = self.menu.run(&rows, x, my, mw, nav) else { return };
         match (done, i, a) {
             (true, _, Action::Activate | Action::Back) => {
                 self.champ = None;

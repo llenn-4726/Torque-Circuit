@@ -604,15 +604,18 @@ impl Hud {
         let (s, c) = a.sin_cos();
         draw_line(cx, cy, cx + c * r * 0.9, cy - s * r * 0.9, 4.0, RED);
         draw_circle(cx, cy, r * 0.09, Color::new(0.15, 0.15, 0.18, 1.0));
-        text_center(&format!("{:.0}", kmh), cx, cy + r * 0.5, r * 0.36, WHITE);
-        text_center("km/h", cx, cy + r * 0.68, r * 0.13, LIGHTGRAY);
+        // the speed low in the dial, clear of the labels at both ends of the sweep
+        text_center(&format!("{:.0}", kmh), cx, cy + r * 0.68, r * 0.3, WHITE);
+        text_center("km/h", cx, cy + r * 0.84, r * 0.12, LIGHTGRAY);
         let (vx, _) = e.car.local_velocity();
         let g = if vx < -0.5 { "R".to_string() } else { gear.to_string() };
-        // the gear flashes red near the limiter with a manual gearbox: time to shift up
+        // the gear, in the middle of the dial above the hub, clear of the
+        // speed labels; it flashes red near the limiter with a manual
+        // gearbox: time to shift up
         let flash = manual && rpm > 0.92 && (get_time() * 10.0) as i64 % 2 == 0;
-        text_center(&g, cx + r * 0.55, cy + r * 0.12, r * 0.3, if flash { RED } else { GOLD });
+        text_center(&g, cx, cy - r * 0.2, r * 0.3, if flash { RED } else { GOLD });
         if manual {
-            text_center("M", cx + r * 0.55, cy + r * 0.27, r * 0.11, LIGHTGRAY);
+            text_center("M", cx + r * 0.2, cy - r * 0.2, r * 0.11, LIGHTGRAY);
         }
         // rev bar under the dial
         let bw = r * 1.6;

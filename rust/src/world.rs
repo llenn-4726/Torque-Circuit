@@ -104,6 +104,9 @@ pub struct CarPose {
     pub braking: bool,
     /// seen from the driver's seat: no cabin, an interior with the wheel and the arms
     pub interior: bool,
+    /// the needles of the dials seen from the seat: revs (1 at the red line)
+    /// and speed (1 at the end of the dial)
+    pub dials: (f32, f32),
 }
 
 impl World {
@@ -1091,7 +1094,7 @@ const WHEEL_RATIO: f32 = 5.0;
 /// The inside of the cabin as the driver sees it: dashboard, pillars, roof,
 /// a roll cage, the steering wheel turning with the front wheels, and the
 /// driver's arms and gloves on it.
-fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, steer: f32, livery: &Livery) {
+fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, steer: f32, dials: (f32, f32), livery: &Livery) {
     let k = Cockpit::of(spec);
     let [(z0, y0, w0), (z1, y1, w1)] = k.screen;
     let (ys, ws) = k.sill;
@@ -1108,9 +1111,9 @@ fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, ste
     b.cube(body, vec3(0.0, y0 - 0.12, dz - 0.25), vec3(2.0 * w0, 0.3, 0.5), dash_c, false);
     b.cube(body, vec3(0.0, y0 + 0.031, dz - 0.36), vec3(2.0 * w0 - 0.1, 0.012, 0.05), strip, false);
     b.cube(body, vec3(k.wheel.x, y0 + 0.07, dz - 0.42), vec3(0.42, 0.1, 0.18), Color::new(0.05, 0.05, 0.06, 1.0), false);
-    for dx in [-0.09f32, 0.09] {
-        b.cube(body, vec3(k.wheel.x + dx, y0 + 0.07, dz - 0.512), vec3(0.1, 0.07, 0.004), Color::new(0.2, 0.21, 0.23, 1.0), true);
-        b.cube(body, vec3(k.wheel.x + dx + 0.02, y0 + 0.08, dz - 0.515), vec3(0.04, 0.006, 0.004), Color::new(1.0, 0.45, 0.1, 1.0), true);
+    // the rev counter on the left, the speedometer on the right
+    for (dx, value, red) in [(-0.09f32, dials.0, 0.86f32), (0.09, dials.1, 2.0)] {
+        dial(b, &(*body * Mat4::from_translation(vec3(k.wheel.x + dx, y0 + 0.07, dz - 0.512))), value, red);
     }
     // pillars, header, roof lining, window sills, inner mirror
     for side in [1.0f32, -1.0] {
@@ -1144,15 +1147,20 @@ fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, ste
         _ => (0.17, 0.032, rgbf(0.06, 0.06, 0.07), rgbf(0.3, 0.3, 0.33), rgbf(1.0, 0.8, 0.1), 0.0),
     };
     let yoke = livery.wheel == 3;
-    let n = 22;
-    for i in 0..n {
-        let a = i as f32 / n as f32 * TAU;
-        // a yoke keeps the sides only (within 55° of the horizontal)
-        if yoke && a.cos().abs() < 0.57 {
-            continue;
-        }
-        let seg = wm * Mat4::from_rotation_z(a) * Mat4::from_translation(vec3(r, 0.0, 0.0));
-        b.cube(&seg, Vec3::ZERO, vec3(thick, TAU * r / n as f32 * 1.15, 0.036), grip, false);
+    // the rim, a smooth tube; a yoke keeps the sides only (within 55° of the horizontal)
+    let arcs: &[(f32, f32)] = if yoke { &[(-0.96, 0.96), (PI - 0.96, PI + 0.96)] } else { &[(0.0, TAU)] };
+    for &(from, to) in arcs {
+        let rows = if yoke { 9 } else { 33 };
+        let light = b.light;
+        b.ring_grid(8, rows, |c, row| {
+            let a = from + (to - from) * row as f32 / (rows - 1) as f32;
+            let t = c as f32 / 8.0 * TAU;
+            let radial = vec3(a.cos(), a.sin(), 0.0);
+            // the tube is a little deeper than wide, like a real grip
+            let n = radial * t.cos() + Vec3::Z * t.sin();
+            let p = radial * (r + thick * 0.5 * t.cos()) + Vec3::Z * (0.018 * t.sin());
+            (wm.transform_point3(p), light.shade(grip, wm.transform_vector3(n).normalize()))
+        });
     }
     if yoke {
         // flat bars across the top and the bottom
@@ -1189,6 +1197,39 @@ fn draw_interior(b: &mut Batch, body: &Mat4, spec: &CarSpec, paint_c: Color, ste
         limb(b, body, elbow, hand, 0.07, suit);
         b.cube(&(hands * Mat4::from_translation(hand_l)), Vec3::ZERO, vec3(0.07, 0.09, 0.07), glove, false);
     }
+}
+
+/// A round dial facing the driver (local -z) at the origin of `m`: a dark
+/// face, a ring of ticks (red from `red` of the sweep), a needle at `value`
+/// (0..1 of the sweep, from 225° round to -45°).
+fn dial(b: &mut Batch, m: &Mat4, value: f32, red: f32) {
+    let radius = 0.043;
+    let at = |x: f32, y: f32| m.transform_point3(vec3(x, y, 0.0));
+    let face = Color::new(0.05, 0.05, 0.06, 1.0);
+    let n = 20;
+    for i in 0..n {
+        let (a0, a1) = (i as f32 / n as f32 * TAU, (i + 1) as f32 / n as f32 * TAU);
+        b.tri([at(0.0, 0.0), at(a1.cos() * radius, a1.sin() * radius), at(a0.cos() * radius, a0.sin() * radius)], face);
+    }
+    // a bright bezel round it
+    for i in 0..n {
+        let (a0, a1) = (i as f32 / n as f32 * TAU, (i + 1) as f32 / n as f32 * TAU);
+        let (o, k) = (radius + 0.004, radius);
+        b.quad([at(a0.cos() * k, a0.sin() * k), at(a1.cos() * k, a1.sin() * k), at(a1.cos() * o, a1.sin() * o), at(a0.cos() * o, a0.sin() * o)], Color::new(0.45, 0.46, 0.5, 1.0));
+    }
+    let sweep = |v: f32| PI * 1.25 - v.clamp(0.0, 1.08) * PI * 1.5;
+    for i in 0..=10 {
+        let v = i as f32 / 10.0;
+        let a = sweep(v);
+        let long = i % 2 == 0;
+        let tick = *m * Mat4::from_translation(vec3(a.cos() * radius * 0.82, a.sin() * radius * 0.82, -0.001)) * Mat4::from_rotation_z(a);
+        let c = if v >= red { Color::new(0.95, 0.15, 0.1, 1.0) } else { Color::new(0.85, 0.86, 0.9, 1.0) };
+        b.cube(&tick, Vec3::ZERO, vec3(if long { 0.01 } else { 0.006 }, 0.0018, 0.001), c, true);
+    }
+    let a = sweep(value);
+    let needle = *m * Mat4::from_translation(vec3(0.0, 0.0, -0.002)) * Mat4::from_rotation_z(a);
+    b.cube(&needle, vec3(radius * 0.36, 0.0, 0.0), vec3(radius * 0.92, 0.0028, 0.001), Color::new(1.0, 0.42, 0.08, 1.0), true);
+    b.cube(m, vec3(0.0, 0.0, -0.003), vec3(0.008, 0.008, 0.002), Color::new(0.2, 0.2, 0.22, 1.0), true);
 }
 
 /// What the cars are drawn with: the camera, and the light around them.
@@ -1365,7 +1406,7 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, view: &CarView, s
         }
     }
     if pose.interior {
-        draw_interior(b, &body, spec, paint_c, pose.steer, livery);
+        draw_interior(b, &body, spec, paint_c, pose.steer, pose.dials, livery);
     }
 
     if let Some(g) = glows {

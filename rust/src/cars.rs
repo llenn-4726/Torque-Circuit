@@ -897,6 +897,19 @@ mod tests {
         assert!(all[0].grip_g > all[1].grip_g);
     }
 
+    /// Each car has an engine of its own; the engine swaps are the last engines.
+    #[test]
+    fn every_car_has_its_own_engine() {
+        let cars = crate::audio::ENGINE_SOUNDS.len() - (ENGINES.len() - 1);
+        let mut seen = Vec::new();
+        for s in specs().iter() {
+            let v = s.model.voice as usize;
+            assert!(v < cars, "{}: engine {v} is a swap's", s.name);
+            assert!(!seen.contains(&v), "{} shares engine {v}", s.name);
+            seen.push(v);
+        }
+    }
+
     #[test]
     fn a_livery_from_a_bad_save_is_brought_back_into_its_tables() {
         let wild = Livery {
