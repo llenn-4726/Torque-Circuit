@@ -1080,3 +1080,186 @@ pub const VELA: CarModel = CarModel {
     exhaust: &[[0.32, 0.26, -2.01]],
     voice: 10,
 };
+
+// ================================================================== Wren 1.0T: front-drive hot hatch
+
+const WREN_BODY: &[Station] = &[
+    st(1.9, [0.24, 0.46, 0.56], [0.7, 0.74, 0.6]),
+    st(1.78, [0.17, 0.6, 0.7], [0.82, 0.85, 0.7]),
+    st(1.1, [0.17, 0.71, 0.8], [0.86, 0.88, 0.72]),
+    st(0.6, [0.17, 0.74, 0.84], [0.86, 0.88, 0.73]),
+    st(-0.6, [0.17, 0.77, 0.87], [0.86, 0.88, 0.74]),
+    st(-1.3, [0.17, 0.79, 0.89], [0.87, 0.89, 0.74]),
+    st(-1.8, [0.2, 0.8, 0.9], [0.84, 0.86, 0.72]),
+    st(-1.92, [0.28, 0.76, 0.86], [0.78, 0.8, 0.68]),
+];
+
+const WREN_CABIN: &[Station] = &[
+    st(0.6, [0.84, 0.84, 0.84], [0.8, 0.78, 0.74]),
+    st(-0.12, [0.86, 1.34, 1.4], [0.84, 0.74, 0.64]),
+    st(-1.45, [0.88, 1.33, 1.39], [0.84, 0.74, 0.64]),
+    st(-1.86, [0.9, 1.02, 1.04], [0.8, 0.76, 0.7]),
+];
+
+fn wren_dress(k: &mut Kit) {
+    k.top_glass(0.56, -0.08, 0.07);
+    k.top_glass(-1.5, -1.8, 0.08);
+    // three doors: a long door window and a small quarter light
+    k.side_window((0.5, -0.08), (-0.78, -0.78), 0.03, 0.05, Role::Glass);
+    k.side_window((-0.86, -0.86), (-1.42, -1.32), 0.03, 0.05, Role::Glass);
+    // swept lamps, a slim grille with a pinstripe, a wide mouth with fog lamps in its corners
+    k.laid(Proj::Front, &poly(&[(0.36, 0.52), (0.72, 0.535), (0.71, 0.6), (0.4, 0.59)]), Role::Black, 3, true);
+    k.laid(Proj::Front, &poly(&[(0.385, 0.53), (0.7, 0.543), (0.69, 0.59), (0.415, 0.582)]), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.0, 0.56, 0.3, 0.03, 0.012), Role::Black, 3, false);
+    k.laid(Proj::Front, &rect(0.0, 0.548, 0.3, 0.004), Role::Second, 4, false);
+    k.laid(Proj::Front, &rrect(0.0, 0.34, 0.55, 0.1, 0.04), Role::Black, 3, false);
+    k.laid(Proj::Front, &circle(0.46, 0.34, 0.04), Role::Head, 4, true);
+    k.laid(Proj::Front, &rrect(0.7, 0.47, 0.045, 0.014, 0.008), Role::Amber, 3, true);
+    if k.own_bonnet() {
+        k.laid(Proj::Top, &rrect(0.3, 1.25, 0.1, 0.04, 0.02), Role::Black, 3, true);
+    }
+    // tail lamps high on the corners, a reversing lamp, the plate, a black bumper
+    k.laid(Proj::Back, &rrect(0.62, 0.75, 0.15, 0.055, 0.02), Role::Black, 3, true);
+    k.laid(Proj::Back, &rrect(0.62, 0.75, 0.135, 0.042, 0.018), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rrect(0.53, 0.73, 0.03, 0.015, 0.008), Role::White, 5, true);
+    k.laid(Proj::Back, &rect(0.0, 0.55, 0.2, 0.055), Role::Plate, 3, false);
+    k.laid(Proj::Back, &rect(0.0, 0.36, 0.72, 0.07), Role::Dark, 3, false);
+    // a spoiler over the hatch, twin pipes in the middle
+    if k.own_wing() {
+        let lip = Mat4::from_translation(vec3(0.0, 1.37, -1.56)) * Mat4::from_rotation_x(-0.1);
+        k.part_at(&lip, [0.0, 0.0, 0.0], [1.2, 0.03, 0.24], 0.012, Role::Paint, false);
+    }
+    if k.own_exhaust() {
+        k.rod([0.09, 0.3, -1.86], [0.09, 0.3, -2.0], 0.04, 0.043, 14, Role::Chrome, true, true);
+    }
+    k.part([0.0, 0.17, 1.84], [1.4, 0.025, 0.16], 0.01, Role::Dark, false);
+    k.mirrors(0.42, 0.97, 0.86, Role::Paint);
+    sills(k, 0.0, 0.1, Role::Dark);
+    k.decal(Proj::Right, &circle(-1.55, 0.7, 0.04), Role::Black, 2);
+    seams(k, &[0.52, -0.82]);
+    handles(k, &[-0.66], 0.7);
+}
+
+fn wren_livery(k: &mut Kit) {
+    // a roof in the second colour, two thin stripes low along the sides
+    k.decal(Proj::Top, &rect(0.0, -0.8, 0.66, 0.62), Role::Second, 0);
+    k.side_strip(1.82, -1.86, 0.1, 0.14, Role::Second, 0);
+    k.side_strip(1.82, -1.86, 0.18, 0.2, Role::Second, 0);
+}
+
+pub const WREN: CarModel = CarModel {
+    body: WREN_BODY,
+    cabin: WREN_CABIN,
+    round: [0.04, 0.08, 0.11],
+    cabin_round: [0.02, 0.05, 0.1],
+    crown: 0.03,
+    roof_crown: 0.035,
+    dress: wren_dress,
+    livery: wren_livery,
+    stripes: (0.1, 0.24),
+    door: (-0.1, 0.5, 0.34),
+    spokes: 10,
+    dish: false,
+    rim: Role::Dark,
+    caliper: Some(RED_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.035, lip: 0.035, out: 0.014, role: Role::Paint, flare: false },
+    exhaust: &[[0.09, 0.3, -2.01], [-0.09, 0.3, -2.01]],
+    voice: 11,
+};
+
+// ================================================================== Draco V10: mid-engined supercar
+
+const DRACO_BODY: &[Station] = &[
+    st(2.25, [0.2, 0.32, 0.38], [0.78, 0.82, 0.64]),
+    st(2.12, [0.14, 0.48, 0.54], [0.9, 0.94, 0.76]),
+    st(1.42, [0.14, 0.75, 0.8], [0.96, 0.98, 0.8]),
+    st(0.85, [0.14, 0.74, 0.8], [0.96, 0.98, 0.8]),
+    st(-0.4, [0.14, 0.7, 0.76], [0.96, 0.99, 0.82]),
+    st(-1.23, [0.15, 0.78, 0.84], [0.98, 1.0, 0.84]),
+    st(-2.02, [0.18, 0.77, 0.83], [0.96, 0.98, 0.82]),
+    st(-2.25, [0.26, 0.7, 0.77], [0.9, 0.92, 0.76]),
+];
+
+const DRACO_CABIN: &[Station] = &[
+    st(0.85, [0.8, 0.8, 0.8], [0.86, 0.84, 0.78]),
+    st(0.0, [0.78, 1.14, 1.19], [0.9, 0.76, 0.6]),
+    st(-0.7, [0.78, 1.14, 1.19], [0.9, 0.76, 0.6]),
+    st(-1.8, [0.84, 0.88, 0.9], [0.88, 0.84, 0.78]),
+];
+
+fn draco_dress(k: &mut Kit) {
+    k.top_glass(0.8, 0.02, 0.06);
+    k.side_window((0.76, 0.02), (-0.72, -0.62), 0.03, 0.05, Role::Glass);
+    if !k.interior {
+        // the engine under glass, behind louvres
+        k.decal(Proj::Top, &rrect(0.0, -1.25, 0.34, 0.4, 0.04), Role::Glass, 3);
+        for i in 0..5 {
+            k.decal(Proj::Top, &rect(0.0, -0.95 - i as f32 * 0.15, 0.34, 0.018), Role::Black, 4);
+        }
+    }
+    // slim slanted lamps on the face of the nose (not over its edge, where a
+    // sticker would fold), the indicator at their outer end, three intakes
+    // low in the nose, a splitter
+    k.laid(Proj::Front, &poly(&[(0.4, 0.44), (0.82, 0.41), (0.83, 0.46), (0.43, 0.5)]), Role::Black, 3, true);
+    k.laid(Proj::Front, &poly(&[(0.43, 0.448), (0.74, 0.426), (0.745, 0.464), (0.455, 0.49)]), Role::Head, 4, true);
+    k.laid(Proj::Front, &poly(&[(0.76, 0.424), (0.815, 0.42), (0.82, 0.455), (0.765, 0.46)]), Role::Amber, 4, true);
+    k.laid(Proj::Front, &rrect(0.55, 0.28, 0.2, 0.07, 0.03), Role::Black, 3, true);
+    k.laid(Proj::Front, &rrect(0.0, 0.28, 0.24, 0.05, 0.02), Role::Black, 3, false);
+    if k.own_bonnet() {
+        k.laid(Proj::Top, &rrect(0.22, 1.72, 0.12, 0.1, 0.03), Role::Black, 3, true);
+    }
+    k.part([0.0, 0.15, 2.18], [1.6, 0.025, 0.18], 0.01, Role::Dark, false);
+    // big intakes ahead of the rear wheels
+    k.sides(&poly(&[(-0.42, 0.3), (-0.78, 0.3), (-0.78, 0.66), (-0.5, 0.6)]), Role::Black, 3);
+    // slim tail lamps joined by a light bar, the engine's grille, a diffuser with fins
+    k.laid(Proj::Back, &rrect(0.6, 0.66, 0.24, 0.035, 0.015), Role::Black, 3, true);
+    k.laid(Proj::Back, &rrect(0.6, 0.66, 0.225, 0.022, 0.01), Role::Tail, 4, true);
+    k.laid(Proj::Back, &rect(0.0, 0.66, 0.36, 0.006), Role::Tail, 4, false);
+    k.laid(Proj::Back, &rect(0.0, 0.52, 0.8, 0.08), Role::Black, 3, false);
+    k.laid(Proj::Back, &rect(0.0, 0.52, 0.2, 0.055), Role::Plate, 4, false);
+    k.laid(Proj::Back, &rect(0.0, 0.32, 0.78, 0.08), Role::Dark, 3, false);
+    for x in [0.0f32, 0.18, 0.5] {
+        k.part([x, 0.31, -2.2], [0.02, 0.1, 0.24], 0.005, Role::Dark, x > 0.0);
+    }
+    if k.own_exhaust() {
+        k.rod([0.32, 0.38, -2.14], [0.32, 0.38, -2.3], 0.055, 0.058, 16, Role::Metal, true, true);
+    }
+    // a fixed wing on two stalks
+    if k.own_wing() {
+        k.part([0.0, 1.05, -2.0], [1.7, 0.035, 0.32], 0.012, Role::Paint, false);
+        k.part([0.45, 0.94, -1.98], [0.04, 0.2, 0.12], 0.01, Role::Dark, true);
+    }
+    k.mirrors(0.62, 0.9, 0.95, Role::Paint);
+    sills(k, 0.0, 0.12, Role::Dark);
+    seams(k, &[0.78, -0.4]);
+}
+
+fn draco_livery(k: &mut Kit) {
+    // racing colours: a wide stripe off the middle over the whole car, the sills in the second colour
+    k.decal(Proj::Top, &rect(0.3, 0.0, 0.09, 2.3), Role::Second, 0);
+    k.side_strip(2.15, -2.2, 0.0, 0.14, Role::Second, 0);
+}
+
+pub const DRACO: CarModel = CarModel {
+    body: DRACO_BODY,
+    cabin: DRACO_CABIN,
+    round: [0.04, 0.09, 0.13],
+    cabin_round: [0.02, 0.06, 0.12],
+    crown: 0.03,
+    roof_crown: 0.035,
+    dress: draco_dress,
+    livery: draco_livery,
+    stripes: (0.1, 0.26),
+    door: (0.2, 0.46, 0.3),
+    spokes: 5,
+    dish: false,
+    rim: Role::Chrome,
+    caliper: Some(YELLOW_CALIPER),
+    lugs: false,
+    spare: None,
+    arch: Arch { gap: 0.03, lip: 0.035, out: 0.012, role: Role::Paint, flare: false },
+    exhaust: &[[0.32, 0.38, -2.31], [-0.32, 0.38, -2.31]],
+    voice: 12,
+};

@@ -96,12 +96,16 @@ const ROTARY: &[(f32, f32)] = &[(0.0, 1.0), (180.0, 0.9), (360.0, 1.0), (540.0, 
 const INLINE5: &[(f32, f32)] = &[(0.0, 1.0), (144.0, 0.86), (288.0, 0.97), (432.0, 0.82), (576.0, 0.93)];
 /// a flat four with unequal headers: the pulses reach the pipe unevenly, a rumble
 const BOXER4: &[(f32, f32)] = &[(0.0, 1.0), (196.0, 0.6), (360.0, 0.95), (556.0, 0.58)];
+/// an inline three: a firing every 240 degrees, one and a half a turn: its off-beat thrum
+const INLINE3: &[(f32, f32)] = &[(0.0, 1.0), (240.0, 0.88), (480.0, 0.95)];
+/// a V10: a firing every 72 degrees, the banks taking turns, a howl
+const V10: &[(f32, f32)] = &[(0.0, 1.0), (72.0, 0.9), (144.0, 1.0), (216.0, 0.9), (288.0, 1.0), (360.0, 0.9), (432.0, 1.0), (504.0, 0.9), (576.0, 1.0), (648.0, 0.9)];
 /// a flat-plane V8: each bank fires evenly, a shriek
 const V8_FLAT: &[(f32, f32)] = &[(0.0, 1.0), (90.0, 0.9), (180.0, 1.0), (270.0, 0.9), (360.0, 1.0), (450.0, 0.9), (540.0, 1.0), (630.0, 0.9)];
 
 /// The engines: one for each car (`CarModel::voice`), then the swaps
 /// (`cars::ENGINES` 1, 2, 3 are the last three).
-pub const ENGINE_SOUNDS: [EngineSound; 14] = [
+pub const ENGINE_SOUNDS: [EngineSound; 16] = [
     EngineSound { label: "4 cylindres 2.0 atmosphérique, 8 500 tr/min", firing: INLINE4, idle: 900.0, redline: 8500.0, tube: (7.0, -0.45), pipes: [(330.0, 0.9, 3.0), (1200.0, 0.45, 4.0)], muffler: (1600.0, 5200.0), rasp: 0.22, ring: 0.35, intake: (950.0, 0.25), lope: 0.05, cam: 0.62, clatter: 0.0, turbo: 0.0, crackle: 0.15, whine: 0.0, blower: 0.0, gain: 1.0 },
     EngineSound { label: "V8 6.4 atmosphérique, vilebrequin en croix", firing: V8_CROSS, idle: 650.0, redline: 6600.0, tube: (11.0, -0.55), pipes: [(95.0, 1.0, 2.0), (260.0, 0.75, 2.6)], muffler: (900.0, 2600.0), rasp: 0.16, ring: 0.55, intake: (380.0, 0.15), lope: 0.4, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.35, whine: 0.0, blower: 0.0, gain: 1.0 },
     EngineSound { label: "6 cylindres en ligne turbo-diesel", firing: INLINE6, idle: 750.0, redline: 4600.0, tube: (9.0, -0.4), pipes: [(130.0, 0.8, 2.0), (480.0, 0.4, 3.0)], muffler: (550.0, 1500.0), rasp: 0.12, ring: 0.45, intake: (300.0, 0.1), lope: 0.08, cam: 0.0, clatter: 0.55, turbo: 0.6, crackle: 0.0, whine: 0.0, blower: 0.0, gain: 1.0 },
@@ -113,6 +117,8 @@ pub const ENGINE_SOUNDS: [EngineSound; 14] = [
     EngineSound { label: "V8 7.0 à compresseur", firing: V8_CROSS, idle: 750.0, redline: 6800.0, tube: (9.5, -0.5), pipes: [(110.0, 1.0, 2.0), (300.0, 0.7, 2.6)], muffler: (1100.0, 3200.0), rasp: 0.3, ring: 0.5, intake: (500.0, 0.2), lope: 0.25, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.45, whine: 0.0, blower: 1.0, gain: 1.0 },
     EngineSound { label: "5 cylindres 2.3 turbo", firing: INLINE5, idle: 850.0, redline: 6900.0, tube: (8.0, -0.45), pipes: [(210.0, 0.9, 2.3), (780.0, 0.5, 3.2)], muffler: (1300.0, 4200.0), rasp: 0.2, ring: 0.4, intake: (650.0, 0.18), lope: 0.06, cam: 0.0, clatter: 0.0, turbo: 0.8, crackle: 0.3, whine: 0.0, blower: 0.0, gain: 0.95 },
     EngineSound { label: "4 cylindres à plat 2.0 (boxer)", firing: BOXER4, idle: 850.0, redline: 7400.0, tube: (9.5, -0.5), pipes: [(140.0, 1.0, 2.0), (480.0, 0.6, 2.6)], muffler: (1000.0, 3300.0), rasp: 0.16, ring: 0.55, intake: (600.0, 0.25), lope: 0.2, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.3, whine: 0.0, blower: 0.0, gain: 0.95 },
+    EngineSound { label: "3 cylindres 1.0 turbo", firing: INLINE3, idle: 900.0, redline: 6800.0, tube: (6.5, -0.4), pipes: [(250.0, 0.9, 2.6), (920.0, 0.5, 3.4)], muffler: (1400.0, 4800.0), rasp: 0.2, ring: 0.45, intake: (750.0, 0.2), lope: 0.1, cam: 0.0, clatter: 0.0, turbo: 0.7, crackle: 0.35, whine: 0.0, blower: 0.0, gain: 1.0 },
+    EngineSound { label: "V10 5.2 atmosphérique", firing: V10, idle: 1000.0, redline: 8700.0, tube: (5.0, -0.5), pipes: [(600.0, 0.9, 2.8), (1800.0, 0.55, 4.5)], muffler: (1500.0, 7200.0), rasp: 0.26, ring: 0.26, intake: (950.0, 0.3), lope: 0.06, cam: 0.68, clatter: 0.0, turbo: 0.0, crackle: 0.55, whine: 0.0, blower: 0.0, gain: 0.95 },
     EngineSound { label: "4 cylindres à papillons, 9 800 tr/min", firing: INLINE4, idle: 1100.0, redline: 9800.0, tube: (5.5, -0.5), pipes: [(380.0, 0.9, 3.2), (1400.0, 0.55, 4.5)], muffler: (2200.0, 7000.0), rasp: 0.28, ring: 0.3, intake: (1300.0, 0.5), lope: 0.1, cam: 0.55, clatter: 0.0, turbo: 0.0, crackle: 0.25, whine: 0.0, blower: 0.0, gain: 1.0 },
     EngineSound { label: "6 cylindres en ligne biturbo", firing: INLINE6, idle: 800.0, redline: 7200.0, tube: (8.5, -0.45), pipes: [(200.0, 0.9, 2.5), (700.0, 0.5, 3.5)], muffler: (1200.0, 4000.0), rasp: 0.18, ring: 0.38, intake: (600.0, 0.15), lope: 0.05, cam: 0.0, clatter: 0.0, turbo: 1.2, crackle: 0.4, whine: 0.0, blower: 0.0, gain: 0.9 },
     EngineSound { label: "V8 de course à vilebrequin plat", firing: V8_FLAT, idle: 1200.0, redline: 9000.0, tube: (3.8, -0.55), pipes: [(420.0, 0.85, 3.0), (1700.0, 0.6, 4.5)], muffler: (2600.0, 8000.0), rasp: 0.36, ring: 0.28, intake: (1200.0, 0.3), lope: 0.15, cam: 0.0, clatter: 0.0, turbo: 0.0, crackle: 0.6, whine: 0.3, blower: 0.0, gain: 1.0 },
