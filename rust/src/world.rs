@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use crate::maps::{MapSpec, Scenery};
-use crate::track::{generate_props, Layout, Prop, PropKind, Rng, Track, TrackPos, CHECKPOINTS};
+use crate::track::{generate_props, smoothstep, Layout, Prop, PropKind, Rng, Track, TrackPos, CHECKPOINTS};
 use macroquad::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -64,9 +64,11 @@ pub struct World {
     /// everything baked, until it goes to the graphics card (first draw)
     scene: std::cell::RefCell<Option<SceneData>>,
     gpu: std::cell::OnceCell<GpuScenery>,
-    /// groups always drawn: the start line, the grid, the lamp pools, and the
-    /// mountains, mesas, skyline and dunes (in the fog)
+    /// groups always drawn: the start line, the grid, and the mountains,
+    /// mesas, skyline and dunes (in the fog)
     always: usize,
+    /// see-through ground marks (the lamp pools), drawn last, over the road
+    overlay: Option<usize>,
     /// ground and road (with its edges and rails) in chunks
     chunks: Vec<Chunk>,
     /// the rest of the scenery by cell
@@ -125,6 +127,7 @@ impl World {
             scene: std::cell::RefCell::new(None),
             gpu: std::cell::OnceCell::new(),
             always: 0,
+            overlay: None,
             chunks: Vec::new(),
             cells: Vec::new(),
             drawn: std::cell::Cell::new((0, 0)),
@@ -147,17 +150,17 @@ impl World {
         let relief = track.relief != 0.0;
         let half = track.width * 0.5;
 
-        // ground: a grid with two tones mixed by smooth noise, and a finer grain,
-        // over the hills; baked in square chunks of GROUND_CHUNK cells
+        // ground: a grid with two tones mixed by smooth noise over the hills
+        // (no grain finer than the grid: it would only speckle); baked in
+        // square chunks of GROUND_CHUNK cells
         let cell: f32 = if relief { 12.5 } else { 20.0 };
         // the ground reaches 350 m past the road, 1200 x 1020 m at least
         let reach = track.center.iter().fold(vec2(1200.0, 1020.0), |r, c| r.max(c.abs() + 350.0));
         let (gx, gz) = ((reach.x / cell) as i32, (reach.y / cell).ceil() as i32);
         let (g0, g1) = (rgb(map.ground.0), rgb(map.ground.1));
         let tone = |x: f32, z: f32| {
-            let k = value_noise(x / 90.0, z / 90.0) * 0.7 + value_noise(x / 23.0 + 50.0, z / 23.0) * 0.3;
-            let grain = 0.92 + value_noise(x / 6.0 + 9.0, z / 6.0) * 0.16;
-            Color::new((g0.r + (g1.r - g0.r) * k) * grain, (g0.g + (g1.g - g0.g) * k) * grain, (g0.b + (g1.b - g0.b) * k) * grain, 1.0)
+            let k = value_noise(x / 90.0, z / 90.0) * 0.7 + value_noise(x / 40.0 + 50.0, z / 40.0) * 0.3;
+            mix(g0, g1, k)
         };
         let side = (2 * gx + 1) as usize;
         let heights: Vec<f32> = if relief {
@@ -205,11 +208,24 @@ impl World {
         }
 
         // road: lighter dusty edges, a darker band of rubber on the racing
-        // line (toward the inside of the corners), a random tint per segment;
-        // with its edges and rails, baked in chunks of ROAD_CHUNK segments
+        // line (toward the inside of the corners), a tint changing slowly
+        // along it (no stripes); with its edges and rails, baked in chunks of
+        // ROAD_CHUNK segments
         let line = track.racing_line();
         let base = rgb(map.road_color);
-        let tints: Vec<f32> = (0..n).map(|_| rng.range(-0.06, 0.06)).collect();
+        // smooth noise along the road, every `period` metres: round a circuit
+        // it is read on a circle, so it closes without a seam
+        let along = |i: usize, period: f32, seed: f32| {
+            if track.open {
+                value_noise(i as f32 * track.length / n as f32 / period, seed)
+            } else {
+                let (sa, ca) = (i as f32 / n as f32 * TAU).sin_cos();
+                let r = track.length / TAU / period;
+                value_noise(ca * r + seed, sa * r + seed)
+            }
+        };
+        let tints: Vec<f32> = (0..n).map(|i| (along(i, 40.0, 7.3) - 0.5) * 0.12).collect();
+        let gravel: Vec<f32> = (0..n).map(|i| along(i, 14.0, 31.0)).collect();
         let shade_at = |i: usize, d: f32| {
             let edge = ((d.abs() - (half - 0.8)) / 0.8).clamp(0.0, 1.0) * 0.08;
             let rubber = (1.0 - (d - line[i]).abs() / 1.4).max(0.0) * 0.14;
@@ -247,13 +263,16 @@ impl World {
                     let c = self.light.shade(Color::new(base.r * k, base.g * k, base.b * k, 1.0), Vec3::Y);
                     b.quad([at(i, d, 0.004), at(j, d, 0.004), at(j, d + 2.5, 0.004), at(i, d + 2.5, 0.004)], c);
                 }
-                // on hills: verges from the road edge down into the ditch
+                // on hills: verges from the road edge down into the ditch, lit
+                // like the ground they run into
                 if relief {
                     for sd in [1.0f32, -1.0] {
                         let ground = |idx: usize, d: f32| {
                             let p = track.lateral(idx, sd * d);
                             let tp = TrackPos { index: idx, t: 0.0, offset: sd * d, dist: d };
-                            (vec3(p.x, track.ground_height(p, &tp) - 0.02, p.y), self.light.shade(tone(p.x, p.y), Vec3::Y))
+                            let at = |q: Vec2| track.ground_height(q, &track.locate_near(q, idx));
+                            let normal = vec3(at(p - vec2(cell, 0.0)) - at(p + vec2(cell, 0.0)), 2.0 * cell, at(p - vec2(0.0, cell)) - at(p + vec2(0.0, cell))).normalize_or(Vec3::Y);
+                            (vec3(p.x, track.ground_height(p, &tp) - 0.02, p.y), self.light.shade(tone(p.x, p.y), normal))
                         };
                         let v = [ground(i, half), ground(j, half), ground(j, half + 7.0), ground(i, half + 7.0)];
                         b.quad_colors(v.map(|(p, _)| p), v.map(|(_, c)| c));
@@ -272,12 +291,18 @@ impl World {
                     if i % 4 < 2 {
                         b.lit_quad([at(i, -0.1, 0.01), at(j, -0.1, 0.01), at(j, 0.1, 0.01), at(i, 0.1, 0.01)], rgb((240, 210, 60)));
                     }
-                } else if loose || track.bend_at(i, 3).abs() > 0.07 {
-                    let c = if i % 2 == 0 { map.kerb.0 } else { map.kerb.1 };
-                    let w = if loose { 2.2 } else { 1.3 };
+                } else if loose {
+                    // gravel pushed to the sides, its colour drifting along the road
+                    let c = |idx: usize| self.light.shade(mix(rgb(map.kerb.0), rgb(map.kerb.1), gravel[idx]), Vec3::Y);
                     for left in [true, false] {
                         let e = |idx: usize, d: f32| up(if left { track.left_edge(idx, d) } else { track.right_edge(idx, d) }, idx, 0.012);
-                        b.lit_quad([e(i, 0.0), e(j, 0.0), e(j, w), e(i, w)], rgb(c));
+                        b.quad_colors([e(i, 0.0), e(j, 0.0), e(j, 2.2), e(i, 2.2)], [c(i), c(j), c(j), c(i)]);
+                    }
+                } else if track.bend_at(i, 3).abs() > 0.07 {
+                    let c = if i % 2 == 0 { map.kerb.0 } else { map.kerb.1 };
+                    for left in [true, false] {
+                        let e = |idx: usize, d: f32| up(if left { track.left_edge(idx, d) } else { track.right_edge(idx, d) }, idx, 0.012);
+                        b.lit_quad([e(i, 0.0), e(j, 0.0), e(j, 1.3), e(i, 1.3)], rgb(c));
                     }
                 } else {
                     let white = rgb((228, 228, 228));
@@ -357,14 +382,25 @@ impl World {
             b.lit_quad([up(p + d * 2.6 - nm * 1.3, idx, 0.015), up(p + d * 2.6 + nm * 1.3, idx, 0.015), up(p + d * 2.3 + nm * 1.3, idx, 0.015), up(p + d * 2.3 - nm * 1.3, idx, 0.015)], line);
         }
 
-        // light pools under the lamps (night)
+        // light pools under the lamps (night): see-through, so drawn after the road
+        let mut pools = Batch::capture(self.light);
         for p in &self.props {
             if p.kind == PropKind::Lamp {
                 let dir = vec2(p.yaw.sin(), p.yaw.cos());
                 let head = p.pos + dir * 2.2;
                 self.lamps.push(to3(head, p.y + 8.1));
                 if map.night {
-                    b.disc(to3(head, p.y + 0.03), 11.0, 18, Color::new(1.0, 0.85, 0.55, 0.32), Color::new(1.0, 0.85, 0.55, 0.0));
+                    let (warm, clear) = (Color::new(1.0, 0.85, 0.55, 0.3), Color::new(1.0, 0.85, 0.55, 0.0));
+                    let centre = to3(head, p.y + 0.03);
+                    // brightest under the lamp, fading out smoothly
+                    for (r0, r1, a0, a1) in [(0.0f32, 5.0f32, 1.0f32, 0.62f32), (5.0, 9.0, 0.62, 0.2), (9.0, 13.0, 0.2, 0.0)] {
+                        for k in 0..28 {
+                            let (s0, c0) = (k as f32 / 28.0 * TAU).sin_cos();
+                            let (s1, c1) = ((k + 1) as f32 / 28.0 * TAU).sin_cos();
+                            let ring = |r: f32, sn: f32, cs: f32| centre + vec3(sn * r, 0.0, cs * r);
+                            pools.quad_colors([ring(r0, s0, c0), ring(r1, s0, c0), ring(r1, s1, c1), ring(r0, s1, c1)], [mix(clear, warm, a0), mix(clear, warm, a1), mix(clear, warm, a1), mix(clear, warm, a0)]);
+                        }
+                    }
                 }
             }
         }
@@ -397,6 +433,7 @@ impl World {
             let group = data.add_group(meshes);
             self.chunks.push(Chunk { center, radius, group });
         }
+        let pools = pools.into_meshes();
         for ((cx, cz), list) in by_cell {
             let mut cb = Batch::capture(self.light);
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -409,6 +446,9 @@ impl World {
             let center = vec3((cx as f32 + 0.5) * CELL, (lo + hi) * 0.5, (cz as f32 + 0.5) * CELL);
             let group = data.add_group(cb.into_meshes());
             self.cells.push(Chunk { center, radius: vec3(CELL, hi - lo, CELL).length() * 0.5 + 10.0, group });
+        }
+        if !pools.is_empty() {
+            self.overlay = Some(data.add_group(pools));
         }
         self.scene = std::cell::RefCell::new(Some(data));
     }
@@ -499,8 +539,12 @@ impl World {
         let half_fov = ((camera.fovy * 0.5).tan() * aspect).atan() + VIEW_MARGIN;
         let look = camera.target - cam;
         let reach = self.view * 1.25;
-        let mut visible = vec![false; self.always + self.chunks.len() + self.cells.len()];
+        let mut visible = vec![false; self.always + self.chunks.len() + self.cells.len() + 1];
         visible[..self.always].fill(true);
+        // the last group: over everything else
+        if let Some(o) = self.overlay {
+            visible[o] = true;
+        }
         let mut shown = 0;
         for c in self.chunks.iter().chain(&self.cells) {
             if in_view(cam, look, half_fov, c.center, c.radius, reach) {
@@ -603,6 +647,21 @@ pub fn value_noise(x: f32, z: f32) -> f32 {
     top + (bottom - top) * sz
 }
 
+/// A seed for a prop's random shape, from where it stands.
+fn seed_of(p: &Prop) -> u32 {
+    ((p.pos.x * 7.3) as i32 as u32).wrapping_mul(0x9E37_79B1) ^ ((p.pos.y * 3.1) as i32 as u32)
+}
+
+/// `a` going to `b` as `w` goes from 0 to 1.
+fn mix(a: Color, b: Color, w: f32) -> Color {
+    Color::new(a.r + (b.r - a.r) * w, a.g + (b.g - a.g) * w, a.b + (b.b - a.b) * w, a.a + (b.a - a.a) * w)
+}
+
+/// `c` lighter or darker by `k`.
+fn shade_by(c: Color, k: f32) -> Color {
+    Color::new(c.r * k, c.g * k, c.b * k, c.a)
+}
+
 /// Grid slot `slot` (0 = pole): track index and lateral offset.
 pub fn grid_slot(track: &Track, slot: usize) -> (usize, f32) {
     let n = track.len();
@@ -621,7 +680,7 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
     match p.kind {
         PropKind::Pine => {
             let h = 9.0 * s;
-            b.cylinder(&m, Vec3::ZERO, 0.3, 0.22, h * 0.35, 5, wood, false);
+            b.cone(&m, Vec3::ZERO, 0.3, 0.22, h * 0.35, 6, wood, false);
             let snowy = map.scenery == Scenery::Mountain;
             for k in 0..3 {
                 let kf = k as f32;
@@ -630,15 +689,17 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
                 } else {
                     Color::new(0.08 * t, (0.26 + kf * 0.04) * t, 0.14 * t, 1.0)
                 };
-                b.cylinder(&m, vec3(0.0, h * (0.2 + kf * 0.22), 0.0), 2.4 * s * (1.0 - kf * 0.25), 0.0, h * 0.42, 7, green, true);
+                b.cone(&m, vec3(0.0, h * (0.2 + kf * 0.22), 0.0), 2.4 * s * (1.0 - kf * 0.25), 0.0, h * 0.42, 9, green, true);
             }
         }
         PropKind::Tree => {
             let h = 8.0 * s;
-            b.cylinder(&m, Vec3::ZERO, 0.32, 0.25, h * 0.45, 5, wood, false);
+            b.cone(&m, Vec3::ZERO, 0.32, 0.22, h * 0.5, 6, wood, false);
+            // a round crown, a smaller lighter one on top
             let green = Color::new(0.16 * t, 0.36 * t, 0.16 * t, 1.0);
-            b.cube(&m, vec3(0.0, h * 0.62, 0.0), vec3(4.4 * s, h * 0.42, 4.4 * s), green, false);
-            b.cube(&m, vec3(0.0, h * 0.88, 0.0), vec3(2.8 * s, h * 0.2, 2.8 * s), green, false);
+            let light = Color::new(0.2 * t, 0.42 * t, 0.18 * t, 1.0);
+            b.blob(&m, vec3(0.0, h * 0.62, 0.0), vec3(2.5 * s, h * 0.24, 2.5 * s), 0.3, seed_of(p), green);
+            b.blob(&m, vec3(0.5 * s, h * 0.83, -0.3 * s), vec3(1.7 * s, h * 0.17, 1.7 * s), 0.3, seed_of(p) ^ 0x51ED, light);
         }
         PropKind::Lamp => {
             let pole = rgb((70, 72, 80));
@@ -659,29 +720,83 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
             } else {
                 Color::new(0.48 * t, 0.47 * t, 0.46 * t, 1.0)
             };
-            b.cylinder(&m, Vec3::ZERO, 1.3 * s, 0.6 * s, 1.3 * s, 5, c, true);
+            // a rounded boulder, half sunk
+            b.blob(&m, vec3(0.0, 0.35 * s, 0.0), vec3(1.35 * s, 0.95 * s, 1.1 * s), 0.45, seed_of(p), c);
         }
         PropKind::Cactus => {
             let green = Color::new(0.25 * t, 0.50 * t, 0.25 * t, 1.0);
             let h = 3.6 * s;
-            b.cylinder(&m, Vec3::ZERO, 0.32, 0.28, h, 7, green, true);
-            b.cube(&m, vec3(0.6, h * 0.45, 0.0), vec3(0.9, 0.36, 0.36), green, false);
-            b.cube(&m, vec3(0.95, h * 0.6, 0.0), vec3(0.32, h * 0.35, 0.32), green, false);
-            b.cube(&m, vec3(-0.5, h * 0.6, 0.0), vec3(0.7, 0.32, 0.32), green, false);
-            b.cube(&m, vec3(-0.8, h * 0.72, 0.0), vec3(0.3, h * 0.28, 0.3), green, false);
+            b.cone(&m, Vec3::ZERO, 0.32, 0.28, h, 8, green, false);
+            b.cone(&m, vec3(0.0, h, 0.0), 0.28, 0.08, 0.2, 8, green, false);
+            // two arms: out, then up, round at their tips
+            for (side, y0, len, up) in [(1.0f32, 0.45, 0.95, 0.35), (-1.0, 0.6, 0.8, 0.28)] {
+                let y = h * y0;
+                let arm = m * Mat4::from_translation(vec3(0.0, y, 0.0)) * Mat4::from_rotation_z(-side * FRAC_PI_2);
+                b.cone(&arm, Vec3::ZERO, 0.2, 0.2, len, 7, green, false);
+                let rise = m * Mat4::from_translation(vec3(side * len, y - 0.18, 0.0));
+                b.cone(&rise, Vec3::ZERO, 0.2, 0.18, h * up, 7, green, false);
+                b.cone(&rise, vec3(0.0, h * up, 0.0), 0.18, 0.05, 0.14, 7, green, false);
+            }
         }
         PropKind::Peak => {
+            // a peak with spurs and gullies down its flanks, snow above a ragged line
             let rock = Color::new(0.42 * t, 0.44 * t, 0.5 * t, 1.0);
+            let snow = rgb((240, 244, 250));
             let (r, h) = (210.0 * s, 260.0 * s);
-            b.cylinder(&m, vec3(0.0, -1.0, 0.0), r, 0.0, h, 9, rock, false);
-            b.cylinder(&m, vec3(0.0, h * 0.68 - 1.0, 0.0), r * 0.33, 0.0, h * 0.33, 9, rgb((240, 244, 250)), false);
+            let seed = p.yaw * 3.7;
+            const SECTORS: usize = 30;
+            b.relief(
+                &m,
+                SECTORS,
+                10,
+                |sec, k| {
+                    let (sa, ca) = (sec as f32 / SECTORS as f32 * TAU).sin_cos();
+                    let u = (k as f32 / 9.0).min(1.0);
+                    let reach = r * (0.8 + 0.4 * value_noise(ca * 1.5 + seed, sa * 1.5 + seed));
+                    let gully = value_noise(ca * 5.0 + seed * 2.0, sa * 5.0 + u * 2.0) - 0.5;
+                    // the last ring goes on under the ground, so no edge shows on a slope
+                    let (rho, y) = if k > 9 { (reach * 1.06, -14.0) } else { (reach * u, h * (1.0 - u).powf(1.5) * (1.0 + 0.6 * gully * u) - 1.0) };
+                    vec3(sa * rho, y, ca * rho)
+                },
+                |q, n| {
+                    let streak = value_noise(q.x / 40.0 + seed, q.z / 40.0);
+                    let line = 0.55 + 0.16 * (streak - 0.5);
+                    let w = smoothstep(line - 0.05, line + 0.05, (q.y + 1.0) / h) * smoothstep(0.3, 0.55, n.y);
+                    mix(shade_by(rock, 0.88 + 0.24 * streak), snow, w)
+                },
+            );
         }
         PropKind::Mesa => {
+            // a table mountain: cliffs in red and pale layers, a flat top
             let red = Color::new(0.70 * t, 0.36 * t, 0.22 * t, 1.0);
-            let (r, h) = (110.0 * s, 85.0 * s);
-            b.cylinder(&m, vec3(0.0, -1.0, 0.0), r, r * 0.82, h * 0.6, 8, red, false);
             let band = Color::new(0.82 * t, 0.5 * t, 0.32 * t, 1.0);
-            b.cylinder(&m, vec3(0.0, h * 0.6 - 1.0, 0.0), r * 0.82, r * 0.72, h * 0.4, 8, band, true);
+            let top = Color::new(0.76 * t, 0.5 * t, 0.34 * t, 1.0);
+            let (r, h) = (110.0 * s, 85.0 * s);
+            let seed = p.yaw * 2.3;
+            const SECTORS: usize = 26;
+            // from the top down: (share of the height, share of the radius)
+            const LEVELS: [(f32, f32); 9] = [(1.0, 0.0), (1.0, 0.7), (0.97, 0.73), (0.8, 0.76), (0.74, 0.79), (0.5, 0.84), (0.44, 0.87), (0.3, 0.92), (0.0, 1.0)];
+            b.relief(
+                &m,
+                SECTORS,
+                LEVELS.len(),
+                |sec, k| {
+                    let (sa, ca) = (sec as f32 / SECTORS as f32 * TAU).sin_cos();
+                    let wobble = 1.0 + 0.12 * (value_noise(ca * 1.7 + seed, sa * 1.7) - 0.5) + 0.05 * (value_noise(ca * 7.0 + seed, sa * 7.0) - 0.5);
+                    let (hs, rs) = if k < LEVELS.len() { LEVELS[k] } else { (-0.12, 1.04) };
+                    vec3(sa * r * rs * wobble, h * hs - 1.0, ca * r * rs * wobble)
+                },
+                |q, _| {
+                    let rel = (q.y + 1.0) / h;
+                    if rel > 0.995 {
+                        top
+                    } else if (0.28..0.46).contains(&rel) || (0.78..0.98).contains(&rel) {
+                        band
+                    } else {
+                        red
+                    }
+                },
+            );
         }
         PropKind::Grandstand => {
             // local +z runs along the track, the road is on local +x
@@ -786,8 +901,8 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
             } else {
                 Color::new(0.12 * t, 0.30 * t, 0.12 * t, 1.0)
             };
-            b.cylinder(&m, Vec3::ZERO, 1.1 * s, 0.3 * s, 0.9 * s, 6, green, true);
-            b.cylinder(&m, vec3(0.7 * s, 0.0, 0.3 * s), 0.7 * s, 0.2 * s, 0.6 * s, 6, green, true);
+            b.blob(&m, vec3(0.0, 0.3 * s, 0.0), vec3(1.15 * s, 0.75 * s, 1.0 * s), 0.35, seed_of(p), green);
+            b.blob(&m, vec3(0.75 * s, 0.2 * s, 0.35 * s), vec3(0.75 * s, 0.55 * s, 0.7 * s), 0.35, seed_of(p) ^ 0x5BD1, shade_by(green, 0.9));
         }
         PropKind::Chalet => {
             let (w, d, h) = (6.0 * s, 8.0 * s, 3.2 * s);
@@ -807,8 +922,23 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
             b.cube(&m, vec3(0.0, 1.1, d * 0.5 + 0.02), vec3(1.0, 2.0, 0.05), Color::new(0.2, 0.13, 0.08, 1.0), false);
         }
         PropKind::Dune => {
+            // a smooth dune, long on the windward side, squashed across
             let sand = Color::new(0.86 * t, 0.66 * t, 0.44 * t, 1.0);
-            b.cylinder(&(m * Mat4::from_scale(vec3(1.0, 1.0, 0.55))), vec3(0.0, -0.5, 0.0), 45.0 * s, 10.0 * s, 9.0 * s, 10, sand, true);
+            let (r, h) = (45.0 * s, 9.0 * s);
+            const SECTORS: usize = 22;
+            b.relief(
+                &m,
+                SECTORS,
+                7,
+                |sec, k| {
+                    let (sa, ca) = (sec as f32 / SECTORS as f32 * TAU).sin_cos();
+                    let u = (k as f32 / 6.0).min(1.0);
+                    let reach = r * (1.0 + 0.3 * ca);
+                    let (rho, y) = if k > 6 { (reach * 1.05, -3.0) } else { (reach * u, h * (1.0 - u * u).powi(2) - 0.5) };
+                    vec3(sa * rho * 0.55, y, ca * rho)
+                },
+                |_, n| shade_by(sand, 0.94 + 0.06 * n.y),
+            );
         }
         PropKind::Pole => {
             let wood_p = Color::new(0.33 * t, 0.24 * t, 0.16 * t, 1.0);
@@ -900,8 +1030,8 @@ fn draw_prop(b: &mut Batch, p: &Prop, map: &MapSpec) {
             for (x, z) in [(-2.0f32, -2.0f32), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)] {
                 b.cube(&m, vec3(x, 5.0, z), vec3(0.25, 10.0, 0.25), steel, false);
             }
-            b.cylinder(&m, vec3(0.0, 10.0, 0.0), 3.2, 3.2, 4.5, 12, rgb((175, 165, 150)), true);
-            b.cylinder(&m, vec3(0.0, 14.5, 0.0), 3.4, 0.3, 1.6, 12, rgb((120, 70, 50)), false);
+            b.cone(&m, vec3(0.0, 10.0, 0.0), 3.2, 3.2, 4.5, 16, rgb((175, 165, 150)), true);
+            b.cone(&m, vec3(0.0, 14.5, 0.0), 3.4, 0.3, 1.6, 16, rgb((120, 70, 50)), false);
         }
     }
 }
@@ -1184,13 +1314,24 @@ pub fn draw_car(b: &mut Batch, glows: Option<&mut Billboards>, view: &CarView, s
     }
     let (hr, hg, hb) = LIGHTS[livery.lights % LIGHTS.len()].1;
     let head = Color::from_rgba(hr, hg, hb, 255);
-    // headlight beams on the road
+    // headlight beams on the road: brightest near the car, fading out ahead
+    // and to their sides (no hard edges)
     if night {
-        let local = |x: f32, y: f32, z: f32| base.transform_point3(vec3(x, y, z));
-        let beam = |a: f32| Color::new(head.r, head.g, head.b, a);
+        // rows from the lamp out (metres ahead, half width, strength), and across (share of the half width, strength)
+        const ROWS: [(f32, f32, f32); 4] = [(0.0, 0.35, 0.3), (6.0, 1.6, 0.25), (15.0, 3.4, 0.13), (26.0, 5.5, 0.0)];
+        const ACROSS: [(f32, f32); 5] = [(-1.0, 0.0), (-0.5, 0.75), (0.0, 1.0), (0.5, 0.75), (1.0, 0.0)];
         for side in [-1.0f32, 1.0] {
-            let x = side * 3.6;
-            b.tri_colors([local(side * 0.6, 0.035, half_len), local(x + 5.5, 0.035, half_len + 26.0), local(x - 5.5, 0.035, half_len + 26.0)], [beam(0.30), beam(0.0), beam(0.0)]);
+            let at = |r: usize, c: usize| {
+                let (ahead, w, a) = ROWS[r];
+                let (x, k) = ACROSS[c];
+                (base.transform_point3(vec3(side * (0.6 + 3.0 * ahead / 26.0) + x * w, 0.035, half_len + ahead)), Color::new(head.r, head.g, head.b, a * k))
+            };
+            for r in 0..ROWS.len() - 1 {
+                for c in 0..ACROSS.len() - 1 {
+                    let q = [at(r, c), at(r + 1, c), at(r + 1, c + 1), at(r, c + 1)];
+                    b.quad_colors(q.map(|v| v.0), q.map(|v| v.1));
+                }
+            }
         }
     }
     b.flush();

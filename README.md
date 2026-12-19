@@ -183,9 +183,13 @@ and bends (no loop), with a tyre wall at each end.
 | Corniche du Canyon | fast sweepers along the desert mesas, no barriers, sand on the outside | 2.92 km |
 
 Scenery: lit city skyline, billboards, tyre stacks and brake boards on the circuit; fences, chalets, bushes and a
-telegraph line in the mountains; dunes, a water tower and dry bushes in the canyon. Ground and road are shaded by
-noise (grass patches, rubbered racing line, dusty edges, repair patches), kerbs only in the corners, ambient light
-from sky and ground, and distance fog in the horizon colour. The rally stages have hills: the road follows a smoothed
+telegraph line in the mountains; dunes, a water tower and dry bushes in the canyon. Everything natural is smooth-shaded:
+peaks with spurs, gullies and snow above a ragged line, table mountains in red and pale layers, wind-shaped dunes,
+round tree crowns, bushes and half-sunk boulders, cacti with round arms. Ground and road are shaded by smooth noise
+(grass patches, wear changing slowly along the road, rubbered racing line, dusty edges, repair patches; no grain
+finer than the ground's grid), dirt roads have gravel berms of drifting colour, kerbs only in the corners, the verges
+on hills are lit like the ground they meet; at night the lamps cast soft pools and the headlight beams fade at their
+edges. Ambient light from sky and ground, and distance fog in the horizon colour. The rally stages have hills: the road follows a smoothed
 relief (grades under 14 %), the ground meets it past a ditch, and cars feel the slope. Ground and road are cut into
 chunks and scenery into 150 m cells; only the ones inside the camera's view and the view distance are drawn (the fps
 counter shows how many).

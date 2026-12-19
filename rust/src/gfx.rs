@@ -5,7 +5,7 @@ use crate::maps::{Lighting, Rgb};
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Comparison, Equation, PipelineParams, UniformType};
 use macroquad::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub fn rgb(c: Rgb) -> Color {
     Color::from_rgba(c.0, c.1, c.2, 255)
@@ -310,6 +310,107 @@ impl Batch {
                 }
             }
         }
+    }
+
+    /// A grid of points already lit, `cols` round (the last column joins the
+    /// first) by `rows`, each point one vertex shared by the quads round it.
+    pub fn ring_grid(&mut self, cols: usize, rows: usize, at: impl Fn(usize, usize) -> (Vec3, Color)) {
+        if self.mesh.vertices.len() + cols * rows > MAX_VERTS || self.mesh.indices.len() + cols * (rows - 1) * 6 > MAX_INDICES {
+            self.flush();
+        }
+        let base = self.mesh.vertices.len();
+        for r in 0..rows {
+            for c in 0..cols {
+                let (p, col) = at(c, r);
+                self.mesh.vertices.push(Vertex::new2(p, Vec2::ZERO, with_alpha(col, col.a * self.fade)));
+            }
+        }
+        let i = |c: usize, r: usize| (base + r * cols + c % cols) as u16;
+        for r in 0..rows - 1 {
+            for c in 0..cols {
+                self.mesh.indices.extend_from_slice(&[i(c, r), i(c + 1, r), i(c + 1, r + 1), i(c, r), i(c + 1, r + 1), i(c, r + 1)]);
+            }
+        }
+    }
+
+    /// Cylinder or cone like `cylinder`, shaded smoothly round its sides (no
+    /// facets); `bottom` closes its base.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cone(&mut self, m: &Mat4, base: Vec3, r_bottom: f32, r_top: f32, height: f32, sides: usize, c: Color, bottom: bool) {
+        let light = self.light;
+        let top = base + Vec3::Y * height;
+        let slope = (r_bottom - r_top) / height.max(1e-3);
+        let shade = |a: f32| light.shade(c, m.transform_vector3(vec3(a.sin(), slope, a.cos())).normalize_or_zero());
+        let down = light.shade(c, m.transform_vector3(Vec3::NEG_Y).normalize_or_zero());
+        self.ring_grid(sides, 2, |i, r| {
+            let a = i as f32 / sides as f32 * TAU;
+            let (sn, cs) = a.sin_cos();
+            let p = if r == 0 { base + vec3(sn * r_bottom, 0.0, cs * r_bottom) } else { top + vec3(sn * r_top, 0.0, cs * r_top) };
+            (m.transform_point3(p), shade(a))
+        });
+        if bottom && r_bottom > 0.0 {
+            let centre = m.transform_point3(base);
+            self.ring_grid(sides, 2, |i, r| {
+                let (sn, cs) = (i as f32 / sides as f32 * TAU).sin_cos();
+                (if r == 0 { centre } else { m.transform_point3(base + vec3(sn * r_bottom, 0.0, cs * r_bottom)) }, down)
+            });
+        }
+    }
+
+    /// A rounded lump (foliage, a bush, a boulder): an ellipsoid of radii
+    /// `size` round `center`, its surface pushed in and out by up to `rough`
+    /// (`seed` picks where), shaded smoothly.
+    pub fn blob(&mut self, m: &Mat4, center: Vec3, size: Vec3, rough: f32, seed: u32, c: Color) {
+        const SECTORS: usize = 9;
+        const RINGS: usize = 5;
+        let light = self.light;
+        let bump = |s: usize, r: usize| -> f32 {
+            if r == 0 || r == RINGS {
+                return 1.0;
+            }
+            let mut h = ((s % SECTORS) as u32).wrapping_mul(0x9E37_79B1) ^ (r as u32).wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^= h >> 12;
+            1.0 + rough * ((h & 0xFFFF) as f32 / 65535.0 - 0.5)
+        };
+        self.ring_grid(SECTORS, RINGS + 1, |s, r| {
+            let lat = -FRAC_PI_2 + PI * r as f32 / RINGS as f32;
+            let lon = TAU * s as f32 / SECTORS as f32;
+            let d = vec3(lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos());
+            let n = (d / size).normalize_or_zero();
+            (m.transform_point3(center + d * size * bump(s, r)), light.shade(c, m.transform_vector3(n).normalize_or_zero()))
+        });
+    }
+
+    /// A surface over a disc, shaded smoothly: `pos(s, k)` is its point at
+    /// sector s (of `sectors`, round) on ring k, from 0 (the top, one point)
+    /// to `rings` (the foot); `paint(point, normal)` its colour there.
+    pub fn relief(&mut self, m: &Mat4, sectors: usize, rings: usize, pos: impl Fn(usize, usize) -> Vec3, paint: impl Fn(Vec3, Vec3) -> Color) {
+        let mut grid = Vec::with_capacity((rings + 1) * sectors);
+        for k in 0..=rings {
+            for s in 0..sectors {
+                grid.push(pos(s, k));
+            }
+        }
+        let at = |s: usize, k: usize| grid[k.min(rings) * sectors + s % sectors];
+        let mut shaded = Vec::with_capacity(grid.len());
+        for k in 0..=rings {
+            for s in 0..sectors {
+                let p = at(s, k);
+                let n = if k == 0 {
+                    Vec3::Y
+                } else {
+                    let around = at(s + 1, k) - at(s + sectors - 1, k);
+                    let down = at(s, k + 1) - at(s, k - 1);
+                    let n = around.cross(down).normalize_or_zero();
+                    // outward and up
+                    if n.dot(vec3(p.x, 0.0, p.z).normalize_or_zero() + Vec3::Y * 0.5) < 0.0 { -n } else { n }
+                };
+                shaded.push((m.transform_point3(p), self.light.shade(paint(p, n), m.transform_vector3(n).normalize_or_zero())));
+            }
+        }
+        self.ring_grid(sectors, rings + 1, |s, k| shaded[k * sectors + s]);
     }
 
     /// Flat disc on the ground (light pools, shadows), `segments` slices.
