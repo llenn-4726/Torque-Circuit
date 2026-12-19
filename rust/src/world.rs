@@ -259,12 +259,16 @@ impl World {
                         [shade_at(i, ci[k]), shade_at(j, cj[k]), shade_at(j, cj[k + 1]), shade_at(i, ci[k + 1])],
                     );
                 }
-                // a repair patch now and then
+                // a repair patch now and then, on tarmac only: on snow or dirt
+                // it showed as a hard-edged square (the dice are thrown anyway,
+                // so the rest of the road stays as it was)
                 if rng.next() < 0.05 {
                     let d = rng.range(-half + 1.0, half - 3.5);
                     let k = if rng.next() < 0.5 { 0.86 } else { 1.07 };
-                    let c = self.light.shade(Color::new(base.r * k, base.g * k, base.b * k, 1.0), Vec3::Y);
-                    b.quad([at(i, d, 0.004), at(j, d, 0.004), at(j, d + 2.5, 0.004), at(i, d + 2.5, 0.004)], c);
+                    if map.road.loose < 0.1 {
+                        let c = self.light.shade(Color::new(base.r * k, base.g * k, base.b * k, 1.0), Vec3::Y);
+                        b.quad([at(i, d, 0.004), at(j, d, 0.004), at(j, d + 2.5, 0.004), at(i, d + 2.5, 0.004)], c);
+                    }
                 }
                 // on hills: verges from the road edge down into the ditch, lit
                 // like the ground they run into
